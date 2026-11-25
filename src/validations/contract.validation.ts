@@ -1,11 +1,14 @@
 import { z } from 'zod'
 import {
+  CONTRACT_DOCUMENT_TYPES,
   CONTRACT_SORT_FIELDS,
   CONTRACT_STATUSES,
   CONTRACT_TYPES,
   SIGNATURE_STATUSES,
 } from '../constants/contracts.js'
+import { ALLOWED_UPLOAD_MIME_TYPES, MAX_UPLOAD_BASE64_LENGTH } from '../constants/customers.js'
 import { objectIdSchema, paginationQuerySchema } from './common.validation.js'
+import { createCustomerBodySchema } from './customer.validation.js'
 import { enumInput, instantSchema, moneySchema, optionalText } from './vehicle.validation.js'
 
 const typeInput = enumInput(Object.values(CONTRACT_TYPES))
@@ -21,17 +24,26 @@ export const createContractBodySchema = z
   .object({
     organizationId: objectIdSchema.optional(),
     type: typeInput,
-    customerId: objectIdSchema,
+    customerId: objectIdSchema.optional(),
+    newCustomer: createCustomerBodySchema.optional(),
     vehicleId: objectIdSchema.optional(),
     ...windowFields,
     terms: z.string().trim().min(3).max(20000),
+    signerName: optionalText(200),
     driverName: optionalText(200),
     authorizedContactName: optionalText(200),
     lenderName: optionalText(200),
     borrowCost: moneySchema.optional(),
     notes: optionalText(2000),
+    details: z.record(z.string(), z.unknown()).optional(),
   })
   .superRefine((value, ctx) => {
+    if (!value.customerId && !value.newCustomer) {
+      ctx.addIssue({ code: 'custom', message: 'Choose a customer or provide new customer details', path: ['customerId'] })
+    }
+    if (value.customerId && value.newCustomer) {
+      ctx.addIssue({ code: 'custom', message: 'Choose either an existing customer or new customer details', path: ['newCustomer'] })
+    }
     if (value.endsAt.getTime() <= value.startsAt.getTime()) {
       ctx.addIssue({ code: 'custom', message: 'Return must be after pickup', path: ['endsAt'] })
     }
@@ -41,18 +53,30 @@ export const updateContractBodySchema = z
   .object({
     type: typeInput.optional(),
     customerId: objectIdSchema.optional(),
+    newCustomer: createCustomerBodySchema.optional(),
     vehicleId: objectIdSchema.nullable().optional(),
     startsAt: instantSchema.optional(),
     endsAt: instantSchema.optional(),
     terms: z.string().trim().min(3).max(20000).optional(),
+    signerName: optionalText(200),
     driverName: optionalText(200),
     authorizedContactName: optionalText(200),
     lenderName: optionalText(200),
     borrowCost: moneySchema.optional(),
     notes: optionalText(2000),
+    details: z.record(z.string(), z.unknown()).optional(),
   })
-  .refine((value) => Object.values(value).some((item) => item !== undefined), {
-    message: 'Provide at least one field',
+  .superRefine((value, ctx) => {
+    if (value.customerId && value.newCustomer) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Choose either an existing customer or new customer details',
+        path: ['newCustomer'],
+      })
+    }
+    if (!Object.values(value).some((item) => item !== undefined)) {
+      ctx.addIssue({ code: 'custom', message: 'Provide at least one field' })
+    }
   })
 
 export const listContractsQuerySchema = paginationQuerySchema.extend({
@@ -70,6 +94,13 @@ export const listContractsQuerySchema = paginationQuerySchema.extend({
     .transform((value) => value === 'true'),
   sort: z.enum(CONTRACT_SORT_FIELDS).optional(),
   order: z.enum(['asc', 'desc']).optional(),
+})
+
+export const contractStatsQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  type: typeInput.optional(),
+  branchId: objectIdSchema.optional(),
+  search: z.string().trim().max(120).optional(),
 })
 
 export const quoteQuerySchema = z
@@ -143,9 +174,22 @@ export const signatureCallbackBodySchema = z.object({
   externalEventId: z.string().trim().min(1).max(120),
 })
 
+export const contractDocumentParamsSchema = z.object({
+  id: objectIdSchema,
+  documentId: objectIdSchema,
+})
+
+export const uploadContractDocumentBodySchema = z.object({
+  documentType: z.enum(Object.values(CONTRACT_DOCUMENT_TYPES)),
+  filename: z.string().trim().min(1).max(255),
+  mimeType: z.enum(ALLOWED_UPLOAD_MIME_TYPES),
+  contentBase64: z.string().min(1).max(MAX_UPLOAD_BASE64_LENGTH),
+})
+
 export type CreateContractBody = z.infer<typeof createContractBodySchema>
 export type UpdateContractBody = z.infer<typeof updateContractBodySchema>
 export type ListContractsQuery = z.infer<typeof listContractsQuerySchema>
+export type ContractStatsQuery = z.infer<typeof contractStatsQuerySchema>
 export type QuoteQuery = z.infer<typeof quoteQuerySchema>
 export type ExtendContractBody = z.infer<typeof extendContractBodySchema>
 export type AmendPricingBody = z.infer<typeof amendPricingBodySchema>
@@ -154,3 +198,5 @@ export type HandoverBody = z.infer<typeof handoverBodySchema>
 export type ReturnBody = z.infer<typeof returnBodySchema>
 export type SignatureBody = z.infer<typeof signatureBodySchema>
 export type SignatureCallbackBody = z.infer<typeof signatureCallbackBodySchema>
+export type ContractDocumentParams = z.infer<typeof contractDocumentParamsSchema>
+export type UploadContractDocumentBody = z.infer<typeof uploadContractDocumentBodySchema>

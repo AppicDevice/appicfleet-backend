@@ -1,6 +1,8 @@
 import { Schema, model } from 'mongoose'
 import {
   CUSTOMER_DOCUMENT_STATUSES,
+  CUSTOMER_PROFILE_TYPES,
+  CUSTOMER_RESIDENCIES,
   CUSTOMER_STATUSES,
   CUSTOMER_TYPES,
 } from '../constants/customers.js'
@@ -17,9 +19,9 @@ const addressSchema = new Schema(
 
 const individualSchema = new Schema(
   {
-    firstName: { type: String, required: true, trim: true, maxlength: 80 },
+    firstName: { type: String, trim: true, maxlength: 80 },
     middleName: { type: String, trim: true, maxlength: 80 },
-    lastName: { type: String, required: true, trim: true, maxlength: 80 },
+    lastName: { type: String, trim: true, maxlength: 80 },
     dateOfBirth: { type: Date },
     nationality: { type: String, trim: true, maxlength: 60 },
   },
@@ -43,6 +45,7 @@ const customerSchema = new Schema<ICustomer>(
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     customerNumber: { type: String, required: true, trim: true, maxlength: 32 },
     type: { type: String, required: true, enum: Object.values(CUSTOMER_TYPES) },
+    customerType: { type: String, enum: Object.values(CUSTOMER_PROFILE_TYPES) },
     status: {
       type: String,
       required: true,
@@ -57,6 +60,16 @@ const customerSchema = new Schema<ICustomer>(
     notes: { type: String, trim: true, maxlength: 2000 },
     individual: { type: individualSchema },
     corporate: { type: corporateSchema },
+    residency: { type: String, enum: Object.values(CUSTOMER_RESIDENCIES) },
+    identityDocumentType: { type: String, enum: ['PASSPORT', 'EMIRATES_ID'] },
+    identityNumber: { type: String, trim: true, maxlength: 80 },
+    identityIssuedOn: { type: Date },
+    identityExpiresOn: { type: Date },
+    identityIssuePlace: { type: String, trim: true, maxlength: 100 },
+    licenseNumber: { type: String, trim: true, maxlength: 80 },
+    licenseIssuedOn: { type: Date },
+    licenseExpiresOn: { type: Date },
+    vatNumber: { type: String, trim: true, uppercase: true, maxlength: 80 },
     normalizedEmail: { type: String, maxlength: 200 },
     normalizedPhone: { type: String, maxlength: 40 },
     documentStatus: {
@@ -66,6 +79,8 @@ const customerSchema = new Schema<ICustomer>(
       default: CUSTOMER_DOCUMENT_STATUSES.NONE,
     },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    deletedAt: { type: Date, default: null, index: true },
+    deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true, collection: 'customers' },
 )
@@ -75,5 +90,6 @@ customerSchema.index({ organizationId: 1, normalizedEmail: 1 })
 customerSchema.index({ organizationId: 1, normalizedPhone: 1 })
 customerSchema.index({ organizationId: 1, branchId: 1, status: 1 })
 customerSchema.index({ organizationId: 1, type: 1 })
+customerSchema.index({ organizationId: 1, customerType: 1, deletedAt: 1 })
 
 export const Customer = model<ICustomer>('Customer', customerSchema)

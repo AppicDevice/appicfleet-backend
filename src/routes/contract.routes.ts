@@ -8,12 +8,15 @@ import {
   completeContractHandler,
   convertFromBookingHandler,
   createContractHandler,
+  downloadContractDocumentHandler,
   extendContractHandler,
   getContractHandler,
+  getContractStatsHandler,
   handoverHandler,
   listContractsHandler,
   quoteHandler,
   rejectContractHandler,
+  removeContractDocumentHandler,
   replaceVehicleHandler,
   resumeContractHandler,
   returnHandler,
@@ -24,6 +27,7 @@ import {
   terminateContractHandler,
   termsHandler,
   updateContractHandler,
+  uploadContractDocumentHandler,
 } from '../controllers/contracts/contract.controller.js'
 import { authenticate, requirePermission } from '../middlewares/auth.middleware.js'
 import { validate } from '../middlewares/validation.middleware.js'
@@ -31,6 +35,8 @@ import { idParamsSchema } from '../validations/common.validation.js'
 import {
   amendPricingBodySchema,
   createContractBodySchema,
+  contractDocumentParamsSchema,
+  contractStatsQuerySchema,
   extendContractBodySchema,
   handoverBodySchema,
   listContractsQuerySchema,
@@ -42,6 +48,7 @@ import {
   signatureCallbackBodySchema,
   termsBodySchema,
   updateContractBodySchema,
+  uploadContractDocumentBodySchema,
 } from '../validations/contract.validation.js'
 
 export const contractRouter = Router()
@@ -49,6 +56,12 @@ export const contractRouter = Router()
 contractRouter.use(authenticate)
 
 contractRouter.get('/', requirePermission(PERMISSIONS.CONTRACT_VIEW), validate({ query: listContractsQuerySchema }), listContractsHandler)
+contractRouter.get(
+  '/stats',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  validate({ query: contractStatsQuerySchema }),
+  getContractStatsHandler,
+)
 contractRouter.get('/quote', requirePermission(PERMISSIONS.CONTRACT_VIEW), validate({ query: quoteQuerySchema }), quoteHandler)
 contractRouter.post('/', requirePermission(PERMISSIONS.CONTRACT_CREATE), validate({ body: createContractBodySchema }), createContractHandler)
 contractRouter.post(
@@ -62,6 +75,22 @@ contractRouter.post(
   requirePermission(PERMISSIONS.CONTRACT_UPDATE),
   validate({ body: signatureCallbackBodySchema }),
   signatureCallbackHandler,
+)
+contractRouter.post(
+  '/:id/documents',
+  validate({ params: idParamsSchema, body: uploadContractDocumentBodySchema }),
+  uploadContractDocumentHandler,
+)
+contractRouter.get(
+  '/:id/documents/:documentId/content',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW_SENSITIVE),
+  validate({ params: contractDocumentParamsSchema }),
+  downloadContractDocumentHandler,
+)
+contractRouter.delete(
+  '/:id/documents/:documentId',
+  validate({ params: contractDocumentParamsSchema }),
+  removeContractDocumentHandler,
 )
 contractRouter.get('/:id', requirePermission(PERMISSIONS.CONTRACT_VIEW), validate({ params: idParamsSchema }), getContractHandler)
 contractRouter.patch(

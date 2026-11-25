@@ -5,9 +5,11 @@ import {
   changeCustomerStatusHandler,
   createContactHandler,
   createCustomerHandler,
+  deleteCustomerHandler,
   deactivateContactHandler,
   downloadDocumentHandler,
   getCustomerHandler,
+  getCustomerStatsHandler,
   listContactsHandler,
   listCustomersHandler,
   listDocumentsHandler,
@@ -24,6 +26,7 @@ import { authenticate, requirePermission } from '../middlewares/auth.middleware.
 import { validate } from '../middlewares/validation.middleware.js'
 import {
   changeCustomerStatusBodySchema,
+  customerStatsQuerySchema,
   createCustomerBodySchema,
   createCustomerContactBodySchema,
   customerContactParamsSchema,
@@ -55,6 +58,12 @@ customerRouter.get(
   validate({ query: listCustomersQuerySchema }),
   listCustomersHandler,
 )
+customerRouter.get(
+  '/stats',
+  requirePermission(PERMISSIONS.CUSTOMER_VIEW),
+  validate({ query: customerStatsQuerySchema }),
+  getCustomerStatsHandler,
+)
 customerRouter.post(
   '/',
   requirePermission(PERMISSIONS.CUSTOMER_CREATE),
@@ -72,6 +81,12 @@ customerRouter.patch(
   requirePermission(PERMISSIONS.CUSTOMER_UPDATE),
   validate({ body: updateCustomerBodySchema, params: customerIdParamsSchema }),
   updateCustomerHandler,
+)
+customerRouter.delete(
+  '/:id',
+  requirePermission(PERMISSIONS.CUSTOMER_DEACTIVATE),
+  validate({ params: customerIdParamsSchema }),
+  deleteCustomerHandler,
 )
 // The permission depends on the target status (customer.deactivate or customer.update), so it is
 // enforced inside the service after the customer has been loaded.

@@ -77,6 +77,7 @@ export async function listEmployeeDirectory(
     positionId?: string
     status?: string
     employmentType?: string
+    jobTitle?: string
     search?: string
     hireFrom?: Date
     hireTo?: Date
@@ -104,6 +105,7 @@ export async function listEmployeeDirectory(
     positionId: query.positionId,
     status: query.status?.toUpperCase() as never,
     employmentType: query.employmentType?.toUpperCase() as never,
+    jobTitle: query.jobTitle,
     search: query.search,
     hireFrom: query.hireFrom,
     hireTo: query.hireTo,

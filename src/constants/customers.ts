@@ -8,6 +8,22 @@ export const CUSTOMER_TYPES = {
 } as const
 export type CustomerType = (typeof CUSTOMER_TYPES)[keyof typeof CUSTOMER_TYPES]
 
+/** Customer-facing classification; legacy `type` remains the legal person/company discriminator. */
+export const CUSTOMER_PROFILE_TYPES = {
+  INDIVIDUAL: 'INDIVIDUAL',
+  ORGANIZATION: 'ORGANIZATION',
+  TOURIST: 'TOURIST',
+} as const
+export type CustomerProfileType =
+  (typeof CUSTOMER_PROFILE_TYPES)[keyof typeof CUSTOMER_PROFILE_TYPES]
+
+export const CUSTOMER_RESIDENCIES = {
+  RESIDENTIAL: 'RESIDENTIAL',
+  GCC: 'GCC',
+  TOURIST: 'TOURIST',
+} as const
+export type CustomerResidency = (typeof CUSTOMER_RESIDENCIES)[keyof typeof CUSTOMER_RESIDENCIES]
+
 export const CUSTOMER_STATUSES = {
   ACTIVE: 'ACTIVE',
   INACTIVE: 'INACTIVE',
@@ -48,6 +64,17 @@ export const CUSTOMER_DOCUMENT_TYPES = {
 } as const
 export type CustomerDocumentType =
   (typeof CUSTOMER_DOCUMENT_TYPES)[keyof typeof CUSTOMER_DOCUMENT_TYPES]
+
+export const CUSTOMER_DOCUMENT_PURPOSES = {
+  IDENTITY: 'IDENTITY',
+  IDENTITY_EXPIRY: 'IDENTITY_EXPIRY',
+  LICENSE: 'LICENSE',
+  LICENSE_EXPIRY: 'LICENSE_EXPIRY',
+  SIGNATURE: 'SIGNATURE',
+  GENERAL: 'GENERAL',
+} as const
+export type CustomerDocumentPurpose =
+  (typeof CUSTOMER_DOCUMENT_PURPOSES)[keyof typeof CUSTOMER_DOCUMENT_PURPOSES]
 
 export const CUSTOMER_FILE_STATUSES = {
   ACTIVE: 'ACTIVE',

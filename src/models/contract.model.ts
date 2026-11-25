@@ -45,6 +45,7 @@ const contractSchema = new Schema(
     lenderName: { type: String, trim: true, maxlength: 200 },
     borrowCost: { type: String, trim: true, maxlength: 20 },
     notes: { type: String, trim: true, maxlength: 2000 },
+    details: { type: Schema.Types.Mixed },
     acceptedTermsVersionId: { type: Schema.Types.ObjectId },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     approvedAt: { type: Date },

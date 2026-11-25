@@ -98,6 +98,7 @@ export async function uploadDocument(
       result: 'failure',
       metadata: {
         documentType: input.documentType,
+        purpose: input.purpose,
         outcome: active ? 'duplicate_for_customer' : 'duplicate_archived_for_customer',
         existingDocumentId: existing.id,
         sha256Prefix,
@@ -126,6 +127,7 @@ export async function uploadDocument(
       organizationId: customer.organizationId,
       branchId: customer.branchId,
       documentType: input.documentType,
+      purpose: input.purpose,
       storageKey,
       originalFilename: filename.filename,
       byteSize: bytes.length,
@@ -155,6 +157,7 @@ export async function uploadDocument(
     metadata: {
       documentId: document.id,
       documentType: document.documentType,
+      purpose: document.purpose,
       byteSize: document.byteSize,
       mimeType: document.mimeType,
       sha256Prefix,

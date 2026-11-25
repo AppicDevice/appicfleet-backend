@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { FilterQuery, SortOrder } from 'mongoose'
 import {
+  CONTRACT_TYPES,
   CONTRACT_STATUSES,
   type ContractSortField,
   type ContractStatus,
@@ -57,6 +58,7 @@ export type ContractRecord = {
   lenderName?: string
   borrowCost?: string
   notes?: string
+  details?: Record<string, unknown>
   acceptedTermsVersionId?: string
   approvedBy?: string
   approvedAt?: Date
@@ -89,6 +91,7 @@ type Persistable = {
   lenderName?: string
   borrowCost?: string
   notes?: string
+  details?: Record<string, unknown>
   acceptedTermsVersionId?: { toString(): string }
   approvedBy?: { toString(): string }
   approvedAt?: Date
@@ -122,6 +125,7 @@ function toContract(doc: Persistable): ContractRecord {
     lenderName: doc.lenderName,
     borrowCost: doc.borrowCost,
     notes: doc.notes,
+    details: doc.details,
     acceptedTermsVersionId: doc.acceptedTermsVersionId?.toString(),
     approvedBy: doc.approvedBy?.toString(),
     approvedAt: doc.approvedAt,
@@ -170,6 +174,7 @@ export async function insertContract(input: {
   lenderName?: string
   borrowCost?: string
   notes?: string
+  details?: Record<string, unknown>
   createdBy: string
 }): Promise<ContractRecord> {
   try {
@@ -242,6 +247,14 @@ export async function updateDraftContract(
   patch: Record<string, unknown>,
 ): Promise<ContractRecord | null> {
   return transitionContract(id, organizationId, CONTRACT_STATUSES.DRAFT, CONTRACT_STATUSES.DRAFT, patch)
+}
+
+export async function updateActiveContract(
+  id: string,
+  organizationId: string,
+  patch: Record<string, unknown>,
+): Promise<ContractRecord | null> {
+  return transitionContract(id, organizationId, CONTRACT_STATUSES.ACTIVE, CONTRACT_STATUSES.ACTIVE, patch)
 }
 
 export async function listContracts(input: {
@@ -327,6 +340,88 @@ export async function listContracts(input: {
     Contract.countDocuments(filter),
   ])
   return { items: items.map((doc) => toContract(doc as Persistable)), total }
+}
+
+export type ContractStatsInput = {
+  organizationId: string
+  branchIds?: string[]
+  legalEntityIds?: string[]
+  branchId?: string
+  type?: ContractType
+  search?: string
+}
+
+/** Counts contract statuses and customer segments within the directory's access scope. */
+export async function countContractsByStatusAndType(
+  input: ContractStatsInput,
+): Promise<{ total: number; byStatus: Record<string, number>; byType: Record<string, number> }> {
+  const organizationId = toObjectId(input.organizationId)
+  if (!organizationId) return { total: 0, byStatus: {}, byType: {} }
+
+  const filter: FilterQuery<unknown> = { organizationId }
+  if (input.branchIds) {
+    filter.branchId = { $in: input.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
+  }
+  if (input.legalEntityIds) {
+    filter.legalEntityId = { $in: input.legalEntityIds.map((id) => toObjectId(id)).filter(Boolean) }
+  }
+  if (input.branchId) filter.branchId = toObjectId(input.branchId)
+  if (input.type) filter.type = input.type
+  if (input.search) {
+    const pattern = { $regex: escapeRegex(input.search), $options: 'i' }
+    const [customers, vehicles] = await Promise.all([
+      Customer.find({
+        organizationId,
+        $or: [
+          { displayName: pattern },
+          { email: pattern },
+          { phone: pattern },
+          { customerNumber: pattern },
+          { 'corporate.legalName': pattern },
+        ],
+      })
+        .select('_id')
+        .limit(50)
+        .lean(),
+      Vehicle.find({
+        organizationId,
+        $or: [{ plateNumber: pattern }, { vin: pattern }],
+      })
+        .select('_id')
+        .limit(50)
+        .lean(),
+    ])
+    filter.$or = [
+      { contractNumber: pattern },
+      { currentPlate: pattern },
+      { currentVin: pattern },
+      { 'customerSnapshot.displayName': pattern },
+      { 'customerSnapshot.companyName': pattern },
+      { customerId: { $in: customers.map((row) => row._id) } },
+      { currentVehicleId: { $in: vehicles.map((row) => row._id) } },
+    ]
+  }
+
+  try {
+    const rows = await Contract.aggregate<{
+      _id: { status: string; type: string }
+      count: number
+    }>([
+      { $match: filter },
+      { $group: { _id: { status: '$status', type: '$type' }, count: { $sum: 1 } } },
+    ])
+    const byStatus: Record<string, number> = {}
+    const byType: Record<string, number> = {}
+    let total = 0
+    for (const row of rows) {
+      byStatus[row._id.status] = (byStatus[row._id.status] ?? 0) + row.count
+      byType[row._id.type] = (byType[row._id.type] ?? 0) + row.count
+      total += row.count
+    }
+    return { total, byStatus, byType }
+  } catch (error) {
+    rethrowDatabaseError(error, 'Contract stats could not be loaded.')
+  }
 }
 
 export async function insertStatusEvent(input: {

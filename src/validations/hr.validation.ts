@@ -43,6 +43,7 @@ export const listEmployeesQuerySchema = paginationQuerySchema.extend({
   positionId: objectIdSchema.optional(),
   status: employmentStatusInput.optional(),
   employmentType: employmentTypeInput.optional(),
+  jobTitle: z.string().trim().max(200).optional(),
   hireFrom: instantSchema.optional(),
   hireTo: instantSchema.optional(),
   sort: z.enum(EMPLOYEE_SORT_FIELDS).optional(),

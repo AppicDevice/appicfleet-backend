@@ -1,6 +1,7 @@
 import { Schema, model } from 'mongoose'
 import {
   CUSTOMER_DOCUMENT_TYPES,
+  CUSTOMER_DOCUMENT_PURPOSES,
   CUSTOMER_FILE_STATUSES,
   OCR_STATUSES,
 } from '../constants/customers.js'
@@ -13,6 +14,7 @@ const customerDocumentSchema = new Schema<ICustomerDocument>(
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     documentType: { type: String, required: true, enum: Object.values(CUSTOMER_DOCUMENT_TYPES) },
+    purpose: { type: String, enum: Object.values(CUSTOMER_DOCUMENT_PURPOSES) },
     storageKey: { type: String, required: true, trim: true, maxlength: 128 },
     originalFilename: { type: String, required: true, trim: true, maxlength: 200 },
     byteSize: { type: Number, required: true, min: 1, validate: Number.isInteger },

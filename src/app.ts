@@ -17,6 +17,7 @@ import { apiRouter } from './routes/index.js'
 export function isLargeJsonUpload(method: string, path: string): boolean {
   if (method !== 'POST') return false
   if (path.includes('/customers/') && path.endsWith('/documents')) return true
+  if (path.includes('/contracts/') && path.endsWith('/documents')) return true
   if (path.includes('/vehicles/') && path.endsWith('/photo')) return true
   return false
 }
@@ -34,8 +35,7 @@ export function createApp(): Express {
 
   app.use(helmet())
   app.use(cors(corsOptions))
-  // The default JSON limit applies everywhere except the customer document upload, whose body
-  // carries a base64 file (5 MB decoded is about 6.7 MB of text).
+  // The default JSON limit applies everywhere except document/photo uploads with base64 payloads.
   const defaultJson = express.json({ limit: appConfig.bodyLimit })
   const customerUploadJson = express.json({ limit: CUSTOMER_UPLOAD_BODY_LIMIT })
   app.use((req, res, next) =>

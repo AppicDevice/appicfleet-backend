@@ -336,6 +336,7 @@ export async function listEmployees(input: {
   positionId?: string
   status?: EmploymentStatus
   employmentType?: EmploymentType
+  jobTitle?: string
   managerEmployeeId?: string
   search?: string
   hireFrom?: Date
@@ -356,6 +357,9 @@ export async function listEmployees(input: {
   if (input.positionId) filter.positionId = toObjectId(input.positionId)
   if (input.status) filter.status = input.status
   if (input.employmentType) filter.employmentType = input.employmentType
+  if (input.jobTitle) {
+    filter.jobTitle = new RegExp(input.jobTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
+  }
   if (input.managerEmployeeId) filter.managerEmployeeId = toObjectId(input.managerEmployeeId)
   if (input.hireFrom || input.hireTo) {
     filter.hireDate = {}

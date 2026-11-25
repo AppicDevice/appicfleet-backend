@@ -58,6 +58,8 @@ export async function getDashboardOverview(
     bookingStatuses,
     bookingStatusesPrev,
     activeContracts,
+    contractTypeCounts,
+    totalCustomers,
     overdueCount,
     fleetUtil,
     fleetStatus,
@@ -65,11 +67,17 @@ export async function getDashboardOverview(
     payments,
     revenueSeries,
     bookingSeries,
+    contractSeries,
+    customerSeries,
+    pendingPaymentTotals,
+    paymentSeries,
     upcomingReturns,
     overdueContracts,
     recentBookingRows,
     recentPaymentRows,
     recentContractRows,
+    recentVehicleRows,
+    recentCustomerRows,
   ] = await Promise.all([
     financial
       ? repo.sumPostedInvoiceRevenue(scope, range.from, range.toExclusive)
@@ -80,6 +88,8 @@ export async function getDashboardOverview(
     repo.countBookingsByStatus(scope, range.from, range.toExclusive),
     repo.countBookingsByStatus(scope, prev.from, prev.toExclusive),
     repo.countActiveContracts(scope),
+    repo.countContractsByType(scope),
+    repo.countCustomers(scope),
     repo.countOverdueContracts(scope),
     repo.fleetUtilizationSnapshot(scope),
     repo.fleetStatusCounts(scope),
@@ -89,11 +99,21 @@ export async function getDashboardOverview(
       : Promise.resolve({ amount: null as string | null, count: 0 }),
     financial ? repo.revenueTrend(scope, range.from, range.toExclusive, groupBy) : Promise.resolve([]),
     repo.bookingTrend(scope, range.from, range.toExclusive, groupBy),
+    repo.contractTrend(scope, range.from, range.toExclusive, groupBy),
+    repo.customerTrend(scope, range.from, range.toExclusive, groupBy),
+    financial
+      ? repo.sumPendingPayments(scope, range.from, range.toExclusive)
+      : Promise.resolve({ amount: null as string | null, count: 0, currency: null }),
+    financial
+      ? repo.paymentTrend(scope, range.from, range.toExclusive, groupBy)
+      : Promise.resolve({ currency: null, series: [] as Array<{ period: string; paid: string; pending: string }> }),
     repo.listUpcomingReturns(scope, upcoming.from, upcoming.toExclusive, 15),
     repo.listOverdueContracts(scope, new Date(), 15),
     repo.recentBookings(scope, 8),
     financial ? repo.recentPayments(scope, 8) : Promise.resolve([]),
     repo.recentContracts(scope, 8),
+    repo.recentVehicles(scope, 8),
+    repo.recentCustomers(scope, 8),
   ])
 
   const bookingTotal = Object.values(bookingStatuses).reduce((a, b) => a + b, 0)
@@ -138,6 +158,11 @@ export async function getDashboardOverview(
         count: activeContracts,
         overdueCount,
       },
+      totalVehicles: Object.values(fleetStatus).reduce((total, count) => total + count, 0),
+      totalContracts: Object.values(contractTypeCounts).reduce((total, count) => total + count, 0),
+      b2cContracts: (contractTypeCounts.B2C ?? 0) + (contractTypeCounts.DRAFT_B2C ?? 0),
+      b2bContracts: (contractTypeCounts.B2B ?? 0) + (contractTypeCounts.DRAFT_B2B ?? 0),
+      totalCustomers,
       fleetUtilization: {
         rented: fleetUtil.rented,
         eligible: fleetUtil.eligible,
@@ -159,12 +184,24 @@ export async function getDashboardOverview(
             count: payments.count,
           }
         : null,
+      pendingPayments: financial
+        ? {
+            amount: pendingPaymentTotals.amount,
+            count: pendingPaymentTotals.count,
+            currency: pendingPaymentTotals.currency,
+          }
+        : null,
     },
     charts: {
       groupBy: groupBy.toLowerCase(),
       revenueTrend: revenueSeries,
       bookingTrend: bookingSeries,
       fleetStatus: mapStatusCounts(fleetStatus),
+      contractType: mapStatusCounts(contractTypeCounts),
+      contractTrend: contractSeries,
+      customerTrend: customerSeries,
+      paymentTrend: paymentSeries.series,
+      paymentCurrency: paymentSeries.currency,
     },
     operational: {
       upcomingReturns: upcomingReturns.map((row) => ({
@@ -194,9 +231,22 @@ export async function getDashboardOverview(
       })),
       contracts: recentContractRows.map((row) => ({
         ...row,
+        type: toPublicEnum(row.type as never),
         status: toPublicEnum(row.status as never),
         startsAt: row.startsAt.toISOString(),
         endsAt: row.endsAt.toISOString(),
+        createdAt: row.createdAt.toISOString(),
+      })),
+      vehicles: recentVehicleRows.map((row) => ({
+        ...row,
+        status: toPublicEnum(row.status as never),
+        createdAt: row.createdAt.toISOString(),
+      })),
+      customers: recentCustomerRows.map((row) => ({
+        ...row,
+        type: toPublicEnum(row.type as never),
+        status: toPublicEnum(row.status as never),
+        createdAt: row.createdAt.toISOString(),
       })),
     },
   }

@@ -102,18 +102,29 @@ export async function revenueTrend(
     },
     {
       $group: {
-        _id: { $dateToString: { format: dateFormat, date: '$documentDate' } },
+        _id: {
+          currency: '$currency',
+          period: { $dateToString: { format: dateFormat, date: '$documentDate' } },
+        },
         amount: decimalSum('totalAmount'),
         count: { $sum: 1 },
       },
     },
-    { $sort: { _id: 1 } },
+    { $sort: { '_id.period': 1 } },
   ])
-  return rows.map((row) => ({
-    period: String(row._id),
-    amount: moneyFromAgg(row.amount),
-    count: row.count as number,
-  }))
+  const currencyCounts = new Map<string, number>()
+  for (const row of rows) {
+    const currency = String(row._id.currency)
+    currencyCounts.set(currency, (currencyCounts.get(currency) ?? 0) + Number(row.count ?? 0))
+  }
+  const currency = [...currencyCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+  return rows
+    .filter((row) => String(row._id.currency) === currency)
+    .map((row) => ({
+      period: String(row._id.period),
+      amount: moneyFromAgg(row.amount),
+      count: row.count as number,
+    }))
 }
 
 export async function countBookingsByStatus(
@@ -159,12 +170,76 @@ export async function bookingTrend(
   return rows.map((row) => ({ period: String(row._id), count: row.count as number }))
 }
 
+export async function contractTrend(
+  scope: ScopeFilter,
+  from: Date,
+  toExclusive: Date,
+  groupBy: 'DAY' | 'WEEK' | 'MONTH',
+): Promise<Array<{ period: string; count: number }>> {
+  const dateFormat =
+    groupBy === 'MONTH' ? '%Y-%m' : groupBy === 'WEEK' ? '%G-W%V' : '%Y-%m-%d'
+  const rows = await Contract.aggregate([
+    {
+      $match: {
+        ...buildScopeMatch(scope),
+        createdAt: { $gte: from, $lt: toExclusive },
+      },
+    },
+    {
+      $group: {
+        _id: { $dateToString: { format: dateFormat, date: '$createdAt' } },
+        count: { $sum: 1 },
+      },
+    },
+    { $sort: { _id: 1 } },
+  ])
+  return rows.map((row) => ({ period: String(row._id), count: row.count as number }))
+}
+
+export async function customerTrend(
+  scope: ScopeFilter,
+  from: Date,
+  toExclusive: Date,
+  groupBy: 'DAY' | 'WEEK' | 'MONTH',
+): Promise<Array<{ period: string; count: number }>> {
+  const dateFormat =
+    groupBy === 'MONTH' ? '%Y-%m' : groupBy === 'WEEK' ? '%G-W%V' : '%Y-%m-%d'
+  const rows = await Customer.aggregate([
+    {
+      $match: {
+        ...buildScopeMatch(scope),
+        createdAt: { $gte: from, $lt: toExclusive },
+      },
+    },
+    {
+      $group: {
+        _id: { $dateToString: { format: dateFormat, date: '$createdAt' } },
+        count: { $sum: 1 },
+      },
+    },
+    { $sort: { _id: 1 } },
+  ])
+  return rows.map((row) => ({ period: String(row._id), count: row.count as number }))
+}
+
 export async function countContractsByStatus(scope: ScopeFilter): Promise<Record<string, number>> {
   const rows = await Contract.aggregate([
     { $match: buildScopeMatch(scope) },
     { $group: { _id: '$status', count: { $sum: 1 } } },
   ])
   return Object.fromEntries(rows.map((row) => [String(row._id), row.count as number]))
+}
+
+export async function countContractsByType(scope: ScopeFilter): Promise<Record<string, number>> {
+  const rows = await Contract.aggregate([
+    { $match: buildScopeMatch(scope) },
+    { $group: { _id: '$type', count: { $sum: 1 } } },
+  ])
+  return Object.fromEntries(rows.map((row) => [String(row._id), row.count as number]))
+}
+
+export async function countCustomers(scope: ScopeFilter): Promise<number> {
+  return Customer.countDocuments(buildScopeMatch(scope))
 }
 
 export async function countActiveContracts(scope: ScopeFilter): Promise<number> {
@@ -318,6 +393,90 @@ export async function sumCompletedPayments(
   return { amount: moneyFromAgg(row?.amount), count: (row?.count as number) ?? 0 }
 }
 
+export async function sumPendingPayments(
+  scope: ScopeFilter,
+  from: Date,
+  toExclusive: Date,
+): Promise<{ amount: string; count: number; currency: string | null }> {
+  const rows = await Payment.aggregate([
+    {
+      $match: {
+        ...buildScopeMatch(scope),
+        status: PAYMENT_STATUSES.PENDING,
+        paymentDate: { $gte: from, $lt: toExclusive },
+      },
+    },
+    {
+      $group: {
+        _id: '$currency',
+        amount: decimalSum('amount'),
+        count: { $sum: 1 },
+      },
+    },
+    { $sort: { count: -1 } },
+  ])
+  const primary = rows[0]
+  return {
+    amount: moneyFromAgg(primary?.amount),
+    count: (primary?.count as number) ?? 0,
+    currency: primary?._id ? String(primary._id) : null,
+  }
+}
+
+export async function paymentTrend(
+  scope: ScopeFilter,
+  from: Date,
+  toExclusive: Date,
+  groupBy: 'DAY' | 'WEEK' | 'MONTH',
+): Promise<{
+  currency: string | null
+  series: Array<{ period: string; paid: string; pending: string }>
+}> {
+  const dateFormat =
+    groupBy === 'MONTH' ? '%Y-%m' : groupBy === 'WEEK' ? '%G-W%V' : '%Y-%m-%d'
+  const rows = await Payment.aggregate([
+    {
+      $match: {
+        ...buildScopeMatch(scope),
+        status: { $in: [PAYMENT_STATUSES.COMPLETED, PAYMENT_STATUSES.PENDING] },
+        paymentDate: { $gte: from, $lt: toExclusive },
+      },
+    },
+    {
+      $group: {
+        _id: {
+          currency: '$currency',
+          period: { $dateToString: { format: dateFormat, date: '$paymentDate' } },
+          status: '$status',
+        },
+        amount: decimalSum('amount'),
+        count: { $sum: 1 },
+      },
+    },
+    { $sort: { '_id.period': 1 } },
+  ])
+
+  const currencyCounts = new Map<string, number>()
+  for (const row of rows) {
+    const currency = String(row._id.currency)
+    currencyCounts.set(currency, (currencyCounts.get(currency) ?? 0) + Number(row.count ?? 0))
+  }
+  const currency = [...currencyCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
+  const periods = new Map<string, { paid: string; pending: string }>()
+  for (const row of rows) {
+    if (String(row._id.currency) !== currency) continue
+    const period = String(row._id.period)
+    const values = periods.get(period) ?? { paid: '0.00', pending: '0.00' }
+    if (row._id.status === PAYMENT_STATUSES.COMPLETED) values.paid = moneyFromAgg(row.amount)
+    if (row._id.status === PAYMENT_STATUSES.PENDING) values.pending = moneyFromAgg(row.amount)
+    periods.set(period, values)
+  }
+  return {
+    currency,
+    series: [...periods.entries()].map(([period, values]) => ({ period, ...values })),
+  }
+}
+
 export async function recentBookings(scope: ScopeFilter, limit = 8) {
   const docs = await Booking.find(buildScopeMatch(scope)).sort({ createdAt: -1 }).limit(limit).lean()
   return docs.map((doc) => ({
@@ -353,11 +512,40 @@ export async function recentContracts(scope: ScopeFilter, limit = 8) {
   return docs.map((doc) => ({
     id: doc._id.toString(),
     contractNumber: String(doc.contractNumber),
+    customerId: doc.customerId.toString(),
     customerName: doc.customerSnapshot?.displayName ? String(doc.customerSnapshot.displayName) : null,
+    vehicleId: doc.currentVehicleId ? doc.currentVehicleId.toString() : null,
     vehiclePlate: doc.currentPlate ? String(doc.currentPlate) : null,
+    type: String(doc.type),
     status: String(doc.status),
     startsAt: doc.startsAt as Date,
     endsAt: doc.endsAt as Date,
+    createdAt: doc.createdAt as Date,
+  }))
+}
+
+export async function recentVehicles(scope: ScopeFilter, limit = 8) {
+  const docs = await Vehicle.find(buildScopeMatch(scope)).sort({ createdAt: -1 }).limit(limit).lean()
+  return docs.map((doc) => ({
+    id: doc._id.toString(),
+    plateNumber: String(doc.plateNumber),
+    make: String(doc.make),
+    model: String(doc.model),
+    year: Number(doc.year),
+    status: String(doc.status),
+    createdAt: doc.createdAt as Date,
+  }))
+}
+
+export async function recentCustomers(scope: ScopeFilter, limit = 8) {
+  const docs = await Customer.find(buildScopeMatch(scope)).sort({ createdAt: -1 }).limit(limit).lean()
+  return docs.map((doc) => ({
+    id: doc._id.toString(),
+    customerNumber: String(doc.customerNumber),
+    displayName: String(doc.displayName),
+    type: String(doc.type),
+    status: String(doc.status),
+    createdAt: doc.createdAt as Date,
   }))
 }
 

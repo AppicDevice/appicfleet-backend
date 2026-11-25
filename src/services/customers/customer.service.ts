@@ -1,4 +1,8 @@
-import { CUSTOMER_STATUSES, CUSTOMER_TYPES } from '../../constants/customers.js'
+import {
+  CUSTOMER_PROFILE_TYPES,
+  CUSTOMER_STATUSES,
+  CUSTOMER_TYPES,
+} from '../../constants/customers.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { ENTITY_STATUSES } from '../../constants/roles.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
@@ -6,7 +10,9 @@ import type { ICustomerCorporate, ICustomerIndividual } from '../../interfaces/c
 import { findBranchById } from '../../repositories/branches/branch.repository.js'
 import {
   createCustomer,
+  countCustomersByStatusAndType,
   listCustomers,
+  softDeleteCustomer,
   transitionCustomerStatus,
   updateCustomer,
   type CustomerUpdate,
@@ -19,6 +25,7 @@ import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import type {
   ChangeCustomerStatusBody,
   CreateCustomerBody,
+  CustomerStatsQuery,
   ListCustomersQuery,
   UpdateCustomerBody,
 } from '../../validations/customer.validation.js'
@@ -85,6 +92,7 @@ export async function listCustomerDirectory(ctx: AccessContext, query: ListCusto
     search: query.search?.trim() ? query.search.trim() : undefined,
     status: query.status,
     type: query.type,
+    customerType: query.customerType,
     documentStatus: query.documentStatus,
     branchIds,
     legalEntityIds,
@@ -99,6 +107,36 @@ export async function listCustomerDirectory(ctx: AccessContext, query: ListCusto
     pagination.limit,
     result.total,
   )
+}
+
+export async function getCustomerRegisterStats(ctx: AccessContext, query: CustomerStatsQuery) {
+  assertPermission(ctx, PERMISSIONS.CUSTOMER_VIEW)
+  const organizationId = resolveCustomerOrganization(ctx, query.organizationId)
+  const orgWide = isOrganizationWide(ctx)
+
+  let branchIds: string[] | undefined = orgWide ? undefined : [...ctx.branchIds]
+  if (query.branchId) {
+    branchIds = branchIds ? branchIds.filter((id) => id === query.branchId) : [query.branchId]
+  }
+  const legalEntityIds = !orgWide && ctx.legalEntityIds.length > 0 ? [...ctx.legalEntityIds] : undefined
+  const { total, byStatus, byType } = await countCustomersByStatusAndType({
+    organizationId,
+    customerType: query.customerType,
+    search: query.search?.trim() ? query.search.trim() : undefined,
+    branchIds,
+    legalEntityIds,
+    sensitiveSearch: hasPermission(ctx, PERMISSIONS.CUSTOMER_VIEW_SENSITIVE),
+  })
+
+  return {
+    total,
+    active: byStatus[CUSTOMER_STATUSES.ACTIVE] ?? 0,
+    inactive: byStatus[CUSTOMER_STATUSES.INACTIVE] ?? 0,
+    suspended: byStatus[CUSTOMER_STATUSES.SUSPENDED] ?? 0,
+    individual: byType[CUSTOMER_PROFILE_TYPES.INDIVIDUAL] ?? 0,
+    organization: byType[CUSTOMER_PROFILE_TYPES.ORGANIZATION] ?? 0,
+    tourist: byType[CUSTOMER_PROFILE_TYPES.TOURIST] ?? 0,
+  }
 }
 
 export async function getCustomer(
@@ -132,7 +170,16 @@ export async function addCustomer(
   }
   assertVehicleLegalEntityScope(ctx, legalEntity.id, organizationId)
 
-  const isIndividual = input.type === CUSTOMER_TYPES.INDIVIDUAL
+  const customerType =
+    input.customerType ??
+    (input.type === CUSTOMER_TYPES.CORPORATE
+      ? CUSTOMER_PROFILE_TYPES.ORGANIZATION
+      : CUSTOMER_PROFILE_TYPES.INDIVIDUAL)
+  const type =
+    customerType === CUSTOMER_PROFILE_TYPES.ORGANIZATION
+      ? CUSTOMER_TYPES.CORPORATE
+      : CUSTOMER_TYPES.INDIVIDUAL
+  const isIndividual = type === CUSTOMER_TYPES.INDIVIDUAL
   const individual: ICustomerIndividual | undefined = isIndividual ? input.individual : undefined
   const corporate: ICustomerCorporate | undefined = isIndividual
     ? undefined
@@ -150,13 +197,24 @@ export async function addCustomer(
     organizationId,
     legalEntityId: legalEntity.id,
     branchId: branch.id,
-    type: input.type,
+    type,
+    customerType,
     displayName,
     email: input.email,
     phone: input.phone,
     alternatePhone: input.alternatePhone,
     address: input.address,
     notes: input.notes,
+    residency: input.residency,
+    identityDocumentType: input.identityDocumentType,
+    identityNumber: input.identityNumber,
+    identityIssuedOn: input.identityIssuedOn,
+    identityExpiresOn: input.identityExpiresOn,
+    identityIssuePlace: input.identityIssuePlace,
+    licenseNumber: input.licenseNumber,
+    licenseIssuedOn: input.licenseIssuedOn,
+    licenseExpiresOn: input.licenseExpiresOn,
+    vatNumber: input.vatNumber,
     individual,
     corporate,
     normalizedEmail: normalizeEmail(input.email),
@@ -192,7 +250,17 @@ export async function changeCustomer(
   meta: RequestMeta,
 ): Promise<CustomerWithDuplicates> {
   const existing = await loadAccessibleCustomer(ctx, id)
-  const isIndividual = existing.type === CUSTOMER_TYPES.INDIVIDUAL
+  const customerType =
+    input.customerType ??
+    existing.customerType ??
+    (existing.type === CUSTOMER_TYPES.CORPORATE
+      ? CUSTOMER_PROFILE_TYPES.ORGANIZATION
+      : CUSTOMER_PROFILE_TYPES.INDIVIDUAL)
+  const type =
+    customerType === CUSTOMER_PROFILE_TYPES.ORGANIZATION
+      ? CUSTOMER_TYPES.CORPORATE
+      : CUSTOMER_TYPES.INDIVIDUAL
+  const isIndividual = type === CUSTOMER_TYPES.INDIVIDUAL
 
   if (isIndividual && input.corporate) {
     throw invalidField('corporate', 'Corporate details do not apply to an individual')
@@ -202,20 +270,40 @@ export async function changeCustomer(
   }
 
   const update: CustomerUpdate = {
+    type,
+    customerType,
     displayName: input.displayName,
     email: input.email,
     phone: input.phone,
     alternatePhone: input.alternatePhone,
     notes: input.notes,
     address: input.address,
-    individual: input.individual,
-    corporate: input.corporate && {
+    residency: input.residency,
+    identityDocumentType: input.identityDocumentType,
+    identityNumber: input.identityNumber,
+    identityIssuedOn: input.identityIssuedOn,
+    identityExpiresOn: input.identityExpiresOn,
+    identityIssuePlace: input.identityIssuePlace,
+    licenseNumber: input.licenseNumber,
+    licenseIssuedOn: input.licenseIssuedOn,
+    licenseExpiresOn: input.licenseExpiresOn,
+    vatNumber: input.vatNumber,
+    individual: isIndividual
+      ? input.individual ?? (existing.type !== type ? {} : undefined)
+      : null,
+    corporate: isIndividual
+      ? null
+      : input.corporate
+        ? {
       ...input.corporate,
       registrationNumber:
         input.corporate.registrationNumber === undefined
           ? undefined
           : (normalizeRegistration(input.corporate.registrationNumber) ?? null),
-    },
+          }
+        : existing.type !== type
+          ? { legalName: input.displayName ?? existing.displayName }
+          : undefined,
   }
   if (input.email !== undefined) update.normalizedEmail = normalizeEmail(input.email) ?? null
   if (input.phone !== undefined) update.normalizedPhone = normalizePhone(input.phone) ?? null
@@ -223,7 +311,7 @@ export async function changeCustomer(
   // Keep the display name in step with the name fields unless the client set it explicitly.
   if (input.displayName === undefined && (input.individual || input.corporate)) {
     const next = buildDisplayName({
-      type: existing.type,
+      type,
       individual: existing.individual && {
         firstName: input.individual?.firstName ?? existing.individual.firstName,
         middleName:
@@ -307,4 +395,29 @@ export async function changeCustomerStatus(
     meta,
   })
   return toCustomerResource(updated, false)
+}
+
+export async function deleteCustomer(
+  ctx: AccessContext,
+  id: string,
+  meta: RequestMeta,
+): Promise<void> {
+  assertPermission(ctx, PERMISSIONS.CUSTOMER_DEACTIVATE)
+  const customer = await loadAccessibleCustomer(ctx, id)
+  const deleted = await softDeleteCustomer(customer.id, customer.organizationId, ctx.userId)
+  if (!deleted) throw notFound('Customer was not found.')
+
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.CUSTOMER_DELETE,
+    entityType: AUDIT_ENTITY_TYPES.CUSTOMER,
+    entityId: deleted.id,
+    actorUserId: ctx.userId,
+    organizationId: deleted.organizationId,
+    branchId: deleted.branchId,
+    metadata: {
+      customerNumber: deleted.customerNumber,
+      softDelete: true,
+    },
+    meta,
+  })
 }

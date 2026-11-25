@@ -41,6 +41,7 @@ export function toContractResource(contract: ContractRecord) {
     lenderName: contract.lenderName,
     borrowCost: contract.borrowCost,
     notes: contract.notes,
+    details: contract.details,
     acceptedTermsVersionId: contract.acceptedTermsVersionId,
     approvedAt: contract.approvedAt?.toISOString(),
     activatedAt: contract.activatedAt?.toISOString(),
@@ -77,6 +78,14 @@ export function toContractDetail(input: {
   handover: Row | null
   vehicleReturn: Row | null
   history: Row[]
+  documents: {
+    id: string
+    documentType: string
+    originalFilename: string
+    byteSize: number
+    mimeType: string
+    createdAt: Date
+  }[]
 }) {
   const charges = input.charges.map(chargeOf)
   return {
@@ -170,6 +179,14 @@ export function toContractDetail(input: {
       toStatus: toPublicEnum(String(row.toStatus)),
       reason: row.reason ? String(row.reason) : undefined,
       createdAt: iso(row.createdAt),
+    })),
+    documents: input.documents.map((document) => ({
+      id: document.id,
+      documentType: toPublicEnum(document.documentType),
+      originalFilename: document.originalFilename,
+      byteSize: document.byteSize,
+      mimeType: document.mimeType,
+      createdAt: document.createdAt.toISOString(),
     })),
   }
 }

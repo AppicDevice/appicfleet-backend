@@ -3,7 +3,10 @@ import {
   ALLOWED_UPLOAD_MIME_TYPES,
   CONTACT_ROLES,
   CONTACT_STATUSES,
+  CUSTOMER_PROFILE_TYPES,
+  CUSTOMER_RESIDENCIES,
   CUSTOMER_DOCUMENT_STATUSES,
+  CUSTOMER_DOCUMENT_PURPOSES,
   CUSTOMER_DOCUMENT_TYPES,
   CUSTOMER_FILE_STATUSES,
   CUSTOMER_SORT_FIELDS,
@@ -29,11 +32,18 @@ import {
 } from './vehicle.validation.js'
 
 const customerTypeInput = enumInput(Object.values(CUSTOMER_TYPES))
+const customerProfileTypeInput = enumInput(Object.values(CUSTOMER_PROFILE_TYPES))
+const customerResidencyInput = enumInput(Object.values(CUSTOMER_RESIDENCIES))
+const identityDocumentTypeInput = enumInput([
+  CUSTOMER_DOCUMENT_TYPES.PASSPORT,
+  CUSTOMER_DOCUMENT_TYPES.EMIRATES_ID,
+] as const)
 const customerStatusInput = enumInput(Object.values(CUSTOMER_STATUSES))
 const documentStatusInput = enumInput(Object.values(CUSTOMER_DOCUMENT_STATUSES))
 const contactRoleInput = enumInput(Object.values(CONTACT_ROLES))
 const contactStatusInput = enumInput(Object.values(CONTACT_STATUSES))
 const documentTypeInput = enumInput(Object.values(CUSTOMER_DOCUMENT_TYPES))
+const documentPurposeInput = enumInput(Object.values(CUSTOMER_DOCUMENT_PURPOSES))
 const fileStatusInput = enumInput(Object.values(CUSTOMER_FILE_STATUSES))
 const duplicateStatusFilterInput = enumInput(Object.values(DUPLICATE_REVIEW_STATUSES))
 
@@ -90,9 +100,9 @@ const addressSchema = z.object({
 // ---------------------------------------------------------------------------------------------
 
 const individualCreateSchema = z.object({
-  firstName: text(80),
+  firstName: optionalText(80),
   middleName: optionalText(80),
-  lastName: text(80),
+  lastName: optionalText(80),
   dateOfBirth: dateOnlySchema.optional(),
   nationality: optionalText(60),
 })
@@ -125,6 +135,7 @@ export const createCustomerBodySchema = z
     organizationId: objectIdSchema.optional(),
     branchId: objectIdSchema,
     type: customerTypeInput,
+    customerType: customerProfileTypeInput.optional(),
     /** Derived from the name block when omitted. */
     displayName: optionalText(200),
     email: emailCreateSchema,
@@ -132,13 +143,39 @@ export const createCustomerBodySchema = z
     alternatePhone: phoneCreateSchema,
     address: addressSchema.optional(),
     notes: optionalText(2000),
+    residency: customerResidencyInput.optional(),
+    identityDocumentType: identityDocumentTypeInput.optional(),
+    identityNumber: optionalText(80),
+    identityIssuedOn: dateOnlySchema.optional(),
+    identityExpiresOn: futureDateOnlySchema.optional(),
+    identityIssuePlace: optionalText(100),
+    licenseNumber: optionalText(80),
+    licenseIssuedOn: dateOnlySchema.optional(),
+    licenseExpiresOn: futureDateOnlySchema.optional(),
+    vatNumber: optionalText(80),
     individual: individualCreateSchema.optional(),
     corporate: corporateCreateSchema.optional(),
   })
   .superRefine((value, ctx) => {
-    const isIndividual = value.type === CUSTOMER_TYPES.INDIVIDUAL
+    const isIndividual =
+      value.customerType === CUSTOMER_PROFILE_TYPES.ORGANIZATION
+        ? false
+        : value.customerType
+          ? true
+          : value.type === CUSTOMER_TYPES.INDIVIDUAL
     if (isIndividual && !value.individual) {
       ctx.addIssue({ code: 'custom', message: 'Enter the individual details', path: ['individual'] })
+    }
+    if (
+      isIndividual &&
+      !value.displayName &&
+      (!value.individual?.firstName || !value.individual.lastName)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Enter a display name or the first and last name',
+        path: ['displayName'],
+      })
     }
     if (!isIndividual && !value.corporate) {
       ctx.addIssue({ code: 'custom', message: 'Enter the corporate details', path: ['corporate'] })
@@ -157,6 +194,20 @@ export const createCustomerBodySchema = z
         path: ['individual'],
       })
     }
+    for (const [issuedKey, expiresKey] of [
+      ['identityIssuedOn', 'identityExpiresOn'],
+      ['licenseIssuedOn', 'licenseExpiresOn'],
+    ] as const) {
+      const issuedOn = value[issuedKey]
+      const expiresOn = value[expiresKey]
+      if (issuedOn && expiresOn && expiresOn < issuedOn) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `${expiresKey} must not be before ${issuedKey}`,
+          path: [expiresKey],
+        })
+      }
+    }
   })
 
 /**
@@ -169,8 +220,19 @@ export const updateCustomerBodySchema = z
     email: emailUpdateSchema,
     phone: phoneUpdateSchema,
     alternatePhone: phoneUpdateSchema,
+    customerType: customerProfileTypeInput.optional(),
     address: addressSchema.nullable().optional(),
     notes: clearableText(2000),
+    residency: customerResidencyInput.nullable().optional(),
+    identityDocumentType: identityDocumentTypeInput.nullable().optional(),
+    identityNumber: clearableText(80),
+    identityIssuedOn: dateOnlySchema.nullable().optional(),
+    identityExpiresOn: dateOnlySchema.nullable().optional(),
+    identityIssuePlace: clearableText(100),
+    licenseNumber: clearableText(80),
+    licenseIssuedOn: dateOnlySchema.nullable().optional(),
+    licenseExpiresOn: dateOnlySchema.nullable().optional(),
+    vatNumber: clearableText(80),
     individual: individualUpdateSchema.optional(),
     corporate: corporateUpdateSchema.optional(),
   })
@@ -190,11 +252,20 @@ export const listCustomersQuerySchema = paginationQuerySchema.extend({
   /** Only used by platform-wide accounts; ignored for organization-bound accounts. */
   organizationId: objectIdSchema.optional(),
   type: customerTypeInput.optional(),
+  customerType: customerProfileTypeInput.optional(),
   status: customerStatusInput.optional(),
   branchId: objectIdSchema.optional(),
   documentStatus: documentStatusInput.optional(),
   sort: z.enum(CUSTOMER_SORT_FIELDS).optional(),
   order: z.enum(['asc', 'desc']).optional(),
+})
+
+export const customerStatsQuerySchema = z.object({
+  /** Only used by platform-wide accounts; ignored for organization-bound accounts. */
+  organizationId: objectIdSchema.optional(),
+  customerType: customerProfileTypeInput.optional(),
+  branchId: objectIdSchema.optional(),
+  search: z.string().trim().max(120).optional(),
 })
 
 export const changeCustomerStatusBodySchema = z.object({
@@ -276,6 +347,7 @@ const mimeTypeSchema = z
 export const uploadCustomerDocumentBodySchema = z
   .object({
     documentType: documentTypeInput,
+    purpose: documentPurposeInput.optional(),
     filename: z.string().trim().min(1, 'Enter a filename').max(255, 'Use at most 255 characters'),
     mimeType: mimeTypeSchema,
     contentBase64: z
@@ -335,6 +407,7 @@ export type UpdateCustomerBody = z.infer<typeof updateCustomerBodySchema>
 export type CustomerIdParams = z.infer<typeof customerIdParamsSchema>
 export type CustomerRevealQuery = z.infer<typeof customerRevealQuerySchema>
 export type ListCustomersQuery = z.infer<typeof listCustomersQuerySchema>
+export type CustomerStatsQuery = z.infer<typeof customerStatsQuerySchema>
 export type ChangeCustomerStatusBody = z.infer<typeof changeCustomerStatusBodySchema>
 export type CustomerContactParams = z.infer<typeof customerContactParamsSchema>
 export type ListCustomerContactsQuery = z.infer<typeof listCustomerContactsQuerySchema>

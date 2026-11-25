@@ -33,6 +33,7 @@ export const AUDIT_ACTIONS = {
   VEHICLE_ASSIGNMENT_RELEASE: 'vehicle.assignment_release',
   CUSTOMER_CREATE: 'customer.create',
   CUSTOMER_UPDATE: 'customer.update',
+  CUSTOMER_DELETE: 'customer.delete',
   CUSTOMER_STATUS_CHANGE: 'customer.status_change',
   CUSTOMER_CONTACT_CHANGE: 'customer.contact_change',
   CUSTOMER_DOCUMENT_UPLOAD: 'customer.document_upload',

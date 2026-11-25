@@ -12,7 +12,9 @@ import {
   addCustomer,
   changeCustomer,
   changeCustomerStatus,
+  deleteCustomer,
   getCustomer,
+  getCustomerRegisterStats,
   listCustomerDirectory,
 } from '../../services/customers/customer.service.js'
 import {
@@ -31,6 +33,7 @@ import { asyncHandler } from '../../utils/asyncHandler.js'
 import type {
   ChangeCustomerStatusBody,
   CreateCustomerBody,
+  CustomerStatsQuery,
   CreateCustomerContactBody,
   CustomerContactParams,
   CustomerDocumentParams,
@@ -50,6 +53,12 @@ import type {
   UpdateCustomerContactBody,
   UploadCustomerDocumentBody,
 } from '../../validations/customer.validation.js'
+
+export const getCustomerStatsHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, CustomerStatsQuery>>(req)
+  const result = await getCustomerRegisterStats(requireAccess(req), query)
+  sendSuccess(res, 'Customer stats retrieved successfully.', result)
+})
 
 export const listCustomersHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ListCustomersQuery>>(req)
@@ -82,6 +91,12 @@ export const changeCustomerStatusHandler = asyncHandler(async (req, res) => {
     getValidated<ValidatedRequest<ChangeCustomerStatusBody, unknown, CustomerIdParams>>(req)
   const customer = await changeCustomerStatus(requireAccess(req), params.id, body, getRequestMeta(req))
   sendSuccess(res, 'Customer status updated successfully.', customer)
+})
+
+export const deleteCustomerHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  await deleteCustomer(requireAccess(req), params.id, getRequestMeta(req))
+  sendSuccess(res, 'Customer deleted successfully.')
 })
 
 // Contacts ------------------------------------------------------------------------------------

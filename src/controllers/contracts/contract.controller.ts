@@ -14,6 +14,7 @@ import {
   createDraft,
   extendContract,
   getContract,
+  getContractRegisterStats,
   listContractDirectory,
   quoteForCaller,
   recordHandover,
@@ -27,11 +28,18 @@ import {
   terminateContract,
   updateDraft,
 } from '../../services/contracts/contract.service.js'
+import {
+  downloadContractDocument,
+  removeContractDocument,
+  uploadContractDocument,
+} from '../../services/contracts/contract-document.service.js'
 import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
 import type { CustomerIdParams } from '../../validations/customer.validation.js'
 import type {
   AmendPricingBody,
+  ContractStatsQuery,
+  ContractDocumentParams,
   CreateContractBody,
   ExtendContractBody,
   HandoverBody,
@@ -42,9 +50,16 @@ import type {
   SignatureBody,
   SignatureCallbackBody,
   UpdateContractBody,
+  UploadContractDocumentBody,
 } from '../../validations/contract.validation.js'
 
 const reasonOf = (body: { reason: string }) => body.reason
+
+export const getContractStatsHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, ContractStatsQuery>>(req)
+  const stats = await getContractRegisterStats(requireAccess(req), query)
+  sendSuccess(res, 'Contract stats loaded successfully.', stats)
+})
 
 export const listContractsHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ListContractsQuery>>(req)
@@ -61,7 +76,45 @@ export const quoteHandler = asyncHandler(async (req, res) => {
 export const createContractHandler = asyncHandler(async (req, res) => {
   const { body } = getValidated<ValidatedRequest<CreateContractBody>>(req)
   const contract = await createDraft(requireAccess(req), body, getRequestMeta(req))
-  sendSuccess(res, 'Contract draft saved successfully.', contract, 201)
+  sendSuccess(res, 'Contract saved and activated successfully.', contract, 201)
+})
+
+export const uploadContractDocumentHandler = asyncHandler(async (req, res) => {
+  const { body, params } =
+    getValidated<ValidatedRequest<UploadContractDocumentBody, unknown, CustomerIdParams>>(req)
+  const document = await uploadContractDocument(requireAccess(req), params.id, body, getRequestMeta(req))
+  sendSuccess(res, 'Contract document uploaded successfully.', document, 201)
+})
+
+function asciiFilename(filename: string): string {
+  return filename.replace(/[^A-Za-z0-9._-]/g, '_')
+}
+
+export const downloadContractDocumentHandler = asyncHandler(async (req, res) => {
+  const { params } =
+    getValidated<ValidatedRequest<unknown, unknown, ContractDocumentParams>>(req)
+  const file = await downloadContractDocument(requireAccess(req), params.id, params.documentId)
+  res.setHeader('Content-Type', file.mimeType)
+  res.setHeader('Content-Length', String(file.bytes.length))
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${asciiFilename(file.filename)}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+  )
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.status(200).end(file.bytes)
+})
+
+export const removeContractDocumentHandler = asyncHandler(async (req, res) => {
+  const { params } =
+    getValidated<ValidatedRequest<unknown, unknown, ContractDocumentParams>>(req)
+  const result = await removeContractDocument(
+    requireAccess(req),
+    params.id,
+    params.documentId,
+    getRequestMeta(req),
+  )
+  sendSuccess(res, 'Contract document removed successfully.', result)
 })
 
 export const convertFromBookingHandler = asyncHandler(async (req, res) => {
@@ -85,7 +138,7 @@ export const getContractHandler = asyncHandler(async (req, res) => {
 export const updateContractHandler = asyncHandler(async (req, res) => {
   const { body, params } = getValidated<ValidatedRequest<UpdateContractBody, unknown, CustomerIdParams>>(req)
   const contract = await updateDraft(requireAccess(req), params.id, body, getRequestMeta(req))
-  sendSuccess(res, 'Contract draft updated successfully.', contract)
+  sendSuccess(res, 'Contract saved successfully.', contract)
 })
 
 export const submitContractHandler = asyncHandler(async (req, res) => {

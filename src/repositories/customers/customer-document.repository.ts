@@ -1,6 +1,7 @@
 import type { FilterQuery } from 'mongoose'
 import {
   CUSTOMER_FILE_STATUSES,
+  type CustomerDocumentPurpose,
   OCR_STATUSES,
   type CustomerDocumentType,
   type CustomerFileStatus,
@@ -17,6 +18,7 @@ export type CustomerDocumentRecord = {
   organizationId: string
   branchId: string
   documentType: CustomerDocumentType
+  purpose?: CustomerDocumentPurpose
   /** Opaque storage key. Never returned from the API. */
   storageKey: string
   originalFilename: string
@@ -39,6 +41,7 @@ type PersistableDocument = {
   organizationId: { toString(): string }
   branchId: { toString(): string }
   documentType: string
+  purpose?: string | null
   storageKey: string
   originalFilename: string
   byteSize: number
@@ -61,6 +64,7 @@ function toRecord(doc: PersistableDocument): CustomerDocumentRecord {
     organizationId: doc.organizationId.toString(),
     branchId: doc.branchId.toString(),
     documentType: doc.documentType as CustomerDocumentType,
+    purpose: doc.purpose as CustomerDocumentPurpose | undefined,
     storageKey: doc.storageKey,
     originalFilename: doc.originalFilename,
     byteSize: doc.byteSize,
@@ -161,6 +165,7 @@ export type NewCustomerDocument = {
   organizationId: string
   branchId: string
   documentType: CustomerDocumentType
+  purpose?: CustomerDocumentPurpose
   storageKey: string
   originalFilename: string
   byteSize: number

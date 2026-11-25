@@ -20,15 +20,23 @@ export function canTransition(from: ContractStatus, to: ContractStatus): boolean
   return CONTRACT_TRANSITIONS[from].includes(to)
 }
 
-/** B2C is an individual. B2B is a company. Borrow may use either; the vehicle must be borrowed. */
+/** B2C is an individual. B2B is a company. Borrow may use either; the vehicle must be borrowed.
+ *  DRAFT_B2C mirrors B2C, DRAFT_B2B mirrors B2B.
+ *  OLD_CONTRACT and NON_REVENUE accept any customer type. */
 export function requiredCustomerType(type: ContractType): CustomerType | undefined {
-  if (type === CONTRACT_TYPES.B2C) return CUSTOMER_TYPES.INDIVIDUAL
-  if (type === CONTRACT_TYPES.B2B) return CUSTOMER_TYPES.CORPORATE
+  if (type === CONTRACT_TYPES.B2C || type === CONTRACT_TYPES.DRAFT_B2C) return CUSTOMER_TYPES.INDIVIDUAL
+  if (type === CONTRACT_TYPES.B2B || type === CONTRACT_TYPES.DRAFT_B2B) return CUSTOMER_TYPES.CORPORATE
   return undefined
 }
 
 export function isDraftType(type: ContractType, status: ContractStatus): boolean {
-  return status === S.DRAFT && (type === CONTRACT_TYPES.B2C || type === CONTRACT_TYPES.B2B)
+  return (
+    status === S.DRAFT &&
+    (type === CONTRACT_TYPES.B2C ||
+      type === CONTRACT_TYPES.B2B ||
+      type === CONTRACT_TYPES.DRAFT_B2C ||
+      type === CONTRACT_TYPES.DRAFT_B2B)
+  )
 }
 
 /** Next slice must start where the current window ends. A later start is a gap. An earlier start overlaps. */

@@ -32,7 +32,7 @@ export function normalizeRegistration(value: string | null | undefined): string 
 
 export type NameParts = {
   type: CustomerType
-  individual?: { firstName: string; middleName?: string | null; lastName: string }
+  individual?: { firstName?: string | null; middleName?: string | null; lastName?: string | null }
   corporate?: { legalName: string; tradeName?: string | null }
 }
 

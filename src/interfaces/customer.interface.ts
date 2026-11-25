@@ -4,7 +4,10 @@ import type {
   ContactStatus,
   CustomerDocumentStatus,
   CustomerDocumentType,
+  CustomerDocumentPurpose,
   CustomerFileStatus,
+  CustomerProfileType,
+  CustomerResidency,
   CustomerStatus,
   CustomerType,
   DuplicateReviewStatus,
@@ -20,9 +23,9 @@ export interface ICustomerAddress {
 }
 
 export interface ICustomerIndividual {
-  firstName: string
+  firstName?: string
   middleName?: string
-  lastName: string
+  lastName?: string
   dateOfBirth?: Date
   nationality?: string
 }
@@ -40,6 +43,7 @@ export interface ICustomer {
   branchId: Types.ObjectId
   customerNumber: string
   type: CustomerType
+  customerType?: CustomerProfileType
   status: CustomerStatus
   displayName: string
   email?: string
@@ -49,6 +53,18 @@ export interface ICustomer {
   notes?: string
   individual?: ICustomerIndividual
   corporate?: ICustomerCorporate
+  residency?: CustomerResidency
+  identityDocumentType?: 'PASSPORT' | 'EMIRATES_ID'
+  identityNumber?: string
+  identityIssuedOn?: Date
+  identityExpiresOn?: Date
+  identityIssuePlace?: string
+  licenseNumber?: string
+  licenseIssuedOn?: Date
+  licenseExpiresOn?: Date
+  vatNumber?: string
+  deletedAt?: Date | null
+  deletedBy?: Types.ObjectId | null
   /** Lowercase email, used only to find duplicates. */
   normalizedEmail?: string
   /** Digits-only phone, used only to find duplicates. */
@@ -80,6 +96,7 @@ export interface ICustomerDocument {
   organizationId: Types.ObjectId
   branchId: Types.ObjectId
   documentType: CustomerDocumentType
+  purpose?: CustomerDocumentPurpose
   /** Opaque random key into the storage service. Never a URL or the original filename. */
   storageKey: string
   originalFilename: string

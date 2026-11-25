@@ -1,4 +1,5 @@
 import { toPublicEnum } from '../../constants/vehicles.js'
+import { CUSTOMER_PROFILE_TYPES, CUSTOMER_TYPES } from '../../constants/customers.js'
 import type { CustomerContactRecord } from '../../repositories/customers/customer-contact.repository.js'
 import type { CustomerDocumentRecord } from '../../repositories/customers/customer-document.repository.js'
 import type { DuplicateReviewRecord } from '../../repositories/customers/customer-duplicate-review.repository.js'
@@ -15,6 +16,7 @@ export type CustomerListResource = {
   id: string
   customerNumber: string
   type: string
+  customerType: string
   status: string
   displayName: string
   email?: string
@@ -31,9 +33,9 @@ export type CustomerResource = CustomerListResource & {
   address?: { line1: string; city: string; country: string }
   notes?: string
   individual?: {
-    firstName: string
+    firstName?: string
     middleName?: string
-    lastName: string
+    lastName?: string
     dateOfBirth?: string
     nationality?: string
   }
@@ -44,15 +46,31 @@ export type CustomerResource = CustomerListResource & {
     registrationNumber?: string
     taxNumber?: string
   }
+  residency?: string
+  identityDocumentType?: string
+  identityNumber?: string
+  identityIssuedOn?: string
+  identityExpiresOn?: string
+  identityIssuePlace?: string
+  licenseNumber?: string
+  licenseIssuedOn?: string
+  licenseExpiresOn?: string
+  vatNumber?: string
   createdBy: string
   updatedAt: string
 }
 
 export function toCustomerListResource(customer: CustomerRecord): CustomerListResource {
+  const customerType =
+    customer.customerType ??
+    (customer.type === CUSTOMER_TYPES.CORPORATE
+      ? CUSTOMER_PROFILE_TYPES.ORGANIZATION
+      : CUSTOMER_PROFILE_TYPES.INDIVIDUAL)
   return {
     id: customer.id,
     customerNumber: customer.customerNumber,
     type: toPublicEnum(customer.type),
+    customerType: toPublicEnum(customerType),
     status: toPublicEnum(customer.status),
     displayName: customer.displayName,
     email: customer.email,
@@ -88,6 +106,18 @@ export function toCustomerResource(customer: CustomerRecord, reveal: boolean): C
           taxNumber: maskValue(customer.corporate.taxNumber, reveal),
         }
       : undefined,
+    residency: customer.residency ? toPublicEnum(customer.residency) : undefined,
+    identityDocumentType: customer.identityDocumentType
+      ? toPublicEnum(customer.identityDocumentType)
+      : undefined,
+    identityNumber: maskValue(customer.identityNumber, reveal),
+    identityIssuedOn: optionalDateOnly(customer.identityIssuedOn),
+    identityExpiresOn: optionalDateOnly(customer.identityExpiresOn),
+    identityIssuePlace: customer.identityIssuePlace,
+    licenseNumber: maskValue(customer.licenseNumber, reveal),
+    licenseIssuedOn: optionalDateOnly(customer.licenseIssuedOn),
+    licenseExpiresOn: optionalDateOnly(customer.licenseExpiresOn),
+    vatNumber: maskValue(customer.vatNumber, reveal),
     createdBy: customer.createdBy,
     updatedAt: customer.updatedAt.toISOString(),
   }
@@ -134,6 +164,7 @@ export type CustomerDocumentResource = {
   customerId: string
   branchId: string
   documentType: string
+  purpose?: string
   originalFilename: string
   byteSize: number
   mimeType: string
@@ -156,6 +187,7 @@ export function toDocumentResource(document: CustomerDocumentRecord): CustomerDo
     customerId: document.customerId,
     branchId: document.branchId,
     documentType: toPublicEnum(document.documentType),
+    purpose: document.purpose ? toPublicEnum(document.purpose) : undefined,
     originalFilename: document.originalFilename,
     byteSize: document.byteSize,
     mimeType: document.mimeType,

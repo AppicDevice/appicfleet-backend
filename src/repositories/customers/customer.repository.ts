@@ -1,6 +1,13 @@
 import type { FilterQuery, SortOrder } from 'mongoose'
+import {
+  CUSTOMER_PROFILE_TYPES,
+  CUSTOMER_STATUSES,
+  CUSTOMER_TYPES,
+} from '../../constants/customers.js'
 import type {
   CustomerDocumentStatus,
+  CustomerProfileType,
+  CustomerResidency,
   CustomerSortField,
   CustomerStatus,
   CustomerType,
@@ -25,6 +32,7 @@ export type CustomerRecord = {
   branchId: string
   customerNumber: string
   type: CustomerType
+  customerType?: CustomerProfileType
   status: CustomerStatus
   displayName: string
   email?: string
@@ -34,6 +42,16 @@ export type CustomerRecord = {
   notes?: string
   individual?: ICustomerIndividual
   corporate?: ICustomerCorporate
+  residency?: CustomerResidency
+  identityDocumentType?: 'PASSPORT' | 'EMIRATES_ID'
+  identityNumber?: string
+  identityIssuedOn?: Date
+  identityExpiresOn?: Date
+  identityIssuePlace?: string
+  licenseNumber?: string
+  licenseIssuedOn?: Date
+  licenseExpiresOn?: Date
+  vatNumber?: string
   normalizedEmail?: string
   normalizedPhone?: string
   documentStatus: CustomerDocumentStatus
@@ -49,6 +67,7 @@ type PersistableCustomer = {
   branchId: { toString(): string }
   customerNumber: string
   type: string
+  customerType?: string | null
   status: string
   displayName: string
   email?: string | null
@@ -58,6 +77,18 @@ type PersistableCustomer = {
   notes?: string | null
   individual?: ICustomerIndividual | null
   corporate?: ICustomerCorporate | null
+  residency?: string | null
+  identityDocumentType?: 'PASSPORT' | 'EMIRATES_ID' | null
+  identityNumber?: string | null
+  identityIssuedOn?: Date | null
+  identityExpiresOn?: Date | null
+  identityIssuePlace?: string | null
+  licenseNumber?: string | null
+  licenseIssuedOn?: Date | null
+  licenseExpiresOn?: Date | null
+  vatNumber?: string | null
+  deletedAt?: Date | null
+  deletedBy?: { toString(): string } | null
   normalizedEmail?: string | null
   normalizedPhone?: string | null
   documentStatus: string
@@ -100,6 +131,7 @@ function toRecord(doc: PersistableCustomer): CustomerRecord {
     branchId: doc.branchId.toString(),
     customerNumber: doc.customerNumber,
     type: doc.type as CustomerType,
+    customerType: doc.customerType as CustomerProfileType | undefined,
     status: doc.status as CustomerStatus,
     displayName: doc.displayName,
     email: doc.email ?? undefined,
@@ -109,6 +141,16 @@ function toRecord(doc: PersistableCustomer): CustomerRecord {
     notes: doc.notes ?? undefined,
     individual: toIndividual(doc.individual),
     corporate: toCorporate(doc.corporate),
+    residency: doc.residency as CustomerResidency | undefined,
+    identityDocumentType: doc.identityDocumentType ?? undefined,
+    identityNumber: doc.identityNumber ?? undefined,
+    identityIssuedOn: doc.identityIssuedOn ?? undefined,
+    identityExpiresOn: doc.identityExpiresOn ?? undefined,
+    identityIssuePlace: doc.identityIssuePlace ?? undefined,
+    licenseNumber: doc.licenseNumber ?? undefined,
+    licenseIssuedOn: doc.licenseIssuedOn ?? undefined,
+    licenseExpiresOn: doc.licenseExpiresOn ?? undefined,
+    vatNumber: doc.vatNumber ?? undefined,
     normalizedEmail: doc.normalizedEmail ?? undefined,
     normalizedPhone: doc.normalizedPhone ?? undefined,
     documentStatus: doc.documentStatus as CustomerDocumentStatus,
@@ -118,10 +160,12 @@ function toRecord(doc: PersistableCustomer): CustomerRecord {
   }
 }
 
+const NOT_DELETED = { deletedAt: null }
+
 export async function findCustomerById(id: string): Promise<CustomerRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
-  const doc = await Customer.findById(objectId).lean()
+  const doc = await Customer.findOne({ _id: objectId, ...NOT_DELETED }).lean()
   return doc ? toRecord(doc) : null
 }
 
@@ -133,7 +177,11 @@ export async function findCustomersByIds(
   const orgId = toObjectId(organizationId)
   const objectIds = toObjectIds(ids)
   if (!orgId || objectIds.length === 0) return []
-  const docs = await Customer.find({ organizationId: orgId, _id: { $in: objectIds } }).lean()
+  const docs = await Customer.find({
+    organizationId: orgId,
+    _id: { $in: objectIds },
+    ...NOT_DELETED,
+  }).lean()
   return docs.map(toRecord)
 }
 
@@ -144,6 +192,7 @@ export type ListCustomersInput = {
   search?: string
   status?: CustomerStatus
   type?: CustomerType
+  customerType?: CustomerProfileType
   documentStatus?: CustomerDocumentStatus
   /** Restricts the result to these branches (`$in`). Empty array matches nothing. */
   branchIds?: readonly string[]
@@ -164,9 +213,10 @@ export async function listCustomers(
   const organizationId = toObjectId(input.organizationId)
   if (!organizationId) return { items: [], total: 0 }
 
-  const filter: FilterQuery<ICustomer> = { organizationId }
+  const filter: FilterQuery<ICustomer> = { organizationId, ...NOT_DELETED }
   if (input.status) filter.status = input.status
   if (input.type) filter.type = input.type
+  if (input.customerType) filter.customerType = input.customerType
   if (input.documentStatus) filter.documentStatus = input.documentStatus
   if (input.branchIds) filter.branchId = { $in: toObjectIds(input.branchIds) }
   if (input.legalEntityIds) filter.legalEntityId = { $in: toObjectIds(input.legalEntityIds) }
@@ -220,11 +270,109 @@ export async function listCustomers(
   }
 }
 
+export type CustomerStatsInput = {
+  organizationId: string
+  customerType?: CustomerProfileType
+  search?: string
+  branchIds?: readonly string[]
+  legalEntityIds?: readonly string[]
+  sensitiveSearch?: boolean
+}
+
+/** Counts customers by status and profile type within the same access and search scope. */
+export async function countCustomersByStatusAndType(
+  input: CustomerStatsInput,
+): Promise<{ total: number; byStatus: Record<string, number>; byType: Record<string, number> }> {
+  const organizationId = toObjectId(input.organizationId)
+  if (!organizationId) return { total: 0, byStatus: {}, byType: {} }
+
+  const filter: FilterQuery<ICustomer> = { organizationId, ...NOT_DELETED }
+  if (input.customerType) filter.customerType = input.customerType
+  if (input.branchIds) filter.branchId = { $in: toObjectIds(input.branchIds) }
+  if (input.legalEntityIds) filter.legalEntityId = { $in: toObjectIds(input.legalEntityIds) }
+  if (input.search) {
+    const pattern = { $regex: escapeRegex(input.search), $options: 'i' }
+    const clauses: FilterQuery<ICustomer>[] = [
+      { displayName: pattern },
+      { customerNumber: pattern },
+      { email: pattern },
+      { phone: pattern },
+      { 'corporate.legalName': pattern },
+      { 'corporate.tradeName': pattern },
+    ]
+    const digits = input.search.replace(/\D/g, '')
+    if (digits.length >= 3) clauses.push({ normalizedPhone: { $regex: escapeRegex(digits) } })
+    if (input.sensitiveSearch && input.search.length >= 4) {
+      const exact = input.search
+      const registration = exact.toUpperCase()
+      clauses.push({ 'corporate.registrationNumber': registration }, { 'corporate.taxNumber': exact })
+      if (exact !== registration) clauses.push({ 'corporate.taxNumber': registration })
+      const needles = exact === registration ? [exact] : [exact, registration]
+      const matches = await CustomerOcrRun.find({
+        organizationId,
+        $or: needles.flatMap((value) => [
+          { 'fields.value': value },
+          { 'reviewedFields.value': value },
+        ]),
+      })
+        .select('customerId')
+        .limit(50)
+        .lean()
+      const customerIds = [
+        ...new Set(matches.map((row) => String(row.customerId)).filter((id) => id.length > 0)),
+      ]
+      if (customerIds.length > 0) clauses.push({ _id: { $in: toObjectIds(customerIds) } })
+    }
+    filter.$or = clauses
+  }
+
+  try {
+    const rows = await Customer.aggregate<{
+      _id: { status: string; customerType: string }
+      count: number
+    }>([
+      { $match: filter },
+      {
+        $group: {
+          _id: {
+            status: '$status',
+            customerType: {
+              $ifNull: [
+                '$customerType',
+                {
+                  $cond: [
+                    { $eq: ['$type', CUSTOMER_TYPES.CORPORATE] },
+                    CUSTOMER_PROFILE_TYPES.ORGANIZATION,
+                    CUSTOMER_PROFILE_TYPES.INDIVIDUAL,
+                  ],
+                },
+              ],
+            },
+          },
+          count: { $sum: 1 },
+        },
+      },
+    ])
+    const byStatus: Record<string, number> = {}
+    const byType: Record<string, number> = {}
+    let total = 0
+    for (const row of rows) {
+      byStatus[row._id.status] = (byStatus[row._id.status] ?? 0) + row.count
+      byType[row._id.customerType] = (byType[row._id.customerType] ?? 0) + row.count
+      total += row.count
+    }
+    return { total, byStatus, byType }
+  } catch (error) {
+    rethrowDatabaseError(error, 'Customer stats could not be loaded.')
+  }
+}
+
 export type NewCustomer = {
   organizationId: string
   legalEntityId: string
   branchId: string
   type: CustomerType
+  customerType: CustomerProfileType
   displayName: string
   email?: string
   phone?: string
@@ -233,6 +381,16 @@ export type NewCustomer = {
   notes?: string
   individual?: ICustomerIndividual
   corporate?: ICustomerCorporate
+  residency?: CustomerResidency
+  identityDocumentType?: 'PASSPORT' | 'EMIRATES_ID'
+  identityNumber?: string
+  identityIssuedOn?: Date
+  identityExpiresOn?: Date
+  identityIssuePlace?: string
+  licenseNumber?: string
+  licenseIssuedOn?: Date
+  licenseExpiresOn?: Date
+  vatNumber?: string
   normalizedEmail?: string
   normalizedPhone?: string
   createdBy: string
@@ -302,6 +460,8 @@ export async function createCustomer(input: NewCustomer): Promise<CustomerRecord
 
 /** `null` clears an optional field; `undefined` leaves it untouched. */
 export type CustomerUpdate = {
+  type?: CustomerType
+  customerType?: CustomerProfileType
   displayName?: string
   email?: string | null
   phone?: string | null
@@ -316,13 +476,23 @@ export type CustomerUpdate = {
     lastName?: string
     dateOfBirth?: Date | null
     nationality?: string | null
-  }
+  } | null
   corporate?: {
     legalName?: string
     tradeName?: string | null
     registrationNumber?: string | null
     taxNumber?: string | null
-  }
+  } | null
+  residency?: CustomerResidency | null
+  identityDocumentType?: 'PASSPORT' | 'EMIRATES_ID' | null
+  identityNumber?: string | null
+  identityIssuedOn?: Date | null
+  identityExpiresOn?: Date | null
+  identityIssuePlace?: string | null
+  licenseNumber?: string | null
+  licenseIssuedOn?: Date | null
+  licenseExpiresOn?: Date | null
+  vatNumber?: string | null
 }
 
 function buildUpdate(input: CustomerUpdate): {
@@ -345,6 +515,10 @@ function buildUpdate(input: CustomerUpdate): {
     ['individual', individual],
     ['corporate', corporate],
   ] as const) {
+    if (block === null) {
+      $unset[prefix] = ''
+      continue
+    }
     if (!block) continue
     for (const [key, value] of Object.entries(block)) {
       if (value === undefined) continue
@@ -374,10 +548,14 @@ export async function updateCustomer(
   if (Object.keys(update).length === 0) return findCustomerById(id)
 
   try {
-    const doc = await Customer.findOneAndUpdate({ _id: objectId, organizationId: orgId }, update, {
+    const doc = await Customer.findOneAndUpdate(
+      { _id: objectId, organizationId: orgId, ...NOT_DELETED },
+      update,
+      {
       new: true,
       runValidators: true,
-    }).lean()
+      },
+    ).lean()
     return doc ? toRecord(doc) : null
   } catch (error) {
     rethrowDatabaseError(error, DUPLICATE_NUMBER_MESSAGE)
@@ -398,8 +576,32 @@ export async function transitionCustomerStatus(
   const orgId = toObjectId(organizationId)
   if (!objectId || !orgId) return null
   const doc = await Customer.findOneAndUpdate(
-    { _id: objectId, organizationId: orgId, status: from },
+    { _id: objectId, organizationId: orgId, status: from, ...NOT_DELETED },
     { $set: { status: to } },
+    { new: true },
+  ).lean()
+  return doc ? toRecord(doc) : null
+}
+
+export async function softDeleteCustomer(
+  id: string,
+  organizationId: string,
+  deletedBy: string,
+): Promise<CustomerRecord | null> {
+  const objectId = toObjectId(id)
+  const orgId = toObjectId(organizationId)
+  const actorId = toObjectId(deletedBy)
+  if (!objectId || !orgId || !actorId) return null
+
+  const doc = await Customer.findOneAndUpdate(
+    { _id: objectId, organizationId: orgId, ...NOT_DELETED },
+    {
+      $set: {
+        deletedAt: new Date(),
+        deletedBy: actorId,
+        status: CUSTOMER_STATUSES.INACTIVE,
+      },
+    },
     { new: true },
   ).lean()
   return doc ? toRecord(doc) : null
@@ -413,7 +615,10 @@ export async function setCustomerDocumentStatus(
   const objectId = toObjectId(id)
   const orgId = toObjectId(organizationId)
   if (!objectId || !orgId) return
-  await Customer.updateOne({ _id: objectId, organizationId: orgId }, { $set: { documentStatus } })
+  await Customer.updateOne(
+    { _id: objectId, organizationId: orgId, ...NOT_DELETED },
+    { $set: { documentStatus } },
+  )
 }
 
 export type DuplicateSearch = {
@@ -444,6 +649,7 @@ export async function findDuplicateCandidates(input: DuplicateSearch): Promise<C
     organizationId,
     _id: { $ne: excludeId },
     $or: clauses,
+    ...NOT_DELETED,
   })
     .limit(MAX_DUPLICATE_CANDIDATES)
     .lean()
