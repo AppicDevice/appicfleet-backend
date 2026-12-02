@@ -8,7 +8,9 @@ import {
   createPositionHandler,
   deactivateHandler,
   documentExpiryHandler,
+  deleteEmployeeHandler,
   downloadDocumentHandler,
+  employeeStatsHandler,
   getDepartmentHandler,
   getEmployeeHandler,
   getPositionHandler,
@@ -36,6 +38,7 @@ import {
   createEmployeeBodySchema,
   createPositionBodySchema,
   documentParamsSchema,
+  employeeStatsQuerySchema,
   linkUserBodySchema,
   hrSummaryQuerySchema,
   listDepartmentsQuerySchema,
@@ -72,6 +75,12 @@ hrRouter.get(
   validate({ query: listEmployeesQuerySchema }),
   listEmployeesHandler,
 )
+hrRouter.get(
+  '/employees/stats',
+  requirePermission(PERMISSIONS.HR_EMPLOYEE_VIEW),
+  validate({ query: employeeStatsQuerySchema }),
+  employeeStatsHandler,
+)
 hrRouter.post(
   '/employees',
   requirePermission(PERMISSIONS.HR_EMPLOYEE_CREATE),
@@ -89,6 +98,12 @@ hrRouter.patch(
   requirePermission(PERMISSIONS.HR_EMPLOYEE_UPDATE),
   validate({ params: idParamsSchema, body: updateEmployeeBodySchema }),
   updateEmployeeHandler,
+)
+hrRouter.delete(
+  '/employees/:id',
+  requirePermission(PERMISSIONS.HR_EMPLOYEE_DELETE),
+  validate({ params: idParamsSchema }),
+  deleteEmployeeHandler,
 )
 hrRouter.post(
   '/employees/:id/status',

@@ -22,6 +22,8 @@ export interface IUser {
   lastLoginAt?: Date
   failedLoginAttempts: number
   lockedUntil?: Date | null
+  deletedAt?: Date | null
+  deletedBy?: Types.ObjectId | null
   createdAt: Date
   updatedAt: Date
 }

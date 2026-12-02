@@ -22,6 +22,13 @@ export const EMPLOYMENT_TYPES = {
 } as const
 export type EmploymentType = (typeof EMPLOYMENT_TYPES)[keyof typeof EMPLOYMENT_TYPES]
 
+export const EMPLOYEE_CATEGORIES = {
+  DRIVER: 'DRIVER',
+  STAFF: 'STAFF',
+  ADMIN: 'ADMIN',
+} as const
+export type EmployeeCategory = (typeof EMPLOYEE_CATEGORIES)[keyof typeof EMPLOYEE_CATEGORIES]
+
 export const HR_ENTITY_STATUSES = {
   ACTIVE: 'ACTIVE',
   INACTIVE: 'INACTIVE',
@@ -38,6 +45,7 @@ export const HR_DOCUMENT_TYPES = {
   INSURANCE: 'INSURANCE',
   QUALIFICATION: 'QUALIFICATION',
   OTHER: 'OTHER',
+  SIGNATURE: 'SIGNATURE',
 } as const
 export type HrDocumentType = (typeof HR_DOCUMENT_TYPES)[keyof typeof HR_DOCUMENT_TYPES]
 
@@ -90,6 +98,13 @@ export const EMPLOYEE_SENSITIVE_FIELDS = [
   'nationality',
   'personalEmail',
   'personalPhone',
+  'address',
+  'drivingLicenseNumber',
+  'emiratesId',
+  'emiratesExpiryDate',
+  'placeOfIssue',
+  'dateOfIssue',
+  'dateOfExpiry',
   'emergencyContacts',
   'addresses',
 ] as const

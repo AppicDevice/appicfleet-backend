@@ -21,6 +21,9 @@ import { migration020VehicleTypes } from './020_vehicle_types.js'
 import { migration021VehicleSoftDelete } from './021_vehicle_soft_delete.js'
 import { migration022ContractDocuments } from './022_contract_documents.js'
 import { migration023CustomerProfileSoftDelete } from './023_customer_profile_soft_delete.js'
+import { migration024EmployeeUserSoftDelete } from './024_employee_user_soft_delete.js'
+import { migration025ExpenseSoftDelete } from './025_expense_soft_delete.js'
+import { migration026VendorSupplierFields } from './026_vendor_supplier_fields.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -51,4 +54,7 @@ export const migrations: readonly MigrationDefinition[] = [
   migration021VehicleSoftDelete,
   migration022ContractDocuments,
   migration023CustomerProfileSoftDelete,
+  migration024EmployeeUserSoftDelete,
+  migration025ExpenseSoftDelete,
+  migration026VendorSupplierFields,
 ]

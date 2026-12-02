@@ -1,10 +1,12 @@
 import type { FilterQuery } from 'mongoose'
 import {
   EMPLOYMENT_STATUSES,
+  EMPLOYEE_CATEGORIES,
   HR_DOCUMENT_STATUSES,
   HR_ENTITY_STATUSES,
   type EmploymentStatus,
   type EmploymentType,
+  type EmployeeCategory,
   type HrDocumentStatus,
   type HrDocumentType,
   type HrEntityStatus,
@@ -58,6 +60,7 @@ export type EmployeeRecord = {
   legalEntityId: string
   branchId: string
   employeeNumber: string
+  employeeCategory: EmployeeCategory
   firstName: string
   middleName?: string
   lastName: string
@@ -68,6 +71,13 @@ export type EmployeeRecord = {
   workEmail?: string
   personalPhone?: string
   workPhone?: string
+  address?: string
+  drivingLicenseNumber?: string
+  emiratesId?: string
+  emiratesExpiryDate?: Date
+  placeOfIssue?: string
+  dateOfIssue?: Date
+  dateOfExpiry?: Date
   status: EmploymentStatus
   employmentType: EmploymentType
   jobTitle?: string
@@ -88,6 +98,8 @@ export type EmployeeRecord = {
   updatedBy?: string
   createdAt: Date
   updatedAt: Date
+  deletedAt?: Date | null
+  deletedBy?: string | null
 }
 
 export type DepartmentRecord = {
@@ -193,6 +205,7 @@ function toEmployee(doc: LeanDoc): EmployeeRecord {
     legalEntityId: sid(doc.legalEntityId),
     branchId: sid(doc.branchId),
     employeeNumber: String(doc.employeeNumber),
+    employeeCategory: (doc.employeeCategory as EmployeeCategory | undefined) ?? EMPLOYEE_CATEGORIES.STAFF,
     firstName: String(doc.firstName),
     middleName: doc.middleName ? String(doc.middleName) : undefined,
     lastName: String(doc.lastName),
@@ -203,6 +216,13 @@ function toEmployee(doc: LeanDoc): EmployeeRecord {
     workEmail: doc.workEmail ? String(doc.workEmail) : undefined,
     personalPhone: doc.personalPhone ? String(doc.personalPhone) : undefined,
     workPhone: doc.workPhone ? String(doc.workPhone) : undefined,
+    address: doc.address ? String(doc.address) : undefined,
+    drivingLicenseNumber: doc.drivingLicenseNumber ? String(doc.drivingLicenseNumber) : undefined,
+    emiratesId: doc.emiratesId ? String(doc.emiratesId) : undefined,
+    emiratesExpiryDate: doc.emiratesExpiryDate as Date | undefined,
+    placeOfIssue: doc.placeOfIssue ? String(doc.placeOfIssue) : undefined,
+    dateOfIssue: doc.dateOfIssue as Date | undefined,
+    dateOfExpiry: doc.dateOfExpiry as Date | undefined,
     status: doc.status as EmploymentStatus,
     employmentType: doc.employmentType as EmploymentType,
     jobTitle: doc.jobTitle ? String(doc.jobTitle) : undefined,
@@ -225,6 +245,8 @@ function toEmployee(doc: LeanDoc): EmployeeRecord {
     updatedBy: doc.updatedBy ? sid(doc.updatedBy) : undefined,
     createdAt: doc.createdAt as Date,
     updatedAt: doc.updatedAt as Date,
+    deletedAt: (doc.deletedAt as Date | null | undefined) ?? null,
+    deletedBy: doc.deletedBy ? sid(doc.deletedBy) : null,
   }
 }
 
@@ -313,7 +335,7 @@ export async function allocateEmployeeNumber(organizationId: string): Promise<st
 export async function findEmployeeById(id: string): Promise<EmployeeRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
-  const doc = await Employee.findById(objectId).lean()
+  const doc = await Employee.findOne({ _id: objectId, deletedAt: null }).lean()
   return doc ? toEmployee(doc as LeanDoc) : null
 }
 
@@ -324,13 +346,14 @@ export async function findEmployeeByUserId(
   const orgId = toObjectId(organizationId)
   const uid = toObjectId(userId)
   if (!orgId || !uid) return null
-  const doc = await Employee.findOne({ organizationId: orgId, userId: uid }).lean()
+  const doc = await Employee.findOne({ organizationId: orgId, userId: uid, deletedAt: null }).lean()
   return doc ? toEmployee(doc as LeanDoc) : null
 }
 
 export async function listEmployees(input: {
   organizationId: string
   branchIds?: string[]
+  employeeCategory?: EmployeeCategory
   legalEntityId?: string
   departmentId?: string
   positionId?: string
@@ -348,7 +371,8 @@ export async function listEmployees(input: {
 }): Promise<{ items: EmployeeRecord[]; total: number }> {
   const orgId = toObjectId(input.organizationId)
   if (!orgId) return { items: [], total: 0 }
-  const filter: FilterQuery<unknown> = { organizationId: orgId }
+  const filter: FilterQuery<unknown> = { organizationId: orgId, deletedAt: null }
+  if (input.employeeCategory) filter.employeeCategory = input.employeeCategory
   if (input.branchIds && input.branchIds.length > 0) {
     filter.branchId = { $in: input.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
   }
@@ -389,6 +413,58 @@ export async function listEmployees(input: {
   return { items: items.map((doc) => toEmployee(doc as LeanDoc)), total }
 }
 
+export async function countEmployeeStats(input: {
+  organizationId: string
+  branchIds?: string[]
+  search?: string
+}): Promise<{ total: number; active: number; drivers: number; staff: number; admins: number }> {
+  const orgId = toObjectId(input.organizationId)
+  if (!orgId) return { total: 0, active: 0, drivers: 0, staff: 0, admins: 0 }
+
+  const match: FilterQuery<unknown> = { organizationId: orgId, deletedAt: null }
+  if (input.branchIds?.length) {
+    match.branchId = { $in: input.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
+  }
+  if (input.search?.trim()) {
+    const search = input.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    match.$or = [
+      { employeeNumber: new RegExp(search, 'i') },
+      { firstName: new RegExp(search, 'i') },
+      { lastName: new RegExp(search, 'i') },
+      { workEmail: new RegExp(search, 'i') },
+    ]
+  }
+
+  const [stats] = await Employee.aggregate<{
+    total: number
+    active: number
+    drivers: number
+    staff: number
+    admins: number
+  }>([
+    { $match: match },
+    {
+      $group: {
+        _id: null,
+        total: { $sum: 1 },
+        active: {
+          $sum: { $cond: [{ $eq: ['$status', EMPLOYMENT_STATUSES.ACTIVE] }, 1, 0] },
+        },
+        drivers: {
+          $sum: { $cond: [{ $eq: ['$employeeCategory', EMPLOYEE_CATEGORIES.DRIVER] }, 1, 0] },
+        },
+        staff: {
+          $sum: { $cond: [{ $eq: ['$employeeCategory', EMPLOYEE_CATEGORIES.STAFF] }, 1, 0] },
+        },
+        admins: {
+          $sum: { $cond: [{ $eq: ['$employeeCategory', EMPLOYEE_CATEGORIES.ADMIN] }, 1, 0] },
+        },
+      },
+    },
+  ])
+  return stats ?? { total: 0, active: 0, drivers: 0, staff: 0, admins: 0 }
+}
+
 export async function insertEmployee(
   input: Omit<EmployeeRecord, 'id' | 'createdAt' | 'updatedAt' | 'employeeNumber' | 'addresses' | 'emergencyContacts'> & {
     employeeNumber?: string
@@ -427,6 +503,14 @@ export async function updateEmployee(
     workEmail: string | null
     personalPhone: string | null
     workPhone: string | null
+    employeeCategory: EmployeeCategory
+    address: string | null
+    drivingLicenseNumber: string | null
+    emiratesId: string | null
+    emiratesExpiryDate: Date | null
+    placeOfIssue: string | null
+    dateOfIssue: Date | null
+    dateOfExpiry: Date | null
     status: EmploymentStatus
     employmentType: EmploymentType
     jobTitle: string | null
@@ -465,6 +549,14 @@ export async function updateEmployee(
   assign('workEmail', patch.workEmail)
   assign('personalPhone', patch.personalPhone)
   assign('workPhone', patch.workPhone)
+  if (patch.employeeCategory) $set.employeeCategory = patch.employeeCategory
+  assign('address', patch.address)
+  assign('drivingLicenseNumber', patch.drivingLicenseNumber)
+  assign('emiratesId', patch.emiratesId)
+  assign('emiratesExpiryDate', patch.emiratesExpiryDate)
+  assign('placeOfIssue', patch.placeOfIssue)
+  assign('dateOfIssue', patch.dateOfIssue)
+  assign('dateOfExpiry', patch.dateOfExpiry)
   if (patch.status) $set.status = patch.status
   if (patch.employmentType) $set.employmentType = patch.employmentType
   assign('jobTitle', patch.jobTitle)
@@ -501,14 +593,40 @@ export async function updateEmployee(
   if (Object.keys($unset).length) update.$unset = $unset
   if (!Object.keys(update).length) return findEmployeeById(id)
 
-  const doc = await Employee.findByIdAndUpdate(objectId, update, { new: true }).lean()
+  const doc = await Employee.findOneAndUpdate({ _id: objectId, deletedAt: null }, update, { new: true }).lean()
+  return doc ? toEmployee(doc as LeanDoc) : null
+}
+
+export async function softDeleteEmployee(
+  id: string,
+  organizationId: string,
+  deletedBy: string,
+): Promise<EmployeeRecord | null> {
+  const objectId = toObjectId(id)
+  const orgId = toObjectId(organizationId)
+  const actorId = toObjectId(deletedBy)
+  if (!objectId || !orgId || !actorId) return null
+  const now = new Date()
+  const doc = await Employee.findOneAndUpdate(
+    { _id: objectId, organizationId: orgId, deletedAt: null },
+    {
+      $set: {
+        deletedAt: now,
+        deletedBy: actorId,
+        status: EMPLOYMENT_STATUSES.TERMINATED,
+        employmentEndsAt: now,
+        updatedBy: actorId,
+      },
+    },
+    { new: true },
+  ).lean()
   return doc ? toEmployee(doc as LeanDoc) : null
 }
 
 export async function countEmployeesByStatus(organizationId: string, branchIds?: string[]) {
   const orgId = toObjectId(organizationId)
   if (!orgId) return {} as Record<string, number>
-  const match: FilterQuery<unknown> = { organizationId: orgId }
+  const match: FilterQuery<unknown> = { organizationId: orgId, deletedAt: null }
   if (branchIds?.length) {
     match.branchId = { $in: branchIds.map((id) => toObjectId(id)).filter(Boolean) }
   }
@@ -526,7 +644,11 @@ export async function countEmployeesGrouped(
 ) {
   const orgId = toObjectId(organizationId)
   if (!orgId) return [] as Array<{ key: string; count: number }>
-  const match: FilterQuery<unknown> = { organizationId: orgId, status: EMPLOYMENT_STATUSES.ACTIVE }
+  const match: FilterQuery<unknown> = {
+    organizationId: orgId,
+    status: EMPLOYMENT_STATUSES.ACTIVE,
+    deletedAt: null,
+  }
   if (branchIds?.length) {
     match.branchId = { $in: branchIds.map((id) => toObjectId(id)).filter(Boolean) }
   }
@@ -618,7 +740,7 @@ export async function updateDepartment(
 export async function countEmployeesInDepartment(departmentId: string): Promise<number> {
   const id = toObjectId(departmentId)
   if (!id) return 0
-  return Employee.countDocuments({ departmentId: id })
+  return Employee.countDocuments({ departmentId: id, deletedAt: null })
 }
 
 export async function findPositionById(id: string): Promise<PositionRecord | null> {
@@ -697,7 +819,7 @@ export async function updatePosition(
 export async function countEmployeesInPosition(positionId: string): Promise<number> {
   const id = toObjectId(positionId)
   if (!id) return 0
-  return Employee.countDocuments({ positionId: id })
+  return Employee.countDocuments({ positionId: id, deletedAt: null })
 }
 
 export async function insertHistory(
@@ -824,18 +946,61 @@ export async function listExpiringDocuments(input: {
     status: { $ne: HR_DOCUMENT_STATUSES.ARCHIVED },
   }
   if (input.statusIn?.length) filter.status = { $in: input.statusIn }
-  const [items, total] = await Promise.all([
-    HrEmployeeDocument.find(filter).sort({ expiresOn: 1 }).skip(input.skip).limit(input.take).lean(),
-    HrEmployeeDocument.countDocuments(filter),
+  const [result] = await HrEmployeeDocument.aggregate<{
+    items: LeanDoc[]
+    total: number
+  }>([
+    { $match: filter },
+    {
+      $lookup: {
+        from: 'employees',
+        localField: 'employeeId',
+        foreignField: '_id',
+        as: 'employee',
+      },
+    },
+    { $unwind: '$employee' },
+    { $match: { 'employee.deletedAt': null } },
+    { $project: { employee: 0 } },
+    {
+      $facet: {
+        items: [{ $sort: { expiresOn: 1 } }, { $skip: input.skip }, { $limit: input.take }],
+        total: [{ $count: 'count' }],
+      },
+    },
+    {
+      $project: {
+        items: 1,
+        total: { $ifNull: [{ $arrayElemAt: ['$total.count', 0] }, 0] },
+      },
+    },
   ])
-  return { items: items.map((doc) => toDocument(doc as LeanDoc)), total }
+  return {
+    items: (result?.items ?? []).map((doc) => toDocument(doc)),
+    total: result?.total ?? 0,
+  }
 }
 
 export async function countDocumentStatuses(organizationId: string) {
   const orgId = toObjectId(organizationId)
   if (!orgId) return {} as Record<string, number>
   const rows = await HrEmployeeDocument.aggregate<{ _id: string; count: number }>([
-    { $match: { organizationId: orgId, status: { $ne: HR_DOCUMENT_STATUSES.ARCHIVED } } },
+    {
+      $match: {
+        organizationId: orgId,
+        status: { $ne: HR_DOCUMENT_STATUSES.ARCHIVED },
+      },
+    },
+    {
+      $lookup: {
+        from: 'employees',
+        localField: 'employeeId',
+        foreignField: '_id',
+        as: 'employee',
+      },
+    },
+    { $unwind: '$employee' },
+    { $match: { 'employee.deletedAt': null } },
     { $group: { _id: '$status', count: { $sum: 1 } } },
   ])
   return Object.fromEntries(rows.map((row) => [row._id, row.count]))
@@ -873,7 +1038,11 @@ export async function listDirectReports(
   const orgId = toObjectId(organizationId)
   const managerId = toObjectId(managerEmployeeId)
   if (!orgId || !managerId) return []
-  const docs = await Employee.find({ organizationId: orgId, managerEmployeeId: managerId })
+  const docs = await Employee.find({
+    organizationId: orgId,
+    managerEmployeeId: managerId,
+    deletedAt: null,
+  })
     .sort({ lastName: 1, firstName: 1 })
     .lean()
   return docs.map((doc) => toEmployee(doc as LeanDoc))

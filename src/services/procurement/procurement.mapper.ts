@@ -15,7 +15,8 @@ function idOf(value: unknown) {
   return value && typeof value === 'object' && 'toString' in value ? String(value) : String(value ?? '')
 }
 
-export function toVendorResource(vendor: VendorRecord) {
+export function toVendorResource(vendor: VendorRecord, options?: { includeCertificateData?: boolean }) {
+  const includeCertificateData = options?.includeCertificateData !== false
   return {
     id: vendor.id,
     vendorCode: vendor.vendorCode,
@@ -32,6 +33,12 @@ export function toVendorResource(vendor: VendorRecord) {
     city: vendor.city,
     country: vendor.country,
     taxRegistration: vendor.taxRegistration,
+    isVatRegistered: vendor.isVatRegistered,
+    licenseExpiresOn: iso(vendor.licenseExpiresOn),
+    vatCertificateFileName: vendor.vatCertificateFileName,
+    vatCertificateKey: vendor.vatCertificateKey,
+    vatCertificateDataUrl: includeCertificateData ? vendor.vatCertificateDataUrl : undefined,
+    vatCertificateMimeType: vendor.vatCertificateMimeType,
     paymentTerms: toPublicEnum(vendor.paymentTerms),
     customPaymentDays: vendor.customPaymentDays,
     notes: vendor.notes,
@@ -163,25 +170,36 @@ export function toExpenseResource(expense: ExpenseRecord) {
   return {
     id: expense.id,
     documentNumber: expense.documentNumber,
+    receiptNumber: expense.receiptNumber,
     organizationId: expense.organizationId,
     legalEntityId: expense.legalEntityId,
     branchId: expense.branchId,
     categoryCode: expense.categoryCode,
+    categoryName: expense.categoryName,
     vendorId: expense.vendorId,
     vendorName: expense.vendorName,
     vehicleId: expense.vehicleId,
     vehiclePlate: expense.vehiclePlate,
     contractId: expense.contractId,
+    expenseByEmployeeId: expense.expenseByEmployeeId,
+    expenseByName: expense.expenseByName,
     currency: expense.currency,
     expenseDate: expense.expenseDate.toISOString(),
+    expiresOn: expense.expiresOn ? expense.expiresOn.toISOString() : undefined,
     description: expense.description,
-    status: toPublicEnum(expense.status),
+    paymentStatus: expense.paymentStatus ? toPublicEnum(expense.paymentStatus) : undefined,
+    paymentType: expense.paymentType ? toPublicEnum(expense.paymentType) : undefined,
+    addVat: expense.addVat,
+    amountContainsVat: expense.amountContainsVat,
+    addToVehiclePnL: expense.addToVehiclePnL,
+    emirate: expense.emirate,
     amount: expense.amount,
     taxRatePercent: expense.taxRatePercent,
     taxAmount: expense.taxAmount,
     totalAmount: expense.totalAmount,
     notes: expense.notes,
-    postedAt: iso(expense.postedAt),
+    attachmentKey: expense.attachmentKey,
+    additionalAttachmentKeys: expense.additionalAttachmentKeys,
     createdAt: expense.createdAt.toISOString(),
     updatedAt: expense.updatedAt.toISOString(),
   }

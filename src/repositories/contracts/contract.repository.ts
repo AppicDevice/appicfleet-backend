@@ -48,6 +48,7 @@ export type ContractRecord = {
   bookingId?: string
   currentVehicleId?: string
   currentPlate?: string
+  currentVehicleName?: string
   currentVin?: string
   startsAt: Date
   endsAt: Date
@@ -55,6 +56,8 @@ export type ContractRecord = {
   currency?: string
   driverName?: string
   authorizedContactName?: string
+  additionalDriverCustomerId?: string
+  staffDriverEmployeeId?: string
   lenderName?: string
   borrowCost?: string
   notes?: string
@@ -81,6 +84,7 @@ type Persistable = {
   bookingId?: { toString(): string }
   currentVehicleId?: { toString(): string }
   currentPlate?: string
+  currentVehicleName?: string
   currentVin?: string
   startsAt: Date
   endsAt: Date
@@ -88,6 +92,8 @@ type Persistable = {
   currency?: string
   driverName?: string
   authorizedContactName?: string
+  additionalDriverCustomerId?: { toString(): string }
+  staffDriverEmployeeId?: { toString(): string }
   lenderName?: string
   borrowCost?: string
   notes?: string
@@ -115,6 +121,7 @@ function toContract(doc: Persistable): ContractRecord {
     bookingId: doc.bookingId?.toString(),
     currentVehicleId: doc.currentVehicleId?.toString(),
     currentPlate: doc.currentPlate,
+    currentVehicleName: doc.currentVehicleName,
     currentVin: doc.currentVin,
     startsAt: doc.startsAt,
     endsAt: doc.endsAt,
@@ -122,6 +129,8 @@ function toContract(doc: Persistable): ContractRecord {
     currency: doc.currency,
     driverName: doc.driverName,
     authorizedContactName: doc.authorizedContactName,
+    additionalDriverCustomerId: doc.additionalDriverCustomerId?.toString(),
+    staffDriverEmployeeId: doc.staffDriverEmployeeId?.toString(),
     lenderName: doc.lenderName,
     borrowCost: doc.borrowCost,
     notes: doc.notes,
@@ -165,12 +174,15 @@ export async function insertContract(input: {
   bookingId?: string
   currentVehicleId?: string
   currentPlate?: string
+  currentVehicleName?: string
   currentVin?: string
   startsAt: Date
   endsAt: Date
   currency?: string
   driverName?: string
   authorizedContactName?: string
+  additionalDriverCustomerId?: string
+  staffDriverEmployeeId?: string
   lenderName?: string
   borrowCost?: string
   notes?: string
@@ -186,6 +198,12 @@ export async function insertContract(input: {
       customerId: toObjectId(input.customerId),
       bookingId: input.bookingId ? toObjectId(input.bookingId) : undefined,
       currentVehicleId: input.currentVehicleId ? toObjectId(input.currentVehicleId) : undefined,
+      additionalDriverCustomerId: input.additionalDriverCustomerId
+        ? toObjectId(input.additionalDriverCustomerId)
+        : undefined,
+      staffDriverEmployeeId: input.staffDriverEmployeeId
+        ? toObjectId(input.staffDriverEmployeeId)
+        : undefined,
       createdBy: toObjectId(input.createdBy),
     })
     return toContract(doc)
@@ -226,11 +244,14 @@ export async function transitionContract(
     'branchId',
     'legalEntityId',
     'customerId',
+    'additionalDriverCustomerId',
+    'staffDriverEmployeeId',
   ])
   const set: Record<string, unknown> = { status: to }
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue
     if (objectIdKeys.has(key) && typeof value === 'string') set[key] = toObjectId(value) ?? value
+    else if (objectIdKeys.has(key) && value === null) set[key] = null
     else set[key] = value
   }
   const doc = await Contract.findOneAndUpdate(
@@ -323,6 +344,7 @@ export async function listContracts(input: {
     filter.$or = [
       { contractNumber: pattern },
       { currentPlate: pattern },
+      { currentVehicleName: pattern },
       { currentVin: pattern },
       { 'customerSnapshot.displayName': pattern },
       { 'customerSnapshot.companyName': pattern },
@@ -394,6 +416,7 @@ export async function countContractsByStatusAndType(
     filter.$or = [
       { contractNumber: pattern },
       { currentPlate: pattern },
+      { currentVehicleName: pattern },
       { currentVin: pattern },
       { 'customerSnapshot.displayName': pattern },
       { 'customerSnapshot.companyName': pattern },

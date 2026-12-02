@@ -17,13 +17,15 @@ export type OcrExtractedField = {
 }
 
 /**
- * Deliberately has no file bytes: a provider classifies from the filename and the caller's type
- * hint only. File content is never sent to a provider from this module.
+ * Optional `bytes` enable real image OCR. Without bytes, providers may only use the
+ * filename / type hint and must not invent placeholder field values.
  */
 export type OcrInput = {
   filename: string
   mimeType: string
   documentTypeHint: CustomerDocumentType
+  /** Raw file contents when available (contract preview OCR, stored customer docs). */
+  bytes?: Buffer
 }
 
 export type OcrResult = {

@@ -34,6 +34,8 @@ const contractSchema = new Schema(
     /** Pointer to the vehicle of the open window. History lives on vehicle_assignments. */
     currentVehicleId: { type: Schema.Types.ObjectId, ref: 'Vehicle' },
     currentPlate: { type: String, trim: true, maxlength: 20 },
+    /** Denormalized vehicle label (make + model) for list/detail display. */
+    currentVehicleName: { type: String, trim: true, maxlength: 140 },
     currentVin: { type: String, trim: true, maxlength: 32 },
     startsAt: { type: Date, required: true },
     endsAt: { type: Date, required: true },
@@ -42,6 +44,10 @@ const contractSchema = new Schema(
     currency: { type: String, trim: true, uppercase: true, maxlength: 3 },
     driverName: { type: String, trim: true, maxlength: 200 },
     authorizedContactName: { type: String, trim: true, maxlength: 200 },
+    /** Standalone customer created from the contract additional-driver fields. */
+    additionalDriverCustomerId: { type: Schema.Types.ObjectId, ref: 'Customer' },
+    /** HR employee (category DRIVER) assigned as staff / chauffeur. */
+    staffDriverEmployeeId: { type: Schema.Types.ObjectId, ref: 'Employee' },
     lenderName: { type: String, trim: true, maxlength: 200 },
     borrowCost: { type: String, trim: true, maxlength: 20 },
     notes: { type: String, trim: true, maxlength: 2000 },

@@ -3,6 +3,7 @@ import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   ENTITY_STATUSES,
   normalizeUserStatus,
+  ROLES,
   toPublicRole,
   toPublicStatus,
   toRole,
@@ -21,13 +22,13 @@ import { findOrganizationById } from '../../repositories/organizations/organizat
 import { findRolesByIds } from '../../repositories/roles/role.repository.js'
 import {
   createUser,
-  deleteUser,
   findUserById,
   listUsers,
   updateUser,
   updateUserAccess,
   updateUserRoles,
   updateUserStatus,
+  softDeleteUser,
   type UserListScope,
 } from '../../repositories/users/user.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
@@ -245,6 +246,90 @@ export async function inviteUser(
     meta,
   })
   return toResource(user)
+}
+
+export async function createEmployeeLoginAccount(
+  ctx: AccessContext,
+  input: {
+    organizationId: string
+    legalEntityId: string
+    branchId: string
+    name: string
+    email: string
+    phone?: string
+    password: string
+    employeeId: string
+  },
+  meta: RequestMeta,
+): Promise<UserRecord> {
+  assertPermission(ctx, PERMISSIONS.USERS_CREATE)
+  const role = ROLES.USER
+  assertCanAssignRole(ctx, role)
+
+  const organizationId = resolveOrganizationScope(ctx, input.organizationId)
+  if (organizationId !== input.organizationId) {
+    throw invalidField('organizationId', 'Employee and login account must share an organization.')
+  }
+  const organization = await findOrganizationById(organizationId)
+  if (!organization || organization.status !== ENTITY_STATUSES.ACTIVE) {
+    throw invalidField('organizationId', 'Organization was not found or is not active')
+  }
+  await validateAccessAssignment(
+    ctx,
+    organizationId,
+    { branchIds: [input.branchId], legalEntityIds: [input.legalEntityId] },
+    { branchIds: [input.branchId], legalEntityIds: [input.legalEntityId] },
+  )
+
+  const user = await createUser({
+    email: input.email.trim().toLowerCase(),
+    name: input.name.trim(),
+    phone: input.phone,
+    passwordHash: await hashPassword(input.password),
+    organizationId,
+    role,
+    status: USER_STATUSES.ACTIVE,
+    branchIds: [input.branchId],
+    legalEntityIds: [input.legalEntityId],
+  })
+
+  try {
+    await recordAuditEvent({
+      action: AUDIT_ACTIONS.USER_CREATE,
+      entityType: AUDIT_ENTITY_TYPES.USER,
+      entityId: user.id,
+      actorUserId: ctx.userId,
+      organizationId,
+      metadata: { role, employeeId: input.employeeId, branchCount: 1 },
+      meta,
+    })
+  } catch (error) {
+    await revokeAllRefreshTokens(user.id)
+    await softDeleteUser(user.id, ctx.userId)
+    throw error
+  }
+  return user
+}
+
+export async function rollbackEmployeeLoginAccount(
+  ctx: AccessContext,
+  userId: string,
+  employeeId: string,
+  meta: RequestMeta,
+): Promise<void> {
+  const user = await findUserById(userId)
+  if (!user) return
+  await revokeAllRefreshTokens(userId)
+  await softDeleteUser(userId, ctx.userId)
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.USER_DELETE,
+    entityType: AUDIT_ENTITY_TYPES.USER,
+    entityId: userId,
+    actorUserId: ctx.userId,
+    organizationId: user.organizationId,
+    metadata: { role: user.role, status: user.status, employeeId, reason: 'create_rollback' },
+    meta,
+  })
 }
 
 /** Applies the status transition rules and the permission each transition needs. */
@@ -521,7 +606,7 @@ export async function removeUser(
   assertCanManageRole(ctx, existing.role)
 
   await revokeAllRefreshTokens(id)
-  await deleteUser(id)
+  await softDeleteUser(id, ctx.userId)
 
   await recordAuditEvent({
     action: AUDIT_ACTIONS.USER_DELETE,

@@ -5,9 +5,11 @@ import { getValidated } from '../../middlewares/validation.middleware.js'
 import {
   changeEmployeeStatus,
   createEmployee,
+  deleteEmployee,
   deactivateEmployee,
   getDirectReports,
   getEmployee,
+  getEmployeeStats,
   getEmployeeHistory,
   linkEmployeeUser,
   listEmployeeDirectory,
@@ -46,6 +48,11 @@ export const hrSummaryHandler = asyncHandler(async (req, res) => {
 export const listEmployeesHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, Record<string, unknown>>>(req)
   sendSuccess(res, 'Employees loaded.', await listEmployeeDirectory(requireAccess(req), query as never))
+})
+
+export const employeeStatsHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, Record<string, unknown>>>(req)
+  sendSuccess(res, 'Employee statistics loaded.', await getEmployeeStats(requireAccess(req), query as never))
 })
 
 export const createEmployeeHandler = asyncHandler(async (req, res) => {
@@ -136,6 +143,15 @@ export const deactivateHandler = asyncHandler(async (req, res) => {
     res,
     'Employee deactivated.',
     await deactivateEmployee(requireAccess(req), params.id, getRequestMeta(req)),
+  )
+})
+
+export const deleteEmployeeHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string }>>(req)
+  sendSuccess(
+    res,
+    'Employee deleted.',
+    await deleteEmployee(requireAccess(req), params.id, getRequestMeta(req)),
   )
 })
 

@@ -3,15 +3,18 @@ import {
   EMPLOYEE_SORT_FIELDS,
   EMPLOYMENT_STATUSES,
   EMPLOYMENT_TYPES,
+  EMPLOYEE_CATEGORIES,
   HR_ADDRESS_TYPES,
   HR_DOCUMENT_TYPES,
   HR_ENTITY_STATUSES,
 } from '../constants/hr.js'
+import { ALLOWED_UPLOAD_MIME_TYPES, MAX_UPLOAD_BASE64_LENGTH } from '../constants/customers.js'
 import { objectIdSchema, paginationQuerySchema } from './common.validation.js'
 import { clearableText, enumInput, instantSchema, optionalText } from './vehicle.validation.js'
 
 const employmentStatusInput = enumInput(Object.values(EMPLOYMENT_STATUSES))
 const employmentTypeInput = enumInput(Object.values(EMPLOYMENT_TYPES))
+const employeeCategoryInput = enumInput(Object.values(EMPLOYEE_CATEGORIES))
 const entityStatusInput = enumInput(Object.values(HR_ENTITY_STATUSES))
 const documentTypeInput = enumInput(Object.values(HR_DOCUMENT_TYPES))
 const addressTypeInput = enumInput(Object.values(HR_ADDRESS_TYPES))
@@ -39,15 +42,23 @@ export const listEmployeesQuerySchema = paginationQuerySchema.extend({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema.optional(),
   branchId: objectIdSchema.optional(),
+  employeeCategory: employeeCategoryInput.optional(),
   departmentId: objectIdSchema.optional(),
   positionId: objectIdSchema.optional(),
   status: employmentStatusInput.optional(),
   employmentType: employmentTypeInput.optional(),
   jobTitle: z.string().trim().max(200).optional(),
+  search: z.string().trim().max(200).optional(),
   hireFrom: instantSchema.optional(),
   hireTo: instantSchema.optional(),
   sort: z.enum(EMPLOYEE_SORT_FIELDS).optional(),
   order: z.enum(['asc', 'desc']).optional(),
+})
+
+export const employeeStatsQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  branchId: objectIdSchema.optional(),
+  search: z.string().trim().max(200).optional(),
 })
 
 export const createEmployeeBodySchema = z.object({
@@ -56,14 +67,32 @@ export const createEmployeeBodySchema = z.object({
   branchId: objectIdSchema,
   firstName: z.string().trim().min(1).max(100),
   middleName: optionalText(100),
-  lastName: z.string().trim().min(1).max(100),
+  /** Optional: UI may store the full display name in firstName only. */
+  lastName: z.string().trim().max(100).default(''),
   preferredName: optionalText(100),
   dateOfBirth: instantSchema.optional(),
-  nationality: z.string().trim().length(2).optional(),
+  nationality: optionalText(60),
   personalEmail: z.email().optional(),
   workEmail: z.email().optional(),
   personalPhone: optionalText(40),
   workPhone: optionalText(40),
+  employeeCategory: employeeCategoryInput.optional(),
+  address: optionalText(200),
+  drivingLicenseNumber: optionalText(100),
+  emiratesId: optionalText(100),
+  emiratesExpiryDate: instantSchema.optional(),
+  placeOfIssue: optionalText(200),
+  dateOfIssue: instantSchema.optional(),
+  dateOfExpiry: instantSchema.optional(),
+  createLoginAccount: z.boolean().optional(),
+  password: z
+    .string()
+    .min(10, 'Password must be at least 10 characters')
+    .max(128, 'Password must be 128 characters or fewer')
+    .regex(/[A-Z]/, 'Password must include an uppercase letter')
+    .regex(/[a-z]/, 'Password must include a lowercase letter')
+    .regex(/[0-9]/, 'Password must include a digit')
+    .optional(),
   employmentType: employmentTypeInput.optional(),
   jobTitle: optionalText(200),
   departmentId: objectIdSchema.optional(),
@@ -74,20 +103,51 @@ export const createEmployeeBodySchema = z.object({
   probationEndsAt: instantSchema.optional(),
   employmentStartsAt: instantSchema.optional(),
   notes: optionalText(4000),
+}).superRefine((value, context) => {
+  if (value.createLoginAccount && (!value.workEmail || !value.password)) {
+    context.addIssue({
+      code: 'custom',
+      message: 'Email and password are required to create a login account',
+      path: ['workEmail'],
+    })
+  }
+  if (!value.createLoginAccount && value.password) {
+    context.addIssue({
+      code: 'custom',
+      message: 'A login account must be requested to set a password',
+      path: ['password'],
+    })
+  }
 })
 
 export const updateEmployeeBodySchema = z
   .object({
     firstName: z.string().trim().min(1).max(100).optional(),
     middleName: clearableText(100),
-    lastName: z.string().trim().min(1).max(100).optional(),
+    lastName: z.string().trim().max(100).optional(),
     preferredName: clearableText(100),
+    employeeCategory: employeeCategoryInput.optional(),
     dateOfBirth: instantSchema.nullable().optional(),
-    nationality: z.string().trim().length(2).nullable().optional(),
+    nationality: clearableText(60),
     personalEmail: z.email().nullable().optional(),
     workEmail: z.email().nullable().optional(),
     personalPhone: clearableText(40),
     workPhone: clearableText(40),
+    address: clearableText(200),
+    drivingLicenseNumber: clearableText(100),
+    emiratesId: clearableText(100),
+    emiratesExpiryDate: instantSchema.nullable().optional(),
+    placeOfIssue: clearableText(200),
+    dateOfIssue: instantSchema.nullable().optional(),
+    dateOfExpiry: instantSchema.nullable().optional(),
+    password: z
+      .string()
+      .min(10, 'Password must be at least 10 characters')
+      .max(128, 'Password must be 128 characters or fewer')
+      .regex(/[A-Z]/, 'Password must include an uppercase letter')
+      .regex(/[a-z]/, 'Password must include a lowercase letter')
+      .regex(/[0-9]/, 'Password must include a digit')
+      .optional(),
     employmentType: employmentTypeInput.optional(),
     jobTitle: clearableText(200),
     departmentId: objectIdSchema.nullable().optional(),
@@ -190,8 +250,11 @@ export const uploadHrDocumentBodySchema = z.object({
   issuingAuthority: optionalText(200),
   notes: optionalText(2000),
   filename: z.string().trim().min(1).max(255),
-  mimeType: z.string().trim().min(3).max(120),
-  contentBase64: z.string().min(1),
+  mimeType: z.enum(ALLOWED_UPLOAD_MIME_TYPES),
+  contentBase64: z
+    .string()
+    .min(1)
+    .max(MAX_UPLOAD_BASE64_LENGTH, 'The file is too large (5 MB maximum)'),
 })
 
 export const documentParamsSchema = z.object({

@@ -2,6 +2,7 @@ import { Schema, model } from 'mongoose'
 import {
   EMPLOYMENT_STATUSES,
   EMPLOYMENT_TYPES,
+  EMPLOYEE_CATEGORIES,
   HR_ADDRESS_TYPES,
   HR_DOCUMENT_STATUSES,
   HR_DOCUMENT_TYPES,
@@ -40,16 +41,28 @@ const employeeSchema = new Schema(
     legalEntityId: { type: Schema.Types.ObjectId, ref: 'LegalEntity', required: true },
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     employeeNumber: { type: String, required: true, trim: true, maxlength: 32 },
+    employeeCategory: {
+      type: String,
+      enum: Object.values(EMPLOYEE_CATEGORIES),
+      default: EMPLOYEE_CATEGORIES.STAFF,
+    },
     firstName: { type: String, required: true, trim: true, maxlength: 100 },
     middleName: { type: String, trim: true, maxlength: 100 },
-    lastName: { type: String, required: true, trim: true, maxlength: 100 },
+    lastName: { type: String, trim: true, maxlength: 100, default: '' },
     preferredName: { type: String, trim: true, maxlength: 100 },
     dateOfBirth: { type: Date },
-    nationality: { type: String, trim: true, maxlength: 2 },
+    nationality: { type: String, trim: true, maxlength: 60 },
     personalEmail: { type: String, trim: true, lowercase: true, maxlength: 200 },
     workEmail: { type: String, trim: true, lowercase: true, maxlength: 200 },
     personalPhone: { type: String, trim: true, maxlength: 40 },
     workPhone: { type: String, trim: true, maxlength: 40 },
+    address: { type: String, trim: true, maxlength: 200 },
+    drivingLicenseNumber: { type: String, trim: true, maxlength: 100 },
+    emiratesId: { type: String, trim: true, maxlength: 100 },
+    emiratesExpiryDate: { type: Date },
+    placeOfIssue: { type: String, trim: true, maxlength: 200 },
+    dateOfIssue: { type: Date },
+    dateOfExpiry: { type: Date },
     status: {
       type: String,
       required: true,
@@ -76,6 +89,8 @@ const employeeSchema = new Schema(
     addresses: { type: [addressSchema], default: [] },
     emergencyContacts: { type: [emergencyContactSchema], default: [] },
     notes: { type: String, trim: true, maxlength: 4000 },
+    deletedAt: { type: Date, default: null, index: true },
+    deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },
@@ -89,9 +104,13 @@ employeeSchema.index({ organizationId: 1, legalEntityId: 1 })
 employeeSchema.index({ organizationId: 1, departmentId: 1 })
 employeeSchema.index({ organizationId: 1, positionId: 1 })
 employeeSchema.index({ organizationId: 1, managerEmployeeId: 1 })
-employeeSchema.index({ organizationId: 1, userId: 1 }, { unique: true, sparse: true })
+employeeSchema.index(
+  { organizationId: 1, userId: 1 },
+  { unique: true, partialFilterExpression: { userId: { $type: 'objectId' }, deletedAt: null } },
+)
 employeeSchema.index({ organizationId: 1, workEmail: 1 })
 employeeSchema.index({ organizationId: 1, hireDate: 1 })
+employeeSchema.index({ organizationId: 1, deletedAt: 1, branchId: 1 })
 employeeSchema.index({
   organizationId: 1,
   lastName: 'text',

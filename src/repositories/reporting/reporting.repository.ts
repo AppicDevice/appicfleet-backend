@@ -1139,7 +1139,7 @@ export async function listExpensesReport(
     take: number
   },
 ) {
-  const match: Record<string, unknown> = { ...buildScopeMatch(scope) }
+  const match: Record<string, unknown> = { ...buildScopeMatch(scope), deletedAt: null }
   if (filters.from || filters.toExclusive) {
     match.expenseDate = {
       ...(filters.from ? { $gte: filters.from } : {}),
@@ -1167,7 +1167,7 @@ export async function listExpensesReport(
       currency: doc.currency ? String(doc.currency) : null,
       expenseDate: doc.expenseDate as Date,
       branchId: doc.branchId.toString(),
-      status: String(doc.status),
+      status: doc.paymentStatus ? String(doc.paymentStatus) : String(doc.status),
     })),
   }
 }

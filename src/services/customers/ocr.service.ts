@@ -27,8 +27,9 @@ import type {
   ListOcrRunsQuery,
   ReviewOcrBody,
 } from '../../validations/customer.validation.js'
-import { getOcrProvider } from '../ocr/mock-ocr.provider.js'
+import { getOcrProvider } from '../ocr/local-ocr.provider.js'
 import { ocrRunStatusFor, ocrStatusFor, type OcrResult } from '../ocr/ocr-provider.js'
+import { getStorage } from '../storage/index.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { canReveal, loadAccessibleCustomer } from './customer-access.js'
 import { toOcrRunResource, type OcrRunResource } from './customer.mapper.js'
@@ -43,8 +44,8 @@ const OCR_PROVIDER_ERROR = 'OCR_PROVIDER_ERROR'
  * the inline call below (enqueue, return the PROCESSING document, let the worker call
  * `insertOcrRun` and `setDocumentOcrStatus`) without changing the API shape.
  *
- * Every call appends a new run; earlier runs are kept. Only the mock provider exists, and it is
- * given the filename and type hint, never the file bytes.
+ * Every call appends a new run; earlier runs are kept. File bytes are loaded from storage and
+ * passed to the local OCR engine — no mock placeholder values are invented.
  */
 export async function startOcr(
   ctx: AccessContext,
@@ -64,10 +65,15 @@ export async function startOcr(
 
   let result: OcrResult | null = null
   try {
+    const storage = getStorage()
+    const bytes = (await storage.exists(document.storageKey))
+      ? await storage.read(document.storageKey)
+      : undefined
     result = await getOcrProvider().classifyAndExtract({
       filename: document.originalFilename,
       mimeType: document.mimeType,
       documentTypeHint: document.documentType,
+      bytes,
     })
   } catch (error) {
     logger.error('OCR provider failed', {

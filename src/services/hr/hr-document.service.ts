@@ -7,6 +7,7 @@ import {
   listDocuments,
   listExpiringDocuments,
   updateDocument,
+  type HrDocumentRecord,
 } from '../../repositories/hr/hr.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { invalidField, notFound } from '../../utils/httpErrors.js'
@@ -74,8 +75,9 @@ export async function uploadEmployeeDocument(
   const { storageKey } = await storage.put(decoded.bytes, { mimeType: body.mimeType })
   const status = resolveDocumentExpiryStatus(body.expiresOn)
 
+  let document: HrDocumentRecord
   try {
-    const document = await insertDocument({
+    document = await insertDocument({
       organizationId: employee.organizationId,
       employeeId: employee.id,
       documentType: body.documentType.toUpperCase() as never,
@@ -92,27 +94,27 @@ export async function uploadEmployeeDocument(
       notes: body.notes?.trim(),
       uploadedBy: ctx.userId,
     })
-
-    await recordAuditEvent({
-      action: AUDIT_ACTIONS.HR_EMPLOYEE_DOCUMENT_ADD,
-      entityType: AUDIT_ENTITY_TYPES.HR_DOCUMENT,
-      entityId: document.id,
-      actorUserId: ctx.userId,
-      organizationId: employee.organizationId,
-      metadata: {
-        employeeId: employee.id,
-        documentType: document.documentType,
-        hashPrefix: sha256.slice(0, 8),
-      },
-      meta,
-    })
-
-    await emitDocumentExpiryIntent(employee, document, meta)
-    return toDocumentResource(document)
   } catch (error) {
     await storage.remove(storageKey).catch(() => undefined)
     throw error
   }
+
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.HR_EMPLOYEE_DOCUMENT_ADD,
+    entityType: AUDIT_ENTITY_TYPES.HR_DOCUMENT,
+    entityId: document.id,
+    actorUserId: ctx.userId,
+    organizationId: employee.organizationId,
+    metadata: {
+      employeeId: employee.id,
+      documentType: document.documentType,
+      hashPrefix: sha256.slice(0, 8),
+    },
+    meta,
+  })
+
+  await emitDocumentExpiryIntent(employee, document, meta)
+  return toDocumentResource(document)
 }
 
 export async function archiveEmployeeDocument(

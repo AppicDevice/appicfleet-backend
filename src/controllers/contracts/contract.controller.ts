@@ -33,11 +33,13 @@ import {
   removeContractDocument,
   uploadContractDocument,
 } from '../../services/contracts/contract-document.service.js'
+import { previewContractDocumentOcr } from '../../services/contracts/contract-ocr.service.js'
 import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
 import type { CustomerIdParams } from '../../validations/customer.validation.js'
 import type {
   AmendPricingBody,
+  ContractDocumentOcrBody,
   ContractStatsQuery,
   ContractDocumentParams,
   CreateContractBody,
@@ -71,6 +73,12 @@ export const quoteHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, QuoteQuery>>(req)
   const quote = await quoteForCaller(requireAccess(req), query)
   sendSuccess(res, 'Contract quote loaded successfully.', quote)
+})
+
+export const documentOcrHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<ContractDocumentOcrBody>>(req)
+  const result = await previewContractDocumentOcr(requireAccess(req), body)
+  sendSuccess(res, 'Document OCR completed successfully.', result)
 })
 
 export const createContractHandler = asyncHandler(async (req, res) => {

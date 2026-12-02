@@ -20,21 +20,23 @@ export function periodUnits(days: number, period: RentalPeriod): number {
 type PricingInput = {
   rate: number
   units: number
-  /** Manual amount typed by staff. Empty string means "use rate x units". */
+  /** Manual amount typed by staff. Empty string means "use rate × units". */
   amountOverride: string
   addVat: boolean
+  /** Kept for callers; unused — VAT is always amount × 5/105 added on top. */
   amountContainsVat: boolean
 }
 
-export function computePricing({ rate, units, amountOverride, addVat, amountContainsVat }: PricingInput) {
+/**
+ * When Add VAT is on: keep rental amount as-is, VAT = amount × 5/105,
+ * total = rental + VAT.
+ */
+export function computePricing({ rate, units, amountOverride, addVat }: PricingInput) {
   const baseRental = rate * units
   const amount = amountOverride.trim() === '' ? baseRental : toNumber(amountOverride)
 
   if (!addVat) return { baseRental, amount, net: amount, vat: 0, total: amount }
-  if (amountContainsVat) {
-    const net = amount / (1 + VAT_RATE)
-    return { baseRental, amount, net, vat: amount - net, total: amount }
-  }
-  const vat = amount * VAT_RATE
+
+  const vat = amount * (5 / 105)
   return { baseRental, amount, net: amount, vat, total: amount + vat }
 }

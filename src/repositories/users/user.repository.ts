@@ -33,6 +33,8 @@ type PersistableUser = {
   lastLoginAt?: Date | null
   failedLoginAttempts?: number | null
   lockedUntil?: Date | null
+  deletedAt?: Date | null
+  deletedBy?: IdLike | null
   createdAt: Date
   updatedAt: Date
   passwordHash?: string
@@ -79,7 +81,7 @@ export type UserListScope = {
 }
 
 function buildFilter(scope: UserListScope, search?: string): FilterQuery<IUser> {
-  const clauses: FilterQuery<IUser>[] = []
+  const clauses: FilterQuery<IUser>[] = [{ deletedAt: null }]
 
   if (scope.organizationId) {
     // An invalid id matches nothing instead of widening the query.
@@ -118,12 +120,12 @@ function buildFilter(scope: UserListScope, search?: string): FilterQuery<IUser> 
 export async function findUserById(id: string): Promise<UserRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
-  const user = await User.findById(objectId).lean()
+  const user = await User.findOne({ _id: objectId, deletedAt: null }).lean()
   return user ? toRecord(user) : null
 }
 
 export async function findCredentialsByEmail(email: string): Promise<UserCredentials | null> {
-  const user = await User.findOne({ email }).select('+passwordHash').lean()
+  const user = await User.findOne({ email, deletedAt: null }).select('+passwordHash').lean()
   if (!user?.passwordHash) return null
   return { ...toRecord(user), passwordHash: user.passwordHash }
 }
@@ -131,7 +133,7 @@ export async function findCredentialsByEmail(email: string): Promise<UserCredent
 export async function findCredentialsById(id: string): Promise<UserCredentials | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
-  const user = await User.findById(objectId).select('+passwordHash').lean()
+  const user = await User.findOne({ _id: objectId, deletedAt: null }).select('+passwordHash').lean()
   if (!user?.passwordHash) return null
   return { ...toRecord(user), passwordHash: user.passwordHash }
 }
@@ -142,7 +144,10 @@ export async function updatePasswordHash(id: string, passwordHash: string): Prom
     throw new AppError('User was not found.', 404, ERROR_CODES.NOT_FOUND)
   }
   try {
-    const result = await User.updateOne({ _id: objectId }, { $set: { passwordHash } })
+    const result = await User.updateOne(
+      { _id: objectId, deletedAt: null },
+      { $set: { passwordHash } },
+    )
     if (result.matchedCount !== 1) {
       throw new AppError('User was not found.', 404, ERROR_CODES.NOT_FOUND)
     }
@@ -219,7 +224,7 @@ async function applyUpdate(
   if (!objectId) throw new AppError('User was not found.', 404, ERROR_CODES.NOT_FOUND)
 
   try {
-    const user = await User.findByIdAndUpdate(objectId, update, {
+    const user = await User.findOneAndUpdate({ _id: objectId, deletedAt: null }, update, {
       new: true,
       runValidators: true,
     }).lean()
@@ -292,7 +297,7 @@ export async function recordLoginSuccess(id: string): Promise<void> {
   const objectId = toObjectId(id)
   if (!objectId) return
   await User.updateOne(
-    { _id: objectId },
+    { _id: objectId, deletedAt: null },
     { $set: { lastLoginAt: new Date(), failedLoginAttempts: 0, lockedUntil: null } },
   )
 }
@@ -310,12 +315,12 @@ export async function recordFailedLogin(
 
   const now = new Date()
   await User.updateOne(
-    { _id: objectId, lockedUntil: { $lte: now } },
+    { _id: objectId, deletedAt: null, lockedUntil: { $lte: now } },
     { $set: { failedLoginAttempts: 0, lockedUntil: null } },
   )
 
-  const updated = await User.findByIdAndUpdate(
-    objectId,
+  const updated = await User.findOneAndUpdate(
+    { _id: objectId, deletedAt: null },
     { $inc: { failedLoginAttempts: 1 } },
     { new: true },
   ).lean()
@@ -324,19 +329,32 @@ export async function recordFailedLogin(
   const attempts = updated.failedLoginAttempts ?? 1
   if (attempts >= options.maxAttempts) {
     const lockedUntil = new Date(now.getTime() + options.lockMs)
-    await User.updateOne({ _id: objectId }, { $set: { lockedUntil } })
+    await User.updateOne(
+      { _id: objectId, deletedAt: null },
+      { $set: { lockedUntil } },
+    )
     return { failedLoginAttempts: attempts, lockedUntil }
   }
   return { failedLoginAttempts: attempts, lockedUntil: updated.lockedUntil ?? null }
 }
 
-export async function deleteUser(id: string): Promise<void> {
+export async function softDeleteUser(id: string, deletedBy: string): Promise<void> {
   const objectId = toObjectId(id)
-  if (!objectId) throw new AppError('User was not found.', 404, ERROR_CODES.NOT_FOUND)
+  const actorId = toObjectId(deletedBy)
+  if (!objectId || !actorId) throw new AppError('User was not found.', 404, ERROR_CODES.NOT_FOUND)
 
   try {
-    const result = await User.deleteOne({ _id: objectId })
-    if (result.deletedCount !== 1) {
+    const result = await User.updateOne(
+      { _id: objectId, deletedAt: null },
+      {
+        $set: {
+          deletedAt: new Date(),
+          deletedBy: actorId,
+          status: USER_STATUSES.INACTIVE,
+        },
+      },
+    )
+    if (result.modifiedCount !== 1) {
       throw new AppError('User was not found.', 404, ERROR_CODES.NOT_FOUND)
     }
   } catch (error) {

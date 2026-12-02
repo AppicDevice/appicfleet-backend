@@ -2,10 +2,8 @@ import {
   DEFAULT_CURRENCY,
   DEFAULT_TAX_RATE,
   EXPENSE_STATUSES,
-  type ExpenseStatus,
 } from '../../constants/procurement.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
-import { toPublicEnum } from '../../constants/vehicles.js'
 import {
   allocateProcurementNumber,
   emitAccountingSourceEvent,
@@ -13,10 +11,9 @@ import {
   insertExpense,
   listExpenseCategories,
   listExpenses,
-  listStatusEvents,
-  recordStatusEvent,
-  transitionExpense,
-  updateExpenseDraft,
+  softDeleteExpense,
+  updateExpenseRecord,
+  upsertExpenseCategory,
   type ExpenseRecord,
 } from '../../repositories/procurement/procurement.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
@@ -26,8 +23,12 @@ import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
-import { canAccessProcurementRecord, isOrganizationWide, loadAccessibleExpense, resolveProcurementOrganization } from './procurement-access.js'
-import { assertExpenseMutable, canTransitionExpense } from './procurement-rules.js'
+import {
+  canAccessProcurementRecord,
+  isOrganizationWide,
+  loadAccessibleExpense,
+  resolveProcurementOrganization,
+} from './procurement-access.js'
 import { toExpenseResource } from './procurement.mapper.js'
 import { requireActiveVendor } from './vendor.service.js'
 
@@ -36,23 +37,70 @@ type CreateExpenseBody = {
   legalEntityId: string
   branchId: string
   categoryCode: string
+  categoryName?: string
+  receiptNumber?: string
   vendorId?: string
   vehicleId?: string
   contractId?: string
   employeeUserId?: string
+  expenseByEmployeeId?: string
+  expenseByName?: string
   currency?: string
   expenseDate: Date
+  expiresOn?: Date
   description: string
   amount: string
   taxRatePercent?: string
+  addVat?: boolean
+  amountContainsVat?: boolean
+  addToVehiclePnL?: boolean
+  paymentStatus?: string
+  paymentType?: string
+  emirate?: string
   notes?: string
   attachmentKey?: string
+  additionalAttachmentKeys?: string[]
 }
 
-function calcExpense(amount: string, taxRatePercent: string) {
+function categoryCodeFromLabel(value: string) {
+  return value
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40)
+}
+
+/**
+ * When Add VAT is on: keep entered amount as-is, VAT = amount × 5/105,
+ * total = amount + VAT (unless amount already contains VAT).
+ */
+function calcExpense(
+  amount: string,
+  taxRatePercent: string,
+  options?: { addVat?: boolean; amountContainsVat?: boolean },
+) {
   const normalizedAmount = normalizeMoney(amount)
   const rate = normalizeMoney(taxRatePercent)
-  const taxAmount = percentOfMoney(normalizedAmount, rate)
+  const addVat = options?.addVat !== false && Number(rate) > 0
+  if (!addVat) {
+    return {
+      amount: normalizedAmount,
+      taxRatePercent: '0.00',
+      taxAmount: '0.00',
+      totalAmount: normalizedAmount,
+    }
+  }
+  if (options?.amountContainsVat) {
+    const taxAmount = percentOfMoney(normalizedAmount, '4.761904') // ≈ 5/105 of gross
+    return {
+      amount: normalizedAmount,
+      taxRatePercent: rate,
+      taxAmount,
+      totalAmount: normalizedAmount,
+    }
+  }
+  const taxAmount = percentOfMoney(normalizedAmount, '4.761904')
   return {
     amount: normalizedAmount,
     taxRatePercent: rate,
@@ -61,20 +109,41 @@ function calcExpense(amount: string, taxRatePercent: string) {
   }
 }
 
-async function detail(expense: ExpenseRecord) {
-  const history = await listStatusEvents('expense', expense.id)
-  return {
-    ...toExpenseResource(expense),
-    history: history.map((row) => ({
-      id: String((row as { _id: { toString(): string } })._id),
-      fromStatus: (row as { fromStatus?: string }).fromStatus
-        ? toPublicEnum(String((row as { fromStatus?: string }).fromStatus))
-        : undefined,
-      toStatus: toPublicEnum(String((row as { toStatus: string }).toStatus)),
-      reason: (row as { reason?: string }).reason ? String((row as { reason?: string }).reason) : undefined,
-      createdAt: (row as { createdAt: Date }).createdAt?.toISOString?.(),
-    })),
-  }
+function toDetail(expense: ExpenseRecord) {
+  return toExpenseResource(expense)
+}
+
+async function emitSavedAccountingEvents(expense: ExpenseRecord) {
+  const documentNumber = expense.documentNumber
+  await emitAccountingSourceEvent({
+    organizationId: expense.organizationId,
+    eventType: 'expense.approved',
+    entityType: 'expense',
+    entityId: expense.id,
+    idempotencyKey: `expense.approved:${expense.id}`,
+    payload: {
+      expenseId: expense.id,
+      documentNumber,
+      categoryCode: expense.categoryCode,
+      totalAmount: expense.totalAmount,
+      currency: expense.currency,
+      vehicleId: expense.vehicleId,
+      contractId: expense.contractId,
+    },
+  })
+  await emitAccountingSourceEvent({
+    organizationId: expense.organizationId,
+    eventType: 'expense.posted',
+    entityType: 'expense',
+    entityId: expense.id,
+    idempotencyKey: `expense.posted:${expense.id}`,
+    payload: {
+      expenseId: expense.id,
+      documentNumber,
+      totalAmount: expense.totalAmount,
+      currency: expense.currency,
+    },
+  })
 }
 
 export async function listExpenseCategoryDirectory(ctx: AccessContext, organizationId?: string) {
@@ -87,6 +156,18 @@ export async function listExpenseCategoryDirectory(ctx: AccessContext, organizat
     code: String((row as { code: string }).code),
     name: String((row as { name: string }).name),
   }))
+}
+
+export async function createExpenseCategory(
+  ctx: AccessContext,
+  body: { organizationId?: string; name: string; code?: string },
+) {
+  assertPermission(ctx, PERMISSIONS.EXPENSE_CREATE)
+  const orgId = resolveProcurementOrganization(ctx, body.organizationId)
+  const name = body.name.trim()
+  const code = (body.code?.trim() || categoryCodeFromLabel(name)).toUpperCase()
+  if (!code) throw invalidField('name', 'Enter a valid expense type.')
+  return upsertExpenseCategory({ organizationId: orgId, code, name })
 }
 
 export async function listExpenseDirectory(ctx: AccessContext, query: Record<string, unknown>) {
@@ -104,7 +185,6 @@ export async function listExpenseDirectory(ctx: AccessContext, query: Record<str
     skip: pagination.skip,
     take: pagination.take,
     search: query.search as string | undefined,
-    status: query.status ? (String(query.status).toUpperCase() as ExpenseStatus) : undefined,
     categoryCode: query.categoryCode ? String(query.categoryCode).toUpperCase() : undefined,
     vendorId: query.vendorId as string | undefined,
     vehicleId: query.vehicleId as string | undefined,
@@ -120,19 +200,23 @@ export async function listExpenseDirectory(ctx: AccessContext, query: Record<str
 
 export async function getExpense(ctx: AccessContext, id: string) {
   assertPermission(ctx, PERMISSIONS.EXPENSE_VIEW)
-  return detail(await loadAccessibleExpense(ctx, id))
+  return toDetail(await loadAccessibleExpense(ctx, id))
 }
 
+/** Save creates a final expense (no submit/approve workflow). */
 export async function createExpenseDraft(ctx: AccessContext, body: CreateExpenseBody, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.EXPENSE_CREATE)
   const organizationId = resolveProcurementOrganization(ctx, body.organizationId)
   if (!hasBranchAccess(ctx, body.branchId, organizationId)) throw notFound('Branch was not found.')
   await ensureDefaultExpenseCategories(organizationId)
-  const categories = await listExpenseCategories(organizationId)
-  const categoryCode = body.categoryCode.toUpperCase()
-  if (!categories.some((row) => String((row as { code: string }).code) === categoryCode)) {
-    throw invalidField('categoryCode', 'Expense category is not configured for this organization.')
-  }
+  const categoryLabel = (body.categoryName || body.categoryCode).trim()
+  const categoryCode = categoryCodeFromLabel(body.categoryCode) || categoryCodeFromLabel(categoryLabel)
+  if (!categoryCode) throw invalidField('categoryCode', 'Select or enter an expense type.')
+  const category = await upsertExpenseCategory({
+    organizationId,
+    code: categoryCode,
+    name: categoryLabel || categoryCode,
+  })
 
   let vendorId: string | undefined
   let vendorName: string | undefined
@@ -151,36 +235,48 @@ export async function createExpenseDraft(ctx: AccessContext, body: CreateExpense
     vehiclePlate = vehicle.plateNumber
   }
 
-  const money = calcExpense(body.amount, body.taxRatePercent ?? DEFAULT_TAX_RATE)
+  const money = calcExpense(body.amount, body.taxRatePercent ?? DEFAULT_TAX_RATE, {
+    addVat: body.addVat,
+    amountContainsVat: body.amountContainsVat,
+  })
+  const now = new Date()
+  const documentNumber = await allocateProcurementNumber(organizationId, 'expense')
   const expense = await insertExpense({
     organizationId,
     legalEntityId: body.legalEntityId,
     branchId: body.branchId,
-    categoryCode,
+    documentNumber,
+    receiptNumber: body.receiptNumber?.trim() || undefined,
+    categoryCode: category.code,
+    categoryName: category.name,
     vendorId,
     vendorName,
     vehicleId,
     vehiclePlate,
     contractId: body.contractId,
     employeeUserId: body.employeeUserId,
+    expenseByEmployeeId: body.expenseByEmployeeId,
+    expenseByName: body.expenseByName?.trim() || undefined,
     currency: (body.currency ?? DEFAULT_CURRENCY).toUpperCase(),
     expenseDate: body.expenseDate,
+    expiresOn: body.expiresOn,
     description: body.description.trim(),
-    status: EXPENSE_STATUSES.DRAFT,
+    status: EXPENSE_STATUSES.POSTED,
+    paymentStatus: body.paymentStatus?.toUpperCase(),
+    paymentType: body.paymentType?.toUpperCase(),
+    addVat: Boolean(body.addVat),
+    amountContainsVat: Boolean(body.amountContainsVat),
+    addToVehiclePnL: Boolean(body.addToVehiclePnL),
+    emirate: body.emirate?.trim() || undefined,
     ...money,
     notes: body.notes,
     attachmentKey: body.attachmentKey,
+    additionalAttachmentKeys: body.additionalAttachmentKeys ?? [],
     createdBy: ctx.userId,
+    postedBy: ctx.userId,
+    postedAt: now,
   })
-  await recordStatusEvent({
-    entityType: 'expense',
-    entityId: expense.id,
-    organizationId: expense.organizationId,
-    branchId: expense.branchId,
-    toStatus: EXPENSE_STATUSES.DRAFT,
-    reason: 'created',
-    actorUserId: ctx.userId,
-  })
+  await emitSavedAccountingEvents(expense)
   await recordAuditEvent({
     action: AUDIT_ACTIONS.EXPENSE_CREATE,
     entityType: AUDIT_ENTITY_TYPES.EXPENSE,
@@ -188,29 +284,47 @@ export async function createExpenseDraft(ctx: AccessContext, body: CreateExpense
     actorUserId: ctx.userId,
     organizationId: expense.organizationId,
     branchId: expense.branchId,
-    metadata: { categoryCode, totalAmount: expense.totalAmount },
+    metadata: { categoryCode: category.code, totalAmount: expense.totalAmount, documentNumber },
     meta,
   })
-  return detail(expense)
+  return toDetail(expense)
 }
 
 export async function updateExpense(ctx: AccessContext, id: string, body: Partial<CreateExpenseBody>, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.EXPENSE_EDIT)
   const existing = await loadAccessibleExpense(ctx, id)
-  try {
-    assertExpenseMutable(existing.status)
-  } catch {
-    throw conflict('Only draft expenses can be edited.')
-  }
   const patch: Record<string, unknown> = {}
-  if (body.categoryCode) patch.categoryCode = body.categoryCode.toUpperCase()
+  if (body.categoryCode || body.categoryName) {
+    const label = (body.categoryName || body.categoryCode || existing.categoryName || existing.categoryCode).trim()
+    const code = categoryCodeFromLabel(body.categoryCode || label)
+    const category = await upsertExpenseCategory({
+      organizationId: existing.organizationId,
+      code,
+      name: label || code,
+    })
+    patch.categoryCode = category.code
+    patch.categoryName = category.name
+  }
+  if (body.receiptNumber !== undefined) patch.receiptNumber = body.receiptNumber?.trim() || undefined
   if (body.description !== undefined) patch.description = body.description.trim()
   if (body.expenseDate) patch.expenseDate = body.expenseDate
+  if (body.expiresOn !== undefined) patch.expiresOn = body.expiresOn
   if (body.notes !== undefined) patch.notes = body.notes
   if (body.attachmentKey !== undefined) patch.attachmentKey = body.attachmentKey
+  if (body.additionalAttachmentKeys !== undefined) {
+    patch.additionalAttachmentKeys = body.additionalAttachmentKeys
+  }
   if (body.currency) patch.currency = body.currency.toUpperCase()
   if (body.contractId !== undefined) patch.contractId = body.contractId
   if (body.employeeUserId !== undefined) patch.employeeUserId = body.employeeUserId
+  if (body.expenseByEmployeeId !== undefined) patch.expenseByEmployeeId = body.expenseByEmployeeId
+  if (body.expenseByName !== undefined) patch.expenseByName = body.expenseByName?.trim() || undefined
+  if (body.paymentStatus !== undefined) patch.paymentStatus = body.paymentStatus?.toUpperCase()
+  if (body.paymentType !== undefined) patch.paymentType = body.paymentType?.toUpperCase()
+  if (body.addVat !== undefined) patch.addVat = body.addVat
+  if (body.amountContainsVat !== undefined) patch.amountContainsVat = body.amountContainsVat
+  if (body.addToVehiclePnL !== undefined) patch.addToVehiclePnL = body.addToVehiclePnL
+  if (body.emirate !== undefined) patch.emirate = body.emirate?.trim() || undefined
   if (body.vendorId) {
     const vendor = await requireActiveVendor(ctx, body.vendorId)
     patch.vendorId = vendor.id
@@ -222,13 +336,24 @@ export async function updateExpense(ctx: AccessContext, id: string, body: Partia
     patch.vehicleId = vehicle.id
     patch.vehiclePlate = vehicle.plateNumber
   }
-  if (body.amount || body.taxRatePercent) {
+  if (body.amount || body.taxRatePercent || body.addVat !== undefined || body.amountContainsVat !== undefined) {
     Object.assign(
       patch,
-      calcExpense(body.amount ?? existing.amount, body.taxRatePercent ?? existing.taxRatePercent),
+      calcExpense(body.amount ?? existing.amount, body.taxRatePercent ?? existing.taxRatePercent, {
+        addVat: body.addVat ?? existing.addVat,
+        amountContainsVat: body.amountContainsVat ?? existing.amountContainsVat,
+      }),
     )
   }
-  const updated = await updateExpenseDraft(existing.id, patch)
+  if (!existing.documentNumber) {
+    patch.documentNumber = await allocateProcurementNumber(existing.organizationId, 'expense')
+  }
+  if (existing.status !== EXPENSE_STATUSES.POSTED && existing.status !== EXPENSE_STATUSES.CANCELLED) {
+    patch.status = EXPENSE_STATUSES.POSTED
+    patch.postedBy = ctx.userId
+    patch.postedAt = new Date()
+  }
+  const updated = await updateExpenseRecord(existing.id, patch)
   if (!updated) throw conflict('Expense could not be updated.')
   await recordAuditEvent({
     action: AUDIT_ACTIONS.EXPENSE_UPDATE,
@@ -240,141 +365,23 @@ export async function updateExpense(ctx: AccessContext, id: string, body: Partia
     metadata: { fields: Object.keys(patch) },
     meta,
   })
-  return detail(updated)
+  return toDetail(updated)
 }
 
-export async function submitExpense(ctx: AccessContext, id: string, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.EXPENSE_SUBMIT)
+export async function deleteExpense(ctx: AccessContext, id: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.EXPENSE_DELETE)
   const existing = await loadAccessibleExpense(ctx, id)
-  if (!canTransitionExpense(existing.status, EXPENSE_STATUSES.SUBMITTED)) {
-    throw invalidField('status', `An expense cannot move from ${toPublicEnum(existing.status)} to submitted`)
-  }
-  const submitted = await transitionExpense(existing.id, EXPENSE_STATUSES.DRAFT, EXPENSE_STATUSES.SUBMITTED, {
-    submittedBy: ctx.userId,
-    submittedAt: new Date(),
-  })
-  if (!submitted) throw conflict('Expense could not be submitted.')
-  await recordStatusEvent({
-    entityType: 'expense',
-    entityId: submitted.id,
-    organizationId: submitted.organizationId,
-    branchId: submitted.branchId,
-    fromStatus: EXPENSE_STATUSES.DRAFT,
-    toStatus: EXPENSE_STATUSES.SUBMITTED,
-    reason: 'submitted',
-    actorUserId: ctx.userId,
-  })
+  const deleted = await softDeleteExpense(existing.id, existing.organizationId, ctx.userId)
+  if (!deleted) throw conflict('Expense could not be deleted.')
   await recordAuditEvent({
-    action: AUDIT_ACTIONS.EXPENSE_SUBMIT,
+    action: AUDIT_ACTIONS.EXPENSE_DELETE,
     entityType: AUDIT_ENTITY_TYPES.EXPENSE,
-    entityId: submitted.id,
+    entityId: deleted.id,
     actorUserId: ctx.userId,
-    organizationId: submitted.organizationId,
-    branchId: submitted.branchId,
-    metadata: { totalAmount: submitted.totalAmount },
+    organizationId: deleted.organizationId,
+    branchId: deleted.branchId,
+    metadata: { softDelete: true, documentNumber: deleted.documentNumber },
     meta,
   })
-  return detail(submitted)
-}
-
-export async function approveExpense(ctx: AccessContext, id: string, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.EXPENSE_APPROVE)
-  const existing = await loadAccessibleExpense(ctx, id)
-  if (!canTransitionExpense(existing.status, EXPENSE_STATUSES.APPROVED)) {
-    throw invalidField('status', `An expense cannot move from ${toPublicEnum(existing.status)} to approved`)
-  }
-  if (existing.createdBy === ctx.userId) {
-    throw conflict('Requester cannot approve their own expense.')
-  }
-  const documentNumber = existing.documentNumber ?? (await allocateProcurementNumber(existing.organizationId, 'expense'))
-  const approved = await transitionExpense(existing.id, existing.status, EXPENSE_STATUSES.APPROVED, {
-    documentNumber,
-    approvedBy: ctx.userId,
-    approvedAt: new Date(),
-  })
-  if (!approved) throw conflict('Expense could not be approved.')
-  await recordStatusEvent({
-    entityType: 'expense',
-    entityId: approved.id,
-    organizationId: approved.organizationId,
-    branchId: approved.branchId,
-    fromStatus: existing.status,
-    toStatus: EXPENSE_STATUSES.APPROVED,
-    reason: 'approved',
-    actorUserId: ctx.userId,
-  })
-  await emitAccountingSourceEvent({
-    organizationId: approved.organizationId,
-    eventType: 'expense.approved',
-    entityType: 'expense',
-    entityId: approved.id,
-    idempotencyKey: `expense.approved:${approved.id}`,
-    payload: {
-      expenseId: approved.id,
-      documentNumber,
-      categoryCode: approved.categoryCode,
-      totalAmount: approved.totalAmount,
-      currency: approved.currency,
-      vehicleId: approved.vehicleId,
-      contractId: approved.contractId,
-    },
-  })
-  await recordAuditEvent({
-    action: AUDIT_ACTIONS.EXPENSE_APPROVE,
-    entityType: AUDIT_ENTITY_TYPES.EXPENSE,
-    entityId: approved.id,
-    actorUserId: ctx.userId,
-    organizationId: approved.organizationId,
-    branchId: approved.branchId,
-    metadata: { documentNumber },
-    meta,
-  })
-  return detail(approved)
-}
-
-export async function postExpense(ctx: AccessContext, id: string, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.EXPENSE_POST)
-  const existing = await loadAccessibleExpense(ctx, id)
-  if (!canTransitionExpense(existing.status, EXPENSE_STATUSES.POSTED)) {
-    throw invalidField('status', `An expense cannot move from ${toPublicEnum(existing.status)} to posted`)
-  }
-  const posted = await transitionExpense(existing.id, EXPENSE_STATUSES.APPROVED, EXPENSE_STATUSES.POSTED, {
-    postedBy: ctx.userId,
-    postedAt: new Date(),
-  })
-  if (!posted) throw conflict('Expense could not be posted.')
-  await recordStatusEvent({
-    entityType: 'expense',
-    entityId: posted.id,
-    organizationId: posted.organizationId,
-    branchId: posted.branchId,
-    fromStatus: EXPENSE_STATUSES.APPROVED,
-    toStatus: EXPENSE_STATUSES.POSTED,
-    reason: 'posted',
-    actorUserId: ctx.userId,
-  })
-  await emitAccountingSourceEvent({
-    organizationId: posted.organizationId,
-    eventType: 'expense.posted',
-    entityType: 'expense',
-    entityId: posted.id,
-    idempotencyKey: `expense.posted:${posted.id}`,
-    payload: {
-      expenseId: posted.id,
-      documentNumber: posted.documentNumber,
-      totalAmount: posted.totalAmount,
-      currency: posted.currency,
-    },
-  })
-  await recordAuditEvent({
-    action: AUDIT_ACTIONS.EXPENSE_POST,
-    entityType: AUDIT_ENTITY_TYPES.EXPENSE,
-    entityId: posted.id,
-    actorUserId: ctx.userId,
-    organizationId: posted.organizationId,
-    branchId: posted.branchId,
-    metadata: { documentNumber: posted.documentNumber },
-    meta,
-  })
-  return detail(posted)
+  return { id: deleted.id }
 }

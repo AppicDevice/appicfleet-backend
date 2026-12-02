@@ -96,6 +96,23 @@ export const DEFAULT_EXPENSE_CATEGORIES = [
   'OTHER',
 ] as const
 
+export const EXPENSE_PAYMENT_STATUSES = {
+  PAID: 'PAID',
+  PENDING: 'PENDING',
+} as const
+export type ExpensePaymentStatus =
+  (typeof EXPENSE_PAYMENT_STATUSES)[keyof typeof EXPENSE_PAYMENT_STATUSES]
+
+export const EXPENSE_PAYMENT_TYPES = {
+  CASH: 'CASH',
+  CARD: 'CARD',
+  BANK_TRANSFER: 'BANK_TRANSFER',
+  CHEQUE: 'CHEQUE',
+  OTHER: 'OTHER',
+} as const
+export type ExpensePaymentType =
+  (typeof EXPENSE_PAYMENT_TYPES)[keyof typeof EXPENSE_PAYMENT_TYPES]
+
 export const WORK_ORDER_STATUSES = {
   DRAFT: 'DRAFT',
   REQUESTED: 'REQUESTED',
@@ -180,7 +197,7 @@ export type LpoSortField = (typeof LPO_SORT_FIELDS)[number]
 export const BILL_SORT_FIELDS = ['documentNumber', 'billDate', 'totalAmount', 'createdAt', 'status'] as const
 export type BillSortField = (typeof BILL_SORT_FIELDS)[number]
 
-export const EXPENSE_SORT_FIELDS = ['documentNumber', 'expenseDate', 'totalAmount', 'createdAt', 'status'] as const
+export const EXPENSE_SORT_FIELDS = ['documentNumber', 'expenseDate', 'totalAmount', 'createdAt'] as const
 export type ExpenseSortField = (typeof EXPENSE_SORT_FIELDS)[number]
 
 export const WORK_ORDER_SORT_FIELDS = ['documentNumber', 'scheduledAt', 'createdAt', 'status', 'priority'] as const

@@ -13,6 +13,8 @@ export const CUSTOMER_PROFILE_TYPES = {
   INDIVIDUAL: 'INDIVIDUAL',
   ORGANIZATION: 'ORGANIZATION',
   TOURIST: 'TOURIST',
+  /** Additional rental driver captured from a contract (standalone customer row). */
+  DRIVER: 'DRIVER',
 } as const
 export type CustomerProfileType =
   (typeof CUSTOMER_PROFILE_TYPES)[keyof typeof CUSTOMER_PROFILE_TYPES]
@@ -142,8 +144,11 @@ export const MAX_UPLOAD_BYTES = 5_000_000
 /** Longest base64 text that can decode to MAX_UPLOAD_BYTES (4 chars per 3 bytes, plus padding). */
 export const MAX_UPLOAD_BASE64_LENGTH = Math.ceil(MAX_UPLOAD_BYTES / 3) * 4
 
-/** JSON body limit for the customer document upload route only. */
-export const CUSTOMER_UPLOAD_BODY_LIMIT = '8mb'
+/**
+ * JSON body limit for base64 upload routes (documents, photos, dual-side OCR).
+ * Two ~5 MB images as base64 need ~14 MB plus JSON overhead.
+ */
+export const CUSTOMER_UPLOAD_BODY_LIMIT = '16mb'
 
 /** An OCR type or field confidence below this needs a human review. */
 export const OCR_REVIEW_THRESHOLD = 0.75

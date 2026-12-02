@@ -15,10 +15,20 @@ import { apiRouter } from './routes/index.js'
 
 /** Routes that carry a base64 file and need the raised JSON body limit. */
 export function isLargeJsonUpload(method: string, path: string): boolean {
-  if (method !== 'POST') return false
-  if (path.includes('/customers/') && path.endsWith('/documents')) return true
-  if (path.includes('/contracts/') && path.endsWith('/documents')) return true
-  if (path.includes('/vehicles/') && path.endsWith('/photo')) return true
+  const upper = method.toUpperCase()
+  if (upper === 'POST') {
+    if (path.includes('/customers/') && path.endsWith('/documents')) return true
+    if (path.includes('/contracts/') && path.endsWith('/documents')) return true
+    if (path.endsWith('/contracts/document-ocr') || path.endsWith('/document-ocr')) return true
+    if (path.includes('/employees/') && path.endsWith('/documents')) return true
+    if (path.includes('/vehicles/') && path.endsWith('/photo')) return true
+    // Supplier create may include a VAT certificate data URL.
+    if (/\/vendors\/?$/.test(path)) return true
+  }
+  if (upper === 'PATCH' && /\/vendors\/[^/]+\/?$/.test(path)) {
+    // Supplier update may include a VAT certificate data URL.
+    return true
+  }
   return false
 }
 

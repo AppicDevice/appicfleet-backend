@@ -4,7 +4,6 @@ import {
   addVendorDocumentHandler,
   allocateApPaymentHandler,
   allocateBorrowCostHandler,
-  approveExpenseHandler,
   approveLpoHandler,
   approveVendorBillHandler,
   approveWorkOrderHandler,
@@ -15,12 +14,15 @@ import {
   completeWorkOrderHandler,
   createApPaymentHandler,
   createBorrowTermHandler,
+  createExpenseCategoryHandler,
   createExpenseHandler,
+  deleteExpenseHandler,
   createLpoHandler,
   createReminderHandler,
   createVendorBillHandler,
   createVendorHandler,
   createWorkOrderHandler,
+  deleteVendorHandler,
   disableVendorHandler,
   dismissReminderHandler,
   getExpenseHandler,
@@ -36,12 +38,10 @@ import {
   listVendorBillsHandler,
   listVendorsHandler,
   listWorkOrdersHandler,
-  postExpenseHandler,
   postVendorBillHandler,
   requestWorkOrderHandler,
   scheduleWorkOrderHandler,
   startWorkOrderHandler,
-  submitExpenseHandler,
   submitLpoHandler,
   submitVendorBillHandler,
   updateExpenseHandler,
@@ -60,6 +60,7 @@ import {
   createApPaymentBodySchema,
   createBorrowTermBodySchema,
   createExpenseBodySchema,
+  createExpenseCategoryBodySchema,
   createLpoBodySchema,
   createReminderBodySchema,
   createVendorBillBodySchema,
@@ -107,6 +108,12 @@ vendorRouter.patch(
   validate({ params: idParamsSchema, body: updateVendorBodySchema }),
   updateVendorHandler,
 )
+vendorRouter.delete(
+  '/:id',
+  requirePermission(PERMISSIONS.VENDOR_DELETE),
+  validate({ params: idParamsSchema }),
+  deleteVendorHandler,
+)
 vendorRouter.post(
   '/:id/disable',
   requirePermission(PERMISSIONS.VENDOR_DISABLE),
@@ -147,6 +154,12 @@ vendorBillRouter.post(
 )
 
 expenseRouter.get('/categories', requirePermission(PERMISSIONS.EXPENSE_VIEW), listExpenseCategoriesHandler)
+expenseRouter.post(
+  '/categories',
+  requirePermission(PERMISSIONS.EXPENSE_CREATE),
+  validate({ body: createExpenseCategoryBodySchema }),
+  createExpenseCategoryHandler,
+)
 expenseRouter.get('/', requirePermission(PERMISSIONS.EXPENSE_VIEW), validate({ query: listExpensesQuerySchema }), listExpensesHandler)
 expenseRouter.post('/', requirePermission(PERMISSIONS.EXPENSE_CREATE), validate({ body: createExpenseBodySchema }), createExpenseHandler)
 expenseRouter.get('/:id', requirePermission(PERMISSIONS.EXPENSE_VIEW), validate({ params: idParamsSchema }), getExpenseHandler)
@@ -156,9 +169,12 @@ expenseRouter.patch(
   validate({ params: idParamsSchema, body: updateExpenseBodySchema }),
   updateExpenseHandler,
 )
-expenseRouter.post('/:id/submit', requirePermission(PERMISSIONS.EXPENSE_SUBMIT), validate({ params: idParamsSchema }), submitExpenseHandler)
-expenseRouter.post('/:id/approve', requirePermission(PERMISSIONS.EXPENSE_APPROVE), validate({ params: idParamsSchema }), approveExpenseHandler)
-expenseRouter.post('/:id/post', requirePermission(PERMISSIONS.EXPENSE_POST), validate({ params: idParamsSchema }), postExpenseHandler)
+expenseRouter.delete(
+  '/:id',
+  requirePermission(PERMISSIONS.EXPENSE_DELETE),
+  validate({ params: idParamsSchema }),
+  deleteExpenseHandler,
+)
 
 workOrderRouter.get('/', requirePermission(PERMISSIONS.SERVICE_VIEW), validate({ query: listWorkOrdersQuerySchema }), listWorkOrdersHandler)
 workOrderRouter.post('/', requirePermission(PERMISSIONS.SERVICE_CREATE), validate({ body: createWorkOrderBodySchema }), createWorkOrderHandler)

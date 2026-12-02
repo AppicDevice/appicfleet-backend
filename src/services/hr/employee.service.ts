@@ -1,16 +1,28 @@
-import { EMPLOYMENT_STATUSES, EMPLOYMENT_TYPES, HR_HISTORY_KINDS } from '../../constants/hr.js'
-import { PERMISSIONS } from '../../constants/permissions.js'
-import { findUserById } from '../../repositories/users/user.repository.js'
 import {
+  EMPLOYEE_CATEGORIES,
+  EMPLOYMENT_STATUSES,
+  EMPLOYMENT_TYPES,
+  HR_HISTORY_KINDS,
+} from '../../constants/hr.js'
+import { PERMISSIONS } from '../../constants/permissions.js'
+import {
+  findUserById,
+  updatePasswordHash,
+} from '../../repositories/users/user.repository.js'
+import { revokeAllRefreshTokens } from '../../repositories/auth/refresh-token.repository.js'
+import {
+  countEmployeeStats,
   findEmployeeByUserId,
   insertEmployee,
   insertHistory,
   listDirectReports,
   listEmployees,
   listHistory,
+  softDeleteEmployee,
   updateEmployee,
   type EmployeeRecord,
 } from '../../repositories/hr/hr.repository.js'
+import { hashPassword } from '../../lib/password/index.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
@@ -30,6 +42,12 @@ import {
 import { assertValidManagerAssignment } from './hr-hierarchy.js'
 import { toEmployeeResource, toHistoryResource } from './hr.mapper.js'
 import { assertPositionAssignable } from './position.service.js'
+import {
+  changeUser,
+  createEmployeeLoginAccount,
+  removeUser,
+  rollbackEmployeeLoginAccount,
+} from '../users/user.service.js'
 
 function canViewSensitive(ctx: AccessContext) {
   return hasPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_VIEW)
@@ -75,6 +93,7 @@ export async function listEmployeeDirectory(
     branchId?: string
     departmentId?: string
     positionId?: string
+    employeeCategory?: string
     status?: string
     employmentType?: string
     jobTitle?: string
@@ -91,6 +110,9 @@ export async function listEmployeeDirectory(
   const organizationId = await requireHrOrganization(ctx, query.organizationId)
   const pagination = resolvePagination(query)
   let branchIds = branchScopeForList(ctx)
+  if (branchIds && branchIds.length === 0) {
+    return toPaginated([], pagination.page, pagination.limit, 0)
+  }
   if (query.branchId) {
     if (branchIds && !branchIds.includes(query.branchId)) {
       return toPaginated([], pagination.page, pagination.limit, 0)
@@ -103,6 +125,7 @@ export async function listEmployeeDirectory(
     legalEntityId: query.legalEntityId,
     departmentId: query.departmentId,
     positionId: query.positionId,
+    employeeCategory: query.employeeCategory?.toUpperCase() as never,
     status: query.status?.toUpperCase() as never,
     employmentType: query.employmentType?.toUpperCase() as never,
     jobTitle: query.jobTitle,
@@ -121,6 +144,25 @@ export async function listEmployeeDirectory(
     pagination.limit,
     page.total,
   )
+}
+
+export async function getEmployeeStats(
+  ctx: AccessContext,
+  query: { organizationId?: string; branchId?: string; search?: string },
+) {
+  assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_VIEW)
+  const organizationId = await requireHrOrganization(ctx, query.organizationId)
+  let branchIds = branchScopeForList(ctx)
+  if (branchIds && branchIds.length === 0) {
+    return { total: 0, active: 0, drivers: 0, staff: 0, admins: 0 }
+  }
+  if (query.branchId) {
+    if (branchIds && !branchIds.includes(query.branchId)) {
+      return { total: 0, active: 0, drivers: 0, staff: 0, admins: 0 }
+    }
+    branchIds = [query.branchId]
+  }
+  return countEmployeeStats({ organizationId, branchIds, search: query.search })
 }
 
 export async function getEmployee(ctx: AccessContext, id: string, organizationId?: string) {
@@ -145,6 +187,16 @@ export async function createEmployee(
     workEmail?: string
     personalPhone?: string
     workPhone?: string
+    employeeCategory?: string
+    address?: string
+    drivingLicenseNumber?: string
+    emiratesId?: string
+    emiratesExpiryDate?: Date
+    placeOfIssue?: string
+    dateOfIssue?: Date
+    dateOfExpiry?: Date
+    createLoginAccount?: boolean
+    password?: string
     employmentType?: string
     jobTitle?: string
     departmentId?: string
@@ -162,24 +214,50 @@ export async function createEmployee(
   const organizationId = await requireHrOrganization(ctx, body.organizationId)
   await validateAssignments(ctx, organizationId, body)
 
-  if (body.dateOfBirth || body.nationality || body.personalEmail || body.personalPhone) {
+  if (
+    body.dateOfBirth ||
+    body.nationality ||
+    body.personalEmail ||
+    body.personalPhone ||
+    body.address ||
+    body.drivingLicenseNumber ||
+    body.emiratesId ||
+    body.emiratesExpiryDate ||
+    body.placeOfIssue ||
+    body.dateOfIssue ||
+    body.dateOfExpiry
+  ) {
     assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE)
   }
 
-  const employee = await insertEmployee({
+  if (body.createLoginAccount) assertPermission(ctx, PERMISSIONS.USERS_CREATE)
+  if (body.createLoginAccount && (!body.workEmail?.trim() || !body.password)) {
+    throw invalidField('workEmail', 'Email and password are required to create a login account.')
+  }
+
+  let employee = await insertEmployee({
     organizationId,
     legalEntityId: body.legalEntityId,
     branchId: body.branchId,
     firstName: body.firstName.trim(),
     middleName: body.middleName?.trim(),
-    lastName: body.lastName.trim(),
+    lastName: (body.lastName ?? '').trim(),
     preferredName: body.preferredName?.trim(),
     dateOfBirth: body.dateOfBirth,
-    nationality: body.nationality?.toUpperCase(),
+    nationality: body.nationality?.trim(),
     personalEmail: body.personalEmail?.trim().toLowerCase(),
     workEmail: body.workEmail?.trim().toLowerCase(),
     personalPhone: body.personalPhone?.trim(),
     workPhone: body.workPhone?.trim(),
+    employeeCategory:
+      (body.employeeCategory?.toUpperCase() as never) ?? EMPLOYEE_CATEGORIES.STAFF,
+    address: body.address?.trim(),
+    drivingLicenseNumber: body.drivingLicenseNumber?.trim(),
+    emiratesId: body.emiratesId?.trim(),
+    emiratesExpiryDate: body.emiratesExpiryDate,
+    placeOfIssue: body.placeOfIssue?.trim(),
+    dateOfIssue: body.dateOfIssue,
+    dateOfExpiry: body.dateOfExpiry,
     status: EMPLOYMENT_STATUSES.ACTIVE,
     employmentType: (body.employmentType?.toUpperCase() as never) ?? EMPLOYMENT_TYPES.FULL_TIME,
     jobTitle: body.jobTitle?.trim(),
@@ -194,27 +272,80 @@ export async function createEmployee(
     createdBy: ctx.userId,
   })
 
-  await insertHistory({
-    organizationId,
-    employeeId: employee.id,
-    kind: HR_HISTORY_KINDS.STATUS,
-    previousValue: null,
-    newValue: EMPLOYMENT_STATUSES.ACTIVE,
-    effectiveAt: body.hireDate ?? new Date(),
-    reason: 'Employee created',
-    changedBy: ctx.userId,
-  })
+  let linkedUserId: string | undefined
+  try {
+    if (body.createLoginAccount) {
+      const email = body.workEmail?.trim()
+      const password = body.password
+      if (!email || !password) {
+        throw invalidField('workEmail', 'Email and password are required to create a login account.')
+      }
+      const account = await createEmployeeLoginAccount(
+        ctx,
+        {
+          organizationId,
+          legalEntityId: employee.legalEntityId,
+          branchId: employee.branchId,
+          name: [employee.firstName, employee.middleName, employee.lastName]
+            .filter(Boolean)
+            .join(' '),
+          email,
+          phone: employee.personalPhone,
+          password,
+          employeeId: employee.id,
+        },
+        meta,
+      )
+      linkedUserId = account.id
+      const linked = await updateEmployee(employee.id, { userId: account.id, updatedBy: ctx.userId })
+      if (!linked) throw notFound('Employee was not found.')
+      employee = linked
+    }
 
-  await recordAuditEvent({
-    action: AUDIT_ACTIONS.HR_EMPLOYEE_CREATE,
-    entityType: AUDIT_ENTITY_TYPES.EMPLOYEE,
-    entityId: employee.id,
-    actorUserId: ctx.userId,
-    organizationId,
-    branchId: employee.branchId,
-    metadata: { employeeNumber: employee.employeeNumber },
-    meta,
-  })
+    await insertHistory({
+      organizationId,
+      employeeId: employee.id,
+      kind: HR_HISTORY_KINDS.STATUS,
+      previousValue: null,
+      newValue: EMPLOYMENT_STATUSES.ACTIVE,
+      effectiveAt: body.hireDate ?? new Date(),
+      reason: 'Employee created',
+      changedBy: ctx.userId,
+    })
+
+    await recordAuditEvent({
+      action: AUDIT_ACTIONS.HR_EMPLOYEE_CREATE,
+      entityType: AUDIT_ENTITY_TYPES.EMPLOYEE,
+      entityId: employee.id,
+      actorUserId: ctx.userId,
+      organizationId,
+      branchId: employee.branchId,
+      metadata: { employeeNumber: employee.employeeNumber, userId: linkedUserId },
+      meta,
+    })
+  } catch (error) {
+    const cleanupOperations: Promise<unknown>[] = [
+      softDeleteEmployee(employee.id, organizationId, ctx.userId).then((deleted) => {
+        if (!deleted) throw notFound('Employee rollback could not find the new employee.')
+      }),
+    ]
+    if (linkedUserId) {
+      cleanupOperations.push(
+        rollbackEmployeeLoginAccount(ctx, linkedUserId, employee.id, meta),
+      )
+    }
+    const cleanupResults = await Promise.allSettled(cleanupOperations)
+    const cleanupErrors = cleanupResults.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason] : [],
+    )
+    if (cleanupErrors.length) {
+      throw new AggregateError(
+        [error, ...cleanupErrors],
+        'Employee creation failed and rollback was incomplete.',
+      )
+    }
+    throw error
+  }
 
   return toEmployeeResource(employee, canViewSensitive(ctx))
 }
@@ -227,9 +358,82 @@ export async function updateEmployeeProfile(
 ) {
   assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_UPDATE)
   const existing = await loadAccessibleEmployee(ctx, id)
-  const sensitiveKeys = ['dateOfBirth', 'nationality', 'personalEmail', 'personalPhone', 'addresses', 'emergencyContacts']
+  const sensitiveKeys = [
+    'dateOfBirth',
+    'nationality',
+    'personalEmail',
+    'personalPhone',
+    'address',
+    'drivingLicenseNumber',
+    'emiratesId',
+    'emiratesExpiryDate',
+    'placeOfIssue',
+    'dateOfIssue',
+    'dateOfExpiry',
+    'addresses',
+    'emergencyContacts',
+  ]
   if (sensitiveKeys.some((key) => body[key] !== undefined)) {
     assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE)
+  }
+
+  if (body.password !== undefined && !existing.userId) {
+    throw invalidField('password', 'Link a login account before setting its password.')
+  }
+  const accountPatch: { email?: string; name?: string; phone?: string | null } = {}
+  if (existing.userId) {
+    if (body.workEmail === null) {
+      throw invalidField('workEmail', 'A linked login account must have an email address.')
+    }
+    if (body.workEmail !== undefined) {
+      const email = String(body.workEmail).trim().toLowerCase()
+      if (email !== (existing.workEmail ?? '').toLowerCase()) accountPatch.email = email
+    }
+    if (
+      body.firstName !== undefined ||
+      body.middleName !== undefined ||
+      body.lastName !== undefined
+    ) {
+      const name = [
+        body.firstName ?? existing.firstName,
+        body.middleName === null ? '' : body.middleName ?? existing.middleName ?? '',
+        body.lastName ?? existing.lastName,
+      ]
+        .map(String)
+        .filter(Boolean)
+        .join(' ')
+      const existingName = [existing.firstName, existing.middleName, existing.lastName]
+        .filter(Boolean)
+        .join(' ')
+      if (name !== existingName) accountPatch.name = name
+    }
+    if (body.personalPhone !== undefined) {
+      const phone = body.personalPhone === null ? null : String(body.personalPhone).trim()
+      if (phone !== (existing.personalPhone ?? null)) accountPatch.phone = phone
+    }
+    if (Object.keys(accountPatch).length || body.password !== undefined) {
+      if (accountPatch.email !== undefined || body.password !== undefined) {
+        assertPermission(ctx, PERMISSIONS.USERS_UPDATE)
+      }
+      if (Object.keys(accountPatch).length) {
+        await changeUser(ctx, existing.userId, accountPatch, meta)
+      }
+      if (body.password !== undefined) {
+        await updatePasswordHash(existing.userId, await hashPassword(String(body.password)))
+        await revokeAllRefreshTokens(existing.userId)
+        await recordAuditEvent({
+          action: AUDIT_ACTIONS.AUTH_PASSWORD_CHANGE,
+          entityType: AUDIT_ENTITY_TYPES.USER,
+          entityId: existing.userId,
+          actorUserId: ctx.userId,
+          organizationId: existing.organizationId,
+          metadata: { changedBy: 'employee_profile' },
+          meta,
+        })
+      }
+    }
+  } else if (body.password !== undefined) {
+    throw invalidField('password', 'This employee does not have a login account.')
   }
 
   await validateAssignments(ctx, existing.organizationId, {
@@ -249,12 +453,22 @@ export async function updateEmployeeProfile(
     preferredName: body.preferredName as string | null | undefined,
     dateOfBirth: body.dateOfBirth as Date | null | undefined,
     nationality: body.nationality
-      ? String(body.nationality).toUpperCase()
+      ? String(body.nationality).trim()
       : (body.nationality as null | undefined),
     personalEmail: body.personalEmail as string | null | undefined,
     workEmail: body.workEmail as string | null | undefined,
     personalPhone: body.personalPhone as string | null | undefined,
     workPhone: body.workPhone as string | null | undefined,
+    employeeCategory: body.employeeCategory
+      ? (String(body.employeeCategory).toUpperCase() as never)
+      : undefined,
+    address: body.address as string | null | undefined,
+    drivingLicenseNumber: body.drivingLicenseNumber as string | null | undefined,
+    emiratesId: body.emiratesId as string | null | undefined,
+    emiratesExpiryDate: body.emiratesExpiryDate as Date | null | undefined,
+    placeOfIssue: body.placeOfIssue as string | null | undefined,
+    dateOfIssue: body.dateOfIssue as Date | null | undefined,
+    dateOfExpiry: body.dateOfExpiry as Date | null | undefined,
     employmentType: body.employmentType
       ? (String(body.employmentType).toUpperCase() as never)
       : undefined,
@@ -331,6 +545,7 @@ export async function updateEmployeeProfile(
     meta,
   })
 
+  if (!updated) throw notFound('Employee was not found.')
   return toEmployeeResource(updated!, canViewSensitive(ctx))
 }
 
@@ -543,6 +758,40 @@ export async function deactivateEmployee(ctx: AccessContext, id: string, meta: R
     { status: EMPLOYMENT_STATUSES.TERMINATED, reason: 'Deactivated via HR' },
     meta,
   )
+}
+
+export async function deleteEmployee(ctx: AccessContext, id: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_DELETE)
+  const employee = await loadAccessibleEmployee(ctx, id)
+  if (employee.userId) {
+    assertPermission(ctx, PERMISSIONS.USERS_DEACTIVATE)
+    const user = await findUserById(employee.userId)
+    if (user) await removeUser(ctx, employee.userId, meta)
+  }
+
+  const deleted = await softDeleteEmployee(employee.id, employee.organizationId, ctx.userId)
+  if (!deleted) throw notFound('Employee was not found.')
+  await insertHistory({
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    kind: HR_HISTORY_KINDS.STATUS,
+    previousValue: employee.status,
+    newValue: EMPLOYMENT_STATUSES.TERMINATED,
+    effectiveAt: new Date(),
+    reason: 'Employee deleted',
+    changedBy: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.HR_EMPLOYEE_DELETE,
+    entityType: AUDIT_ENTITY_TYPES.EMPLOYEE,
+    entityId: employee.id,
+    actorUserId: ctx.userId,
+    organizationId: employee.organizationId,
+    branchId: employee.branchId,
+    metadata: { userId: employee.userId ?? null },
+    meta,
+  })
+  return toEmployeeResource(deleted, canViewSensitive(ctx))
 }
 
 export type { EmployeeRecord }

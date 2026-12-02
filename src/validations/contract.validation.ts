@@ -6,7 +6,11 @@ import {
   CONTRACT_TYPES,
   SIGNATURE_STATUSES,
 } from '../constants/contracts.js'
-import { ALLOWED_UPLOAD_MIME_TYPES, MAX_UPLOAD_BASE64_LENGTH } from '../constants/customers.js'
+import {
+  ALLOWED_UPLOAD_MIME_TYPES,
+  CUSTOMER_DOCUMENT_TYPES,
+  MAX_UPLOAD_BASE64_LENGTH,
+} from '../constants/customers.js'
 import { objectIdSchema, paginationQuerySchema } from './common.validation.js'
 import { createCustomerBodySchema } from './customer.validation.js'
 import { enumInput, instantSchema, moneySchema, optionalText } from './vehicle.validation.js'
@@ -186,6 +190,36 @@ export const uploadContractDocumentBodySchema = z.object({
   contentBase64: z.string().min(1).max(MAX_UPLOAD_BASE64_LENGTH),
 })
 
+const contractOcrSideSchema = z.object({
+  filename: z.string().trim().min(1).max(255),
+  mimeType: z.enum(ALLOWED_UPLOAD_MIME_TYPES),
+  contentBase64: z.string().min(1).max(MAX_UPLOAD_BASE64_LENGTH),
+})
+
+/** Live/browse OCR preview. Identity needs front+back; driving licence back is optional. */
+export const contractDocumentOcrBodySchema = z
+  .object({
+    documentTypeHint: enumInput([
+      CUSTOMER_DOCUMENT_TYPES.PASSPORT,
+      CUSTOMER_DOCUMENT_TYPES.EMIRATES_ID,
+      CUSTOMER_DOCUMENT_TYPES.DRIVING_LICENSE,
+    ] as const),
+    front: contractOcrSideSchema,
+    back: contractOcrSideSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    const needsBack =
+      value.documentTypeHint === CUSTOMER_DOCUMENT_TYPES.PASSPORT ||
+      value.documentTypeHint === CUSTOMER_DOCUMENT_TYPES.EMIRATES_ID
+    if (needsBack && !value.back) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['back'],
+        message: 'Front and back images are required for passport / Emirates ID.',
+      })
+    }
+  })
+
 export type CreateContractBody = z.infer<typeof createContractBodySchema>
 export type UpdateContractBody = z.infer<typeof updateContractBodySchema>
 export type ListContractsQuery = z.infer<typeof listContractsQuerySchema>
@@ -200,3 +234,4 @@ export type SignatureBody = z.infer<typeof signatureBodySchema>
 export type SignatureCallbackBody = z.infer<typeof signatureCallbackBodySchema>
 export type ContractDocumentParams = z.infer<typeof contractDocumentParamsSchema>
 export type UploadContractDocumentBody = z.infer<typeof uploadContractDocumentBodySchema>
+export type ContractDocumentOcrBody = z.infer<typeof contractDocumentOcrBodySchema>

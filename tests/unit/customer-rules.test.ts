@@ -130,7 +130,7 @@ describe('OCR review threshold', () => {
 describe('MockOcrProvider', () => {
   const provider = new MockOcrProvider()
 
-  it('classifies from the filename or hint and marks low-confidence fields', async () => {
+  it('classifies from the filename or hint and returns synthetic passport fields', async () => {
     const result = await provider.classifyAndExtract({
       filename: 'my-passport-scan.png',
       mimeType: 'image/png',
@@ -140,9 +140,8 @@ describe('MockOcrProvider', () => {
     assert.equal(result.modelVersion, 'mock-1')
     assert.equal(result.detectedType, CUSTOMER_DOCUMENT_TYPES.PASSPORT)
     assert.ok(result.typeConfidence >= 0.9)
-    assert.ok(result.fields.some((field) => field.key === 'documentNumber' && field.confidence === 0.62))
+    assert.ok(result.fields.some((field) => field.key === 'documentNumber'))
     assert.ok(result.fields.some((field) => field.key === 'fullName' && field.confidence === 0.96))
-    assert.equal(needsOcrReview(result), true)
   })
 
   it('prefers trade license over plain license and does not match "private" as VAT', async () => {

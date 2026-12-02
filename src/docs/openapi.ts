@@ -79,16 +79,14 @@ export const openApiDocument = {
     '/vendor-bills/{id}/post': { post: { summary: 'Post vendor bill', security: [{ bearerAuth: [] }] } },
     '/expenses': {
       get: { summary: 'List expenses', security: [{ bearerAuth: [] }] },
-      post: { summary: 'Create expense draft', security: [{ bearerAuth: [] }] },
+      post: { summary: 'Create expense', security: [{ bearerAuth: [] }] },
     },
     '/expenses/categories': { get: { summary: 'List expense categories', security: [{ bearerAuth: [] }] } },
     '/expenses/{id}': {
       get: { summary: 'Get expense', security: [{ bearerAuth: [] }] },
-      patch: { summary: 'Update expense draft', security: [{ bearerAuth: [] }] },
+      patch: { summary: 'Update expense', security: [{ bearerAuth: [] }] },
+      delete: { summary: 'Soft-delete expense', security: [{ bearerAuth: [] }] },
     },
-    '/expenses/{id}/submit': { post: { summary: 'Submit expense', security: [{ bearerAuth: [] }] } },
-    '/expenses/{id}/approve': { post: { summary: 'Approve expense', security: [{ bearerAuth: [] }] } },
-    '/expenses/{id}/post': { post: { summary: 'Post expense', security: [{ bearerAuth: [] }] } },
     '/work-orders': {
       get: { summary: 'List work orders', security: [{ bearerAuth: [] }] },
       post: { summary: 'Create work order', security: [{ bearerAuth: [] }] },

@@ -176,6 +176,18 @@ export async function findVehicleById(
   return record
 }
 
+export async function findVehiclesByIds(
+  ids: readonly string[],
+  options?: { includeDeleted?: boolean },
+): Promise<VehicleRecord[]> {
+  const objectIds = toObjectIds(ids)
+  if (objectIds.length === 0) return []
+  const docs = await Vehicle.find({ _id: { $in: objectIds } }).lean()
+  return docs
+    .map((doc) => toRecord(doc as Parameters<typeof toRecord>[0]))
+    .filter((row) => options?.includeDeleted || !row.deletedAt)
+}
+
 /** Exact plate match within one tenant. Used by fine/toll imports. */
 export async function findVehicleByPlateInOrganization(
   organizationId: string,

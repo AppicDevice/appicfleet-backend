@@ -31,10 +31,17 @@ const vendorSchema = new Schema(
     status: { type: String, required: true, enum: Object.values(VENDOR_STATUSES) },
     phone: { type: String, trim: true, maxlength: 40 },
     email: { type: String, trim: true, maxlength: 200 },
-    addressLine1: { type: String, trim: true, maxlength: 200 },
+    addressLine1: { type: String, trim: true, maxlength: 500 },
     city: { type: String, trim: true, maxlength: 100 },
     country: { type: String, trim: true, uppercase: true, maxlength: 2 },
     taxRegistration: { type: String, trim: true, maxlength: 64 },
+    isVatRegistered: { type: Boolean, default: false },
+    licenseExpiresOn: { type: Date },
+    vatCertificateFileName: { type: String, trim: true, maxlength: 255 },
+    vatCertificateKey: { type: String, trim: true, maxlength: 500 },
+    /** Data URL (image) or empty — used to preview VAT certificate on edit/view. */
+    vatCertificateDataUrl: { type: String, trim: true },
+    vatCertificateMimeType: { type: String, trim: true, maxlength: 120 },
     paymentTerms: { type: String, required: true, enum: Object.values(PAYMENT_TERMS) },
     customPaymentDays: { type: Number, min: 1, max: 365 },
     bankName: { type: String, trim: true, maxlength: 120 },
@@ -42,13 +49,19 @@ const vendorSchema = new Schema(
     notes: { type: String, trim: true, maxlength: 2000 },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    deletedAt: { type: Date, default: null, index: true },
+    deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true, collection: 'vendors' },
 )
-vendorSchema.index({ organizationId: 1, vendorCode: 1 }, { unique: true })
-vendorSchema.index({ organizationId: 1, branchId: 1, status: 1, name: 1 })
-vendorSchema.index({ organizationId: 1, vendorType: 1, status: 1 })
-vendorSchema.index({ organizationId: 1, name: 1 })
+vendorSchema.index(
+  { organizationId: 1, vendorCode: 1 },
+  { unique: true, partialFilterExpression: { deletedAt: null } },
+)
+vendorSchema.index({ organizationId: 1, branchId: 1, status: 1, name: 1, deletedAt: 1 })
+vendorSchema.index({ organizationId: 1, vendorType: 1, status: 1, deletedAt: 1 })
+vendorSchema.index({ organizationId: 1, name: 1, deletedAt: 1 })
+vendorSchema.index({ organizationId: 1, deletedAt: 1 })
 
 const vendorContactSchema = new Schema(
   {
@@ -222,23 +235,35 @@ const expenseSchema = new Schema(
     legalEntityId: { type: Schema.Types.ObjectId, ref: 'LegalEntity', required: true },
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     documentNumber: { type: String, trim: true, maxlength: 32 },
+    receiptNumber: { type: String, trim: true, maxlength: 64 },
     categoryCode: { type: String, required: true, trim: true, uppercase: true, maxlength: 40 },
+    categoryName: { type: String, trim: true, maxlength: 120 },
     vendorId: { type: Schema.Types.ObjectId, ref: 'Vendor' },
     vendorName: { type: String, trim: true, maxlength: 200 },
     vehicleId: { type: Schema.Types.ObjectId, ref: 'Vehicle' },
     vehiclePlate: { type: String, trim: true, maxlength: 20 },
     contractId: { type: Schema.Types.ObjectId, ref: 'Contract' },
     employeeUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+    expenseByEmployeeId: { type: Schema.Types.ObjectId, ref: 'Employee' },
+    expenseByName: { type: String, trim: true, maxlength: 200 },
     currency: { type: String, required: true, trim: true, uppercase: true, maxlength: 3 },
     expenseDate: { type: Date, required: true },
+    expiresOn: { type: Date },
     description: { type: String, required: true, trim: true, maxlength: 500 },
     status: { type: String, required: true, enum: Object.values(EXPENSE_STATUSES) },
+    paymentStatus: { type: String, trim: true, uppercase: true, maxlength: 20 },
+    paymentType: { type: String, trim: true, uppercase: true, maxlength: 32 },
+    addVat: { type: Boolean, default: false },
+    amountContainsVat: { type: Boolean, default: false },
+    addToVehiclePnL: { type: Boolean, default: false },
+    emirate: { type: String, trim: true, maxlength: 64 },
     amount: money,
     taxRatePercent: { ...money, default: '0.00' },
     taxAmount: money,
     totalAmount: money,
     notes: { type: String, trim: true, maxlength: 2000 },
     attachmentKey: { type: String, trim: true, maxlength: 500 },
+    additionalAttachmentKeys: [{ type: String, trim: true, maxlength: 500 }],
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     submittedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     submittedAt: { type: Date },
@@ -246,16 +271,22 @@ const expenseSchema = new Schema(
     approvedAt: { type: Date },
     postedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     postedAt: { type: Date },
+    deletedAt: { type: Date, default: null, index: true },
+    deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { timestamps: true, collection: 'expenses' },
 )
 expenseSchema.index(
   { organizationId: 1, documentNumber: 1 },
-  { unique: true, partialFilterExpression: { documentNumber: { $type: 'string' } } },
+  {
+    unique: true,
+    partialFilterExpression: { documentNumber: { $type: 'string' }, deletedAt: null },
+  },
 )
-expenseSchema.index({ organizationId: 1, branchId: 1, status: 1, expenseDate: 1 })
-expenseSchema.index({ organizationId: 1, vehicleId: 1, expenseDate: 1 })
-expenseSchema.index({ organizationId: 1, categoryCode: 1, expenseDate: 1 })
+expenseSchema.index({ organizationId: 1, branchId: 1, expenseDate: 1, deletedAt: 1 })
+expenseSchema.index({ organizationId: 1, vehicleId: 1, expenseDate: 1, deletedAt: 1 })
+expenseSchema.index({ organizationId: 1, categoryCode: 1, expenseDate: 1, deletedAt: 1 })
+expenseSchema.index({ organizationId: 1, deletedAt: 1 })
 
 const workOrderSchema = new Schema(
   {

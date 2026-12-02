@@ -46,6 +46,7 @@ export function toEmployeeResource(row: EmployeeRecord, sensitiveAllowed: boolea
     legalEntityId: row.legalEntityId,
     branchId: row.branchId,
     employeeNumber: row.employeeNumber,
+    employeeCategory: toPublicEnum(row.employeeCategory as never),
     firstName: row.firstName,
     middleName: row.middleName ?? null,
     lastName: row.lastName,
@@ -56,6 +57,13 @@ export function toEmployeeResource(row: EmployeeRecord, sensitiveAllowed: boolea
     workEmail: row.workEmail ?? null,
     personalPhone: row.personalPhone ?? null,
     workPhone: row.workPhone ?? null,
+    address: row.address ?? null,
+    drivingLicenseNumber: row.drivingLicenseNumber ?? null,
+    emiratesId: row.emiratesId ?? null,
+    emiratesExpiryDate: row.emiratesExpiryDate?.toISOString().slice(0, 10) ?? null,
+    placeOfIssue: row.placeOfIssue ?? null,
+    dateOfIssue: row.dateOfIssue?.toISOString().slice(0, 10) ?? null,
+    dateOfExpiry: row.dateOfExpiry?.toISOString().slice(0, 10) ?? null,
     status: toPublicEnum(row.status as never),
     employmentType: toPublicEnum(row.employmentType as never),
     jobTitle: row.jobTitle ?? null,
@@ -98,7 +106,20 @@ export function toEmployeeResource(row: EmployeeRecord, sensitiveAllowed: boolea
 
   return redactFields(
     base,
-    ['dateOfBirth', 'nationality', 'personalEmail', 'personalPhone', 'notes'],
+    [
+      'dateOfBirth',
+      'nationality',
+      'personalEmail',
+      'personalPhone',
+      'address',
+      'drivingLicenseNumber',
+      'emiratesId',
+      'emiratesExpiryDate',
+      'placeOfIssue',
+      'dateOfIssue',
+      'dateOfExpiry',
+      'notes',
+    ],
     sensitiveAllowed,
   )
 }

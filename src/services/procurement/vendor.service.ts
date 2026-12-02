@@ -23,6 +23,7 @@ import {
   listWorkOrders,
   recordStatusEvent,
   replaceVendorContacts,
+  softDeleteVendor,
   updateVendor,
   type VendorRecord,
 } from '../../repositories/procurement/procurement.repository.js'
@@ -44,7 +45,7 @@ type CreateVendorBody = {
   legalEntityId: string
   branchId: string
   name: string
-  vendorType: string
+  vendorType?: string
   partyKind?: string
   phone?: string
   email?: string
@@ -52,6 +53,12 @@ type CreateVendorBody = {
   city?: string
   country?: string
   taxRegistration?: string
+  isVatRegistered?: boolean
+  licenseExpiresOn?: Date
+  vatCertificateFileName?: string
+  vatCertificateKey?: string
+  vatCertificateDataUrl?: string
+  vatCertificateMimeType?: string
   paymentTerms?: string
   customPaymentDays?: number
   notes?: string
@@ -111,7 +118,12 @@ export async function listVendorDirectory(ctx: AccessContext, query: ListQuery) 
     sort: (query.sort as 'createdAt') ?? 'createdAt',
     order: query.order ?? 'desc',
   })
-  return toPaginated(page.items.map(toVendorResource), pagination.page, pagination.limit, page.total)
+  return toPaginated(
+    page.items.map((item) => toVendorResource(item, { includeCertificateData: false })),
+    pagination.page,
+    pagination.limit,
+    page.total,
+  )
 }
 
 export async function getVendor(ctx: AccessContext, id: string) {
@@ -186,7 +198,7 @@ export async function createVendor(ctx: AccessContext, body: CreateVendorBody, m
   assertPermission(ctx, PERMISSIONS.VENDOR_CREATE)
   const organizationId = resolveProcurementOrganization(ctx, body.organizationId)
   if (!hasBranchAccess(ctx, body.branchId, organizationId)) throw notFound('Branch was not found.')
-  const vendorType = body.vendorType.toUpperCase() as VendorType
+  const vendorType = (body.vendorType ?? VENDOR_TYPES.GENERAL).toUpperCase() as VendorType
   if (!Object.values(VENDOR_TYPES).includes(vendorType)) throw invalidField('vendorType', 'Unsupported vendor type.')
   const paymentTerms = (body.paymentTerms ?? PAYMENT_TERMS.NET_30).toUpperCase()
   if (!Object.values(PAYMENT_TERMS).includes(paymentTerms as (typeof PAYMENT_TERMS)[keyof typeof PAYMENT_TERMS])) {
@@ -198,16 +210,22 @@ export async function createVendor(ctx: AccessContext, body: CreateVendorBody, m
     legalEntityId: body.legalEntityId,
     branchId: body.branchId,
     vendorCode,
-    name: body.name,
+    name: body.name.trim(),
     vendorType,
     partyKind: (body.partyKind ?? 'COMPANY').toUpperCase(),
     status: VENDOR_STATUSES.ACTIVE,
-    phone: body.phone,
-    email: body.email,
-    addressLine1: body.addressLine1,
-    city: body.city,
-    country: body.country?.toUpperCase(),
-    taxRegistration: body.taxRegistration,
+    phone: body.phone?.trim() || undefined,
+    email: body.email?.trim() || undefined,
+    addressLine1: body.addressLine1?.trim() || undefined,
+    city: body.city?.trim() || undefined,
+    country: body.country?.trim() ? body.country.trim().toUpperCase().slice(0, 2) : undefined,
+    taxRegistration: body.taxRegistration?.trim() || undefined,
+    isVatRegistered: Boolean(body.isVatRegistered),
+    licenseExpiresOn: body.licenseExpiresOn,
+    vatCertificateFileName: body.vatCertificateFileName?.trim() || undefined,
+    vatCertificateKey: body.vatCertificateKey?.trim() || undefined,
+    vatCertificateDataUrl: body.vatCertificateDataUrl?.trim() || undefined,
+    vatCertificateMimeType: body.vatCertificateMimeType?.trim() || undefined,
     paymentTerms,
     customPaymentDays: body.customPaymentDays,
     notes: body.notes,
@@ -219,6 +237,18 @@ export async function createVendor(ctx: AccessContext, body: CreateVendorBody, m
       organizationId,
       body.contacts.map((c) => ({ ...c, role: c.role.toUpperCase() })),
     )
+  }
+  if (body.vatCertificateFileName && body.vatCertificateKey) {
+    await insertVendorDocument({
+      vendorId: vendor.id,
+      organizationId,
+      documentType: 'VAT_CERTIFICATE',
+      fileName: body.vatCertificateFileName,
+      storageKey: body.vatCertificateKey,
+      mimeType: undefined,
+      expiresAt: body.licenseExpiresOn,
+      createdBy: ctx.userId,
+    })
   }
   await recordStatusEvent({
     entityType: 'vendor',
@@ -258,7 +288,21 @@ export async function updateVendorRecord(
   if (body.addressLine1 !== undefined) patch.addressLine1 = body.addressLine1
   if (body.city !== undefined) patch.city = body.city
   if (body.country !== undefined) patch.country = body.country?.toUpperCase()
-  if (body.taxRegistration !== undefined) patch.taxRegistration = body.taxRegistration
+  if (body.taxRegistration !== undefined) patch.taxRegistration = body.taxRegistration?.trim() || undefined
+  if (body.isVatRegistered !== undefined) patch.isVatRegistered = body.isVatRegistered
+  if (body.licenseExpiresOn !== undefined) patch.licenseExpiresOn = body.licenseExpiresOn
+  if (body.vatCertificateFileName !== undefined) {
+    patch.vatCertificateFileName = body.vatCertificateFileName?.trim() || undefined
+  }
+  if (body.vatCertificateKey !== undefined) {
+    patch.vatCertificateKey = body.vatCertificateKey?.trim() || undefined
+  }
+  if (body.vatCertificateDataUrl !== undefined) {
+    patch.vatCertificateDataUrl = body.vatCertificateDataUrl?.trim() || undefined
+  }
+  if (body.vatCertificateMimeType !== undefined) {
+    patch.vatCertificateMimeType = body.vatCertificateMimeType?.trim() || undefined
+  }
   if (body.paymentTerms) patch.paymentTerms = body.paymentTerms.toUpperCase()
   if (body.customPaymentDays !== undefined) patch.customPaymentDays = body.customPaymentDays
   if (body.notes !== undefined) patch.notes = body.notes
@@ -268,7 +312,7 @@ export async function updateVendorRecord(
     patch.status = status
   }
   const updated = await updateVendor(existing.id, patch)
-  if (!updated) throw conflict('Vendor could not be updated.')
+  if (!updated) throw conflict('Supplier could not be updated.')
   if (body.contacts) {
     await replaceVendorContacts(
       existing.id,
@@ -276,8 +320,32 @@ export async function updateVendorRecord(
       body.contacts.map((c) => ({ ...c, role: c.role.toUpperCase() })),
     )
   }
+  if (body.vatCertificateFileName && body.vatCertificateKey) {
+    await insertVendorDocument({
+      vendorId: existing.id,
+      organizationId: existing.organizationId,
+      documentType: 'VAT_CERTIFICATE',
+      fileName: body.vatCertificateFileName,
+      storageKey: body.vatCertificateKey,
+      mimeType: undefined,
+      expiresAt: body.licenseExpiresOn ?? existing.licenseExpiresOn,
+      createdBy: ctx.userId,
+    })
+  }
   await audit(AUDIT_ACTIONS.VENDOR_UPDATE, updated, ctx.userId, meta, { fields: Object.keys(patch) })
   return getVendor(ctx, updated.id)
+}
+
+export async function deleteVendor(ctx: AccessContext, id: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.VENDOR_DELETE)
+  const existing = await loadAccessibleVendor(ctx, id)
+  const deleted = await softDeleteVendor(existing.id, existing.organizationId, ctx.userId)
+  if (!deleted) throw conflict('Supplier could not be deleted.')
+  await audit(AUDIT_ACTIONS.VENDOR_DELETE, deleted, ctx.userId, meta, {
+    softDelete: true,
+    vendorCode: deleted.vendorCode,
+  })
+  return { id: deleted.id }
 }
 
 export async function disableVendor(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {

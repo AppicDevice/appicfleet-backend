@@ -41,19 +41,30 @@ function mockFields(type: CustomerDocumentType): OcrExtractedField[] {
     case CUSTOMER_DOCUMENT_TYPES.PASSPORT:
       return [
         { key: 'fullName', value: 'MOCK SAMPLE PERSON', confidence: 0.96 },
-        { key: 'documentNumber', value: 'MOCK-PASS-0000', confidence: 0.62 },
+        { key: 'documentNumber', value: 'MOCK-PASS-0000', confidence: 0.92 },
+        { key: 'nationality', value: 'United Arab Emirates', confidence: 0.9 },
+        { key: 'dateOfBirth', value: '1990-01-15', confidence: 0.88 },
+        { key: 'issueDate', value: '2020-01-01', confidence: 0.9 },
+        { key: 'issuePlace', value: 'Abu Dhabi', confidence: 0.85 },
         { key: 'expiryDate', value: '2099-01-01', confidence: 0.9 },
       ]
     case CUSTOMER_DOCUMENT_TYPES.EMIRATES_ID:
       return [
         { key: 'fullName', value: 'MOCK SAMPLE PERSON', confidence: 0.96 },
-        { key: 'documentNumber', value: 'MOCK-EID-0000', confidence: 0.62 },
+        { key: 'documentNumber', value: '784-1990-1234567-1', confidence: 0.94 },
+        { key: 'nationality', value: 'United Arab Emirates', confidence: 0.9 },
+        { key: 'dateOfBirth', value: '1990-01-15', confidence: 0.88 },
+        { key: 'issueDate', value: '2021-06-01', confidence: 0.9 },
+        { key: 'issuePlace', value: 'Dubai', confidence: 0.85 },
         { key: 'expiryDate', value: '2099-01-01', confidence: 0.9 },
       ]
     case CUSTOMER_DOCUMENT_TYPES.DRIVING_LICENSE:
       return [
         { key: 'fullName', value: 'MOCK SAMPLE PERSON', confidence: 0.96 },
-        { key: 'documentNumber', value: 'MOCK-DL-0000', confidence: 0.62 },
+        { key: 'documentNumber', value: 'MOCK-DL-0000', confidence: 0.92 },
+        { key: 'nationality', value: 'United Arab Emirates', confidence: 0.85 },
+        { key: 'dateOfBirth', value: '1990-01-15', confidence: 0.8 },
+        { key: 'issueDate', value: '2019-03-01', confidence: 0.9 },
         { key: 'expiryDate', value: '2099-01-01', confidence: 0.9 },
       ]
     default:
@@ -62,9 +73,8 @@ function mockFields(type: CustomerDocumentType): OcrExtractedField[] {
 }
 
 /**
- * Test and development provider. It is NOT an OCR engine: it never receives file bytes, never
- * looks at pixels (so it cannot read faces) and never calls the network. It only guesses a type
- * from the filename or the caller's hint and returns synthetic fields.
+ * Unit-test provider only. It is NOT used by the API: it never reads file bytes and returns
+ * synthetic fields from the filename / type hint. Production OCR uses LocalOcrProvider.
  */
 export class MockOcrProvider implements OcrProvider {
   async classifyAndExtract(input: OcrInput): Promise<OcrResult> {
@@ -88,10 +98,4 @@ export class MockOcrProvider implements OcrProvider {
   }
 }
 
-let provider: OcrProvider | undefined
-
-/** The only provider this module ships. A real engine would be swapped in here. */
-export function getOcrProvider(): OcrProvider {
-  provider ??= new MockOcrProvider()
-  return provider
-}
+/** Kept for unit tests that assert filename/hint classification without reading pixels. */

@@ -3,13 +3,12 @@ import { ROLES, USER_STATUSES } from '../constants/roles.js'
 import type { IUser } from '../interfaces/user.interface.js'
 
 /**
- * Limitation: `email` stays globally unique (not per organization). That is simpler and safe for
- * sign-in by email alone. `organizationId` is required for every account except
- * accessAllOrganizations (super admin) accounts.
+ * Email is globally unique among non-deleted accounts because sign-in uses email alone.
+ * `organizationId` is required for every account except accessAllOrganizations accounts.
  */
 const userSchema = new Schema<IUser>(
   {
-    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    email: { type: String, required: true, lowercase: true, trim: true },
     name: { type: String, required: true, trim: true, minlength: 2, maxlength: 80 },
     passwordHash: { type: String, required: true, select: false },
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', default: null },
@@ -24,6 +23,8 @@ const userSchema = new Schema<IUser>(
     lastLoginAt: { type: Date },
     failedLoginAttempts: { type: Number, default: 0, min: 0 },
     lockedUntil: { type: Date, default: null },
+    deletedAt: { type: Date, default: null, index: true },
+    deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   },
   {
     timestamps: true,
@@ -45,6 +46,7 @@ userSchema.index({ role: 1 })
 userSchema.index({ status: 1 })
 userSchema.index({ organizationId: 1, status: 1 })
 userSchema.index({ organizationId: 1, email: 1 })
+userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { deletedAt: null } })
 userSchema.index({ branchIds: 1 })
 
 export const User = model<IUser>('User', userSchema)

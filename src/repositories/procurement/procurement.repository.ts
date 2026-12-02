@@ -118,6 +118,8 @@ export async function emitAccountingSourceEvent(input: {
   }
 }
 
+const VENDOR_NOT_DELETED: FilterQuery<unknown> = { deletedAt: null }
+
 export function toVendor(doc: Lean) {
   return {
     id: doc._id.toString(),
@@ -135,12 +137,20 @@ export function toVendor(doc: Lean) {
     city: doc.city ? String(doc.city) : undefined,
     country: doc.country ? String(doc.country) : undefined,
     taxRegistration: doc.taxRegistration ? String(doc.taxRegistration) : undefined,
+    isVatRegistered: Boolean(doc.isVatRegistered),
+    licenseExpiresOn: doc.licenseExpiresOn as Date | undefined,
+    vatCertificateFileName: doc.vatCertificateFileName ? String(doc.vatCertificateFileName) : undefined,
+    vatCertificateKey: doc.vatCertificateKey ? String(doc.vatCertificateKey) : undefined,
+    vatCertificateDataUrl: doc.vatCertificateDataUrl ? String(doc.vatCertificateDataUrl) : undefined,
+    vatCertificateMimeType: doc.vatCertificateMimeType ? String(doc.vatCertificateMimeType) : undefined,
     paymentTerms: String(doc.paymentTerms),
     customPaymentDays: doc.customPaymentDays != null ? Number(doc.customPaymentDays) : undefined,
     bankName: doc.bankName ? String(doc.bankName) : undefined,
     bankAccountMasked: doc.bankAccountMasked ? String(doc.bankAccountMasked) : undefined,
     notes: doc.notes ? String(doc.notes) : undefined,
     createdBy: sid(doc.createdBy),
+    deletedAt: (doc.deletedAt as Date | null | undefined) ?? null,
+    deletedBy: doc.deletedBy ? sid(doc.deletedBy) : undefined,
     createdAt: doc.createdAt as Date,
     updatedAt: doc.updatedAt as Date,
   }
@@ -148,7 +158,9 @@ export function toVendor(doc: Lean) {
 
 export type VendorRecord = ReturnType<typeof toVendor>
 
-export async function insertVendor(input: Omit<VendorRecord, 'id' | 'createdAt' | 'updatedAt'>) {
+export async function insertVendor(
+  input: Omit<VendorRecord, 'id' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'deletedBy'>,
+) {
   try {
     const doc = await Vendor.create({
       ...input,
@@ -156,24 +168,54 @@ export async function insertVendor(input: Omit<VendorRecord, 'id' | 'createdAt' 
       legalEntityId: oid(input.legalEntityId),
       branchId: oid(input.branchId),
       createdBy: oid(input.createdBy),
+      deletedAt: null,
+      deletedBy: null,
     })
     return toVendor(doc.toObject() as Lean)
   } catch (error) {
-    rethrowDatabaseError(error, 'The vendor could not be saved.')
+    rethrowDatabaseError(error, 'The supplier could not be saved.')
   }
 }
 
 export async function findVendorById(id: string): Promise<VendorRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
-  const doc = await Vendor.findById(objectId).lean()
+  const doc = await Vendor.findOne({ _id: objectId, ...VENDOR_NOT_DELETED }).lean()
   return doc ? toVendor(doc as Lean) : null
 }
 
 export async function updateVendor(id: string, patch: Record<string, unknown>): Promise<VendorRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
-  const doc = await Vendor.findByIdAndUpdate(objectId, { $set: patch }, { returnDocument: 'after' }).lean()
+  const doc = await Vendor.findOneAndUpdate(
+    { _id: objectId, ...VENDOR_NOT_DELETED },
+    { $set: patch },
+    { returnDocument: 'after' },
+  ).lean()
+  return doc ? toVendor(doc as Lean) : null
+}
+
+export async function softDeleteVendor(
+  id: string,
+  organizationId: string,
+  deletedBy: string,
+): Promise<VendorRecord | null> {
+  const objectId = toObjectId(id)
+  const orgId = toObjectId(organizationId)
+  const actorId = toObjectId(deletedBy)
+  if (!objectId || !orgId || !actorId) return null
+  const doc = await Vendor.findOneAndUpdate(
+    { _id: objectId, organizationId: orgId, ...VENDOR_NOT_DELETED },
+    {
+      $set: {
+        deletedAt: new Date(),
+        deletedBy: actorId,
+        status: 'INACTIVE',
+        updatedBy: actorId,
+      },
+    },
+    { returnDocument: 'after' },
+  ).lean()
   return doc ? toVendor(doc as Lean) : null
 }
 
@@ -193,7 +235,7 @@ export async function listVendors(input: {
 }) {
   const organizationId = toObjectId(input.organizationId)
   if (!organizationId) return { items: [], total: 0 }
-  const filter: FilterQuery<unknown> = { organizationId }
+  const filter: FilterQuery<unknown> = { organizationId, ...VENDOR_NOT_DELETED }
   if (input.branchIds) filter.branchId = { $in: input.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
   if (input.legalEntityIds) {
     filter.legalEntityId = { $in: input.legalEntityIds.map((id) => toObjectId(id)).filter(Boolean) }
@@ -204,11 +246,19 @@ export async function listVendors(input: {
   if (input.vendorType) filter.vendorType = input.vendorType
   if (input.search) {
     const pattern = { $regex: escapeRegex(input.search), $options: 'i' }
-    filter.$or = [{ name: pattern }, { vendorCode: pattern }, { email: pattern }, { phone: pattern }]
+    filter.$or = [
+      { name: pattern },
+      { vendorCode: pattern },
+      { email: pattern },
+      { phone: pattern },
+      { taxRegistration: pattern },
+      { addressLine1: pattern },
+    ]
   }
   const sort: Record<string, SortOrder> = { [input.sort]: input.order === 'asc' ? 1 : -1 }
   const [items, total] = await Promise.all([
-    Vendor.find(filter).sort(sort).skip(input.skip).limit(input.take).lean(),
+    // Omit large certificate payloads from directory lists.
+    Vendor.find(filter).select('-vatCertificateDataUrl').sort(sort).skip(input.skip).limit(input.take).lean(),
     Vendor.countDocuments(filter),
   ])
   return { items: items.map((doc) => toVendor(doc as Lean)), total }
@@ -572,6 +622,30 @@ export async function listExpenseCategories(organizationId: string) {
   return ExpenseCategory.find({ organizationId: orgId, active: true }).sort({ code: 1 }).lean()
 }
 
+/** Upsert a writable expense type so typed values appear in future dropdowns. */
+export async function upsertExpenseCategory(input: {
+  organizationId: string
+  code: string
+  name: string
+}) {
+  const orgId = toObjectId(input.organizationId)
+  if (!orgId) throw new Error('Invalid organization')
+  const code = input.code.trim().toUpperCase().slice(0, 40)
+  const name = input.name.trim().slice(0, 120) || code
+  const doc = await ExpenseCategory.findOneAndUpdate(
+    { organizationId: orgId, code },
+    { $set: { name, active: true }, $setOnInsert: { organizationId: orgId, code } },
+    { upsert: true, returnDocument: 'after' },
+  ).lean()
+  return {
+    id: String((doc as { _id: { toString(): string } })._id),
+    code,
+    name,
+  }
+}
+
+const EXPENSE_NOT_DELETED: FilterQuery<unknown> = { deletedAt: null }
+
 function toExpense(doc: Lean) {
   return {
     id: doc._id.toString(),
@@ -579,23 +653,37 @@ function toExpense(doc: Lean) {
     legalEntityId: sid(doc.legalEntityId),
     branchId: sid(doc.branchId),
     documentNumber: doc.documentNumber ? String(doc.documentNumber) : undefined,
+    receiptNumber: doc.receiptNumber ? String(doc.receiptNumber) : undefined,
     categoryCode: String(doc.categoryCode),
+    categoryName: doc.categoryName ? String(doc.categoryName) : undefined,
     vendorId: doc.vendorId ? sid(doc.vendorId) : undefined,
     vendorName: doc.vendorName ? String(doc.vendorName) : undefined,
     vehicleId: doc.vehicleId ? sid(doc.vehicleId) : undefined,
     vehiclePlate: doc.vehiclePlate ? String(doc.vehiclePlate) : undefined,
     contractId: doc.contractId ? sid(doc.contractId) : undefined,
     employeeUserId: doc.employeeUserId ? sid(doc.employeeUserId) : undefined,
+    expenseByEmployeeId: doc.expenseByEmployeeId ? sid(doc.expenseByEmployeeId) : undefined,
+    expenseByName: doc.expenseByName ? String(doc.expenseByName) : undefined,
     currency: String(doc.currency),
     expenseDate: doc.expenseDate as Date,
+    expiresOn: doc.expiresOn as Date | undefined,
     description: String(doc.description),
     status: doc.status as ExpenseStatus,
+    paymentStatus: doc.paymentStatus ? String(doc.paymentStatus) : undefined,
+    paymentType: doc.paymentType ? String(doc.paymentType) : undefined,
+    addVat: Boolean(doc.addVat),
+    amountContainsVat: Boolean(doc.amountContainsVat),
+    addToVehiclePnL: Boolean(doc.addToVehiclePnL),
+    emirate: doc.emirate ? String(doc.emirate) : undefined,
     amount: String(doc.amount),
     taxRatePercent: String(doc.taxRatePercent ?? '0.00'),
     taxAmount: String(doc.taxAmount),
     totalAmount: String(doc.totalAmount),
     notes: doc.notes ? String(doc.notes) : undefined,
     attachmentKey: doc.attachmentKey ? String(doc.attachmentKey) : undefined,
+    additionalAttachmentKeys: Array.isArray(doc.additionalAttachmentKeys)
+      ? (doc.additionalAttachmentKeys as unknown[]).map(String)
+      : [],
     createdBy: sid(doc.createdBy),
     submittedBy: doc.submittedBy ? sid(doc.submittedBy) : undefined,
     submittedAt: doc.submittedAt as Date | undefined,
@@ -603,13 +691,19 @@ function toExpense(doc: Lean) {
     approvedAt: doc.approvedAt as Date | undefined,
     postedBy: doc.postedBy ? sid(doc.postedBy) : undefined,
     postedAt: doc.postedAt as Date | undefined,
+    deletedAt: (doc.deletedAt as Date | null | undefined) ?? null,
+    deletedBy: doc.deletedBy ? sid(doc.deletedBy) : undefined,
     createdAt: doc.createdAt as Date,
     updatedAt: doc.updatedAt as Date,
   }
 }
 export type ExpenseRecord = ReturnType<typeof toExpense>
 
-export async function insertExpense(input: Omit<ExpenseRecord, 'id' | 'createdAt' | 'updatedAt' | 'documentNumber'> & { documentNumber?: string }) {
+export async function insertExpense(
+  input: Omit<ExpenseRecord, 'id' | 'createdAt' | 'updatedAt' | 'documentNumber' | 'deletedAt' | 'deletedBy'> & {
+    documentNumber?: string
+  },
+) {
   try {
     const doc = await Expense.create({
       ...input,
@@ -620,7 +714,11 @@ export async function insertExpense(input: Omit<ExpenseRecord, 'id' | 'createdAt
       vehicleId: oid(input.vehicleId),
       contractId: oid(input.contractId),
       employeeUserId: oid(input.employeeUserId),
+      expenseByEmployeeId: oid(input.expenseByEmployeeId),
       createdBy: oid(input.createdBy),
+      postedBy: oid(input.postedBy),
+      deletedAt: null,
+      deletedBy: null,
     })
     return toExpense(doc.toObject() as Lean)
   } catch (error) {
@@ -631,30 +729,46 @@ export async function insertExpense(input: Omit<ExpenseRecord, 'id' | 'createdAt
 export async function findExpenseById(id: string): Promise<ExpenseRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
-  const doc = await Expense.findById(objectId).lean()
+  const doc = await Expense.findOne({ _id: objectId, ...EXPENSE_NOT_DELETED }).lean()
   return doc ? toExpense(doc as Lean) : null
 }
 
-export async function transitionExpense(
-  id: string,
-  from: ExpenseStatus,
-  to: ExpenseStatus,
-  meta: Record<string, unknown>,
-): Promise<ExpenseRecord | null> {
+export async function updateExpenseRecord(id: string, patch: Record<string, unknown>): Promise<ExpenseRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
   const doc = await Expense.findOneAndUpdate(
-    { _id: objectId, status: from },
-    { $set: { status: to, ...meta } },
+    { _id: objectId, ...EXPENSE_NOT_DELETED },
+    { $set: patch },
     { returnDocument: 'after' },
   ).lean()
   return doc ? toExpense(doc as Lean) : null
 }
 
-export async function updateExpenseDraft(id: string, patch: Record<string, unknown>): Promise<ExpenseRecord | null> {
+/** @deprecated Use updateExpenseRecord — draft workflow removed. */
+export async function updateExpenseDraft(id: string, patch: Record<string, unknown>) {
+  return updateExpenseRecord(id, patch)
+}
+
+export async function softDeleteExpense(
+  id: string,
+  organizationId: string,
+  deletedBy: string,
+): Promise<ExpenseRecord | null> {
   const objectId = toObjectId(id)
-  if (!objectId) return null
-  const doc = await Expense.findOneAndUpdate({ _id: objectId, status: 'DRAFT' }, { $set: patch }, { returnDocument: 'after' }).lean()
+  const orgId = toObjectId(organizationId)
+  const actorId = toObjectId(deletedBy)
+  if (!objectId || !orgId || !actorId) return null
+  const doc = await Expense.findOneAndUpdate(
+    { _id: objectId, organizationId: orgId, ...EXPENSE_NOT_DELETED },
+    {
+      $set: {
+        deletedAt: new Date(),
+        deletedBy: actorId,
+        status: 'CANCELLED',
+      },
+    },
+    { returnDocument: 'after' },
+  ).lean()
   return doc ? toExpense(doc as Lean) : null
 }
 
@@ -678,7 +792,7 @@ export async function listExpenses(input: {
 }) {
   const organizationId = toObjectId(input.organizationId)
   if (!organizationId) return { items: [], total: 0 }
-  const filter: FilterQuery<unknown> = { organizationId }
+  const filter: FilterQuery<unknown> = { organizationId, ...EXPENSE_NOT_DELETED }
   if (input.branchIds) filter.branchId = { $in: input.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
   if (input.legalEntityIds) {
     filter.legalEntityId = { $in: input.legalEntityIds.map((id) => toObjectId(id)).filter(Boolean) }
@@ -697,7 +811,13 @@ export async function listExpenses(input: {
   }
   if (input.search) {
     const pattern = { $regex: escapeRegex(input.search), $options: 'i' }
-    filter.$or = [{ documentNumber: pattern }, { description: pattern }, { vendorName: pattern }, { vehiclePlate: pattern }]
+    filter.$or = [
+      { documentNumber: pattern },
+      { receiptNumber: pattern },
+      { description: pattern },
+      { vendorName: pattern },
+      { vehiclePlate: pattern },
+    ]
   }
   const sort: Record<string, SortOrder> = { [input.sort]: input.order === 'asc' ? 1 : -1 }
   const [items, total] = await Promise.all([

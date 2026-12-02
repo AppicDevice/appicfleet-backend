@@ -8,6 +8,7 @@ import {
   completeContractHandler,
   convertFromBookingHandler,
   createContractHandler,
+  documentOcrHandler,
   downloadContractDocumentHandler,
   extendContractHandler,
   getContractHandler,
@@ -34,6 +35,7 @@ import { validate } from '../middlewares/validation.middleware.js'
 import { idParamsSchema } from '../validations/common.validation.js'
 import {
   amendPricingBodySchema,
+  contractDocumentOcrBodySchema,
   createContractBodySchema,
   contractDocumentParamsSchema,
   contractStatsQuerySchema,
@@ -63,6 +65,12 @@ contractRouter.get(
   getContractStatsHandler,
 )
 contractRouter.get('/quote', requirePermission(PERMISSIONS.CONTRACT_VIEW), validate({ query: quoteQuerySchema }), quoteHandler)
+contractRouter.post(
+  '/document-ocr',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  validate({ body: contractDocumentOcrBodySchema }),
+  documentOcrHandler,
+)
 contractRouter.post('/', requirePermission(PERMISSIONS.CONTRACT_CREATE), validate({ body: createContractBodySchema }), createContractHandler)
 contractRouter.post(
   '/from-booking/:id',

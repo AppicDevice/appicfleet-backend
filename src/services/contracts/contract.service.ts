@@ -8,9 +8,15 @@ import {
   type ContractStatus,
   type ContractType,
 } from '../../constants/contracts.js'
-import { CUSTOMER_STATUSES, CUSTOMER_TYPES } from '../../constants/customers.js'
+import {
+  CUSTOMER_PROFILE_TYPES,
+  CUSTOMER_STATUSES,
+  CUSTOMER_TYPES,
+} from '../../constants/customers.js'
+import { EMPLOYEE_CATEGORIES, EMPLOYMENT_STATUSES } from '../../constants/hr.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { ASSIGNMENT_STATUSES, OWNERSHIP_TYPES, toPublicEnum } from '../../constants/vehicles.js'
+import { findEmployeeById } from '../../repositories/hr/hr.repository.js'
 import { findBookingById, transitionBooking } from '../../repositories/bookings/booking.repository.js'
 import {
   acceptTerms,
@@ -66,7 +72,11 @@ import {
   releaseVehicleAssignment,
   type VehicleAssignmentRecord,
 } from '../../repositories/vehicles/vehicle-assignment.repository.js'
-import { findVehicleById, type VehicleRecord } from '../../repositories/vehicles/vehicle.repository.js'
+import {
+  findVehicleById,
+  findVehiclesByIds,
+  type VehicleRecord,
+} from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { multiplyMoney } from '../../utils/money.js'
@@ -90,7 +100,7 @@ import { assertPermission, hasBranchAccess } from '../authorization/authorizatio
 import { loadAccessibleBooking } from '../bookings/booking-access.js'
 import { billableDays } from '../bookings/booking-rules.js'
 import { canAccessCustomer } from '../customers/customer-access.js'
-import { addCustomer } from '../customers/customer.service.js'
+import { addCustomer, changeCustomer } from '../customers/customer.service.js'
 import { decideAssignment } from '../vehicles/availability-rules.js'
 import { isNonOperationalStatus } from '../vehicles/status-rules.js'
 import { withVehicleLock } from '../vehicles/vehicle-lock.service.js'
@@ -109,6 +119,11 @@ function assertMove(from: ContractStatus, to: ContractStatus): void {
   if (!canTransition(from, to)) {
     throw invalidField('status', `A contract cannot move from ${toPublicEnum(from)} to ${toPublicEnum(to)}`)
   }
+}
+
+function vehicleDisplayName(vehicle: { make?: string; model?: string } | null | undefined): string {
+  if (!vehicle) return ''
+  return `${vehicle.make ?? ''} ${vehicle.model ?? ''}`.trim()
 }
 
 async function requireCustomer(ctx: AccessContext, customerId: string, organizationId: string, type: ContractType) {
@@ -130,6 +145,197 @@ function assertNewCustomerType(type: ContractType, customerType: string): void {
   const required = requiredCustomerType(type)
   if (required && customerType !== required) {
     throw invalidField('newCustomer.type', `This contract type requires a ${toPublicEnum(required)} customer.`)
+  }
+}
+
+function detailText(details: Record<string, unknown> | undefined, key: string): string {
+  const value = details?.[key]
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function detailFlag(details: Record<string, unknown> | undefined, key: string): boolean {
+  return details?.[key] === true
+}
+
+function splitPersonName(name: string): { firstName: string; lastName: string } {
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  const first = parts[0] ?? 'Driver'
+  if (parts.length <= 1) return { firstName: first, lastName: first }
+  return { firstName: first, lastName: parts.slice(1).join(' ') }
+}
+
+function parseDateOnly(value: string | undefined): Date | undefined {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return Number.isNaN(date.getTime()) ? undefined : date
+}
+
+/**
+ * Persist the contract "additional driver" fields as a standalone customer with profile type DRIVER,
+ * and return the customer id to store on the contract.
+ */
+async function resolveAdditionalDriverCustomer(
+  ctx: AccessContext,
+  meta: RequestMeta,
+  input: {
+    organizationId: string
+    branchId: string
+    details?: Record<string, unknown>
+    existingCustomerId?: string
+  },
+): Promise<{ customerId?: string; details: Record<string, unknown> | undefined }> {
+  const details = input.details ? { ...input.details } : undefined
+  if (!detailFlag(details, 'addDriver')) {
+    if (details) {
+      details.additionalDriverCustomerId = ''
+      details.addDriverName = ''
+      details.addDriverMobile = ''
+      details.addDriverLicense = ''
+      details.addDriverLicenseExpiry = ''
+    }
+    return { customerId: undefined, details }
+  }
+
+  const name = detailText(details, 'addDriverName')
+  if (!name) {
+    throw invalidField('details.addDriverName', 'Enter the additional driver name.')
+  }
+  const phone = detailText(details, 'addDriverMobile') || undefined
+  const licenseNumber = detailText(details, 'addDriverLicense') || undefined
+  const licenseExpiresOn = parseDateOnly(detailText(details, 'addDriverLicenseExpiry') || undefined)
+  const { firstName, lastName } = splitPersonName(name)
+
+  const existingId =
+    input.existingCustomerId ||
+    detailText(details, 'additionalDriverCustomerId') ||
+    undefined
+
+  if (existingId) {
+    const existing = await findCustomerById(existingId)
+    if (
+      existing &&
+      existing.organizationId === input.organizationId &&
+      canAccessCustomer(ctx, existing)
+    ) {
+      await changeCustomer(
+        ctx,
+        existingId,
+        {
+          customerType: CUSTOMER_PROFILE_TYPES.DRIVER,
+          displayName: name,
+          phone: phone ?? null,
+          licenseNumber: licenseNumber ?? null,
+          licenseExpiresOn: licenseExpiresOn ?? null,
+          individual: { firstName, lastName },
+        },
+        meta,
+      )
+      if (details) details.additionalDriverCustomerId = existingId
+      return { customerId: existingId, details }
+    }
+  }
+
+  const created = await addCustomer(
+    ctx,
+    {
+      organizationId: input.organizationId,
+      branchId: input.branchId,
+      type: CUSTOMER_TYPES.INDIVIDUAL,
+      customerType: CUSTOMER_PROFILE_TYPES.DRIVER,
+      displayName: name,
+      phone,
+      licenseNumber,
+      licenseExpiresOn,
+      individual: { firstName, lastName },
+    },
+    meta,
+  )
+  if (details) details.additionalDriverCustomerId = created.id
+  return { customerId: created.id, details }
+}
+
+async function resolveStaffDriverEmployee(
+  organizationId: string,
+  details?: Record<string, unknown>,
+  existingEmployeeId?: string,
+): Promise<{ employeeId?: string; details: Record<string, unknown> | undefined }> {
+  const nextDetails = details ? { ...details } : undefined
+  const raw =
+    detailText(nextDetails, 'staffDriver') ||
+    detailText(nextDetails, 'staffDriverEmployeeId') ||
+    existingEmployeeId ||
+    ''
+  if (!raw) {
+    if (nextDetails) {
+      nextDetails.staffDriver = ''
+      nextDetails.staffDriverEmployeeId = ''
+      nextDetails.staffDriverName = ''
+    }
+    return { employeeId: undefined, details: nextDetails }
+  }
+
+  const employee = await findEmployeeById(raw)
+  if (!employee || employee.organizationId !== organizationId) {
+    // Legacy free-text names are not employee ids — keep a label snapshot, clear the FK.
+    if (!/^[a-f\d]{24}$/i.test(raw)) {
+      if (nextDetails) {
+        nextDetails.staffDriverName = nextDetails.staffDriverName || raw
+        nextDetails.staffDriver = ''
+        nextDetails.staffDriverEmployeeId = ''
+      }
+      return { employeeId: undefined, details: nextDetails }
+    }
+    throw invalidField('details.staffDriver', 'Choose a staff driver from employees.')
+  }
+  if (employee.employeeCategory !== EMPLOYEE_CATEGORIES.DRIVER) {
+    throw invalidField('details.staffDriver', 'The selected employee must be a driver.')
+  }
+  if (employee.status !== EMPLOYMENT_STATUSES.ACTIVE) {
+    throw invalidField('details.staffDriver', 'The selected staff driver must be active.')
+  }
+
+  const displayName = [employee.firstName, employee.middleName, employee.lastName]
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter(Boolean)
+    .join(' ')
+  if (nextDetails) {
+    nextDetails.staffDriver = employee.id
+    nextDetails.staffDriverEmployeeId = employee.id
+    nextDetails.staffDriverName = displayName
+  }
+  return { employeeId: employee.id, details: nextDetails }
+}
+
+async function linkContractDrivers(
+  ctx: AccessContext,
+  meta: RequestMeta,
+  input: {
+    organizationId: string
+    branchId: string
+    details?: Record<string, unknown>
+    existingAdditionalDriverCustomerId?: string
+    existingStaffDriverEmployeeId?: string
+  },
+): Promise<{
+  details?: Record<string, unknown>
+  additionalDriverCustomerId?: string | null
+  staffDriverEmployeeId?: string | null
+}> {
+  const additional = await resolveAdditionalDriverCustomer(ctx, meta, {
+    organizationId: input.organizationId,
+    branchId: input.branchId,
+    details: input.details,
+    existingCustomerId: input.existingAdditionalDriverCustomerId,
+  })
+  const staff = await resolveStaffDriverEmployee(
+    input.organizationId,
+    additional.details,
+    input.existingStaffDriverEmployeeId,
+  )
+  return {
+    details: staff.details,
+    additionalDriverCustomerId: additional.customerId ?? null,
+    staffDriverEmployeeId: staff.employeeId ?? null,
   }
 }
 
@@ -228,7 +434,7 @@ async function assertVehicleWindowAvailable(
 }
 
 async function detail(contract: ContractRecord): Promise<ContractDetail> {
-  const [assignments, charges, terms, signatures, extensions, replacements, amendments, handover, vehicleReturn, history, documents] =
+  const [assignments, charges, terms, signatures, extensions, replacements, amendments, handover, vehicleReturn, history, documents, liveVehicle] =
     await Promise.all([
       listAssignmentsForContract(contract.id, contract.organizationId),
       listCharges(contract.id),
@@ -241,9 +447,16 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
       findReturn(contract.id),
       listStatusEvents(contract.id),
       listContractDocuments(contract.id, contract.organizationId),
+      !contract.currentVehicleName && contract.currentVehicleId
+        ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
+        : Promise.resolve(null),
     ])
+  const enriched =
+    contract.currentVehicleName || !liveVehicle
+      ? contract
+      : { ...contract, currentVehicleName: vehicleDisplayName(liveVehicle) }
   return toContractDetail({
-    contract,
+    contract: enriched,
     assignments,
     charges,
     terms,
@@ -284,7 +497,35 @@ export async function listContractDirectory(ctx: AccessContext, query: ListContr
     sort: query.sort ?? 'createdAt',
     order: query.order ?? 'desc',
   })
-  return toPaginated(page.items.map(toContractResource), pagination.page, pagination.limit, page.total)
+  const missingNameIds = [
+    ...new Set(
+      page.items
+        .filter((row) => row.currentVehicleId && !row.currentVehicleName)
+        .map((row) => row.currentVehicleId as string),
+    ),
+  ]
+  const nameByVehicleId = new Map<string, string>()
+  if (missingNameIds.length > 0) {
+    const vehicles = await findVehiclesByIds(missingNameIds, { includeDeleted: true })
+    for (const vehicle of vehicles) {
+      nameByVehicleId.set(vehicle.id, vehicleDisplayName(vehicle))
+    }
+  }
+  return toPaginated(
+    page.items.map((row) =>
+      toContractResource(
+        row.currentVehicleName || !row.currentVehicleId
+          ? row
+          : {
+              ...row,
+              currentVehicleName: nameByVehicleId.get(row.currentVehicleId) || undefined,
+            },
+      ),
+    ),
+    pagination.page,
+    pagination.limit,
+    page.total,
+  )
 }
 
 export async function getContractRegisterStats(ctx: AccessContext, query: ContractStatsQuery) {
@@ -375,6 +616,11 @@ export async function createDraft(
   } as ContractRecord)) {
     throw notFound('Branch was not found.')
   }
+  const linkedDrivers = await linkContractDrivers(ctx, meta, {
+    organizationId,
+    branchId,
+    details: input.details,
+  })
   const contractNumber = await allocateContractNumber(organizationId)
   const contract = await insertContract({
     organizationId,
@@ -387,15 +633,18 @@ export async function createDraft(
     customerSnapshot: snapshotOf(customer),
     currentVehicleId: vehicle?.id,
     currentPlate: vehicle?.plateNumber,
+    currentVehicleName: vehicle ? vehicleDisplayName(vehicle) : undefined,
     currentVin: vehicle?.vin,
     startsAt: input.startsAt,
     endsAt: input.endsAt,
     driverName: input.driverName,
     authorizedContactName: input.authorizedContactName,
+    additionalDriverCustomerId: linkedDrivers.additionalDriverCustomerId ?? undefined,
+    staffDriverEmployeeId: linkedDrivers.staffDriverEmployeeId ?? undefined,
     lenderName: input.lenderName ?? vehicle?.ownership?.lenderName,
     borrowCost: input.borrowCost,
     notes: input.notes,
-    details: input.details,
+    details: linkedDrivers.details,
     createdBy: ctx.userId,
   })
   await insertTerms({
@@ -464,23 +713,34 @@ export async function updateDraft(
     const updated = await updateDraftTerms(contract.id, input.terms)
     if (!updated) throw conflict('The signed terms cannot be edited. Add a new version.')
   }
+  const draftBranchId = vehicle?.branchId ?? customer.branchId
+  const linkedDrivers = await linkContractDrivers(ctx, meta, {
+    organizationId: contract.organizationId,
+    branchId: draftBranchId,
+    details: input.details ?? contract.details,
+    existingAdditionalDriverCustomerId: contract.additionalDriverCustomerId,
+    existingStaffDriverEmployeeId: contract.staffDriverEmployeeId,
+  })
   const saved = await updateDraftContract(contract.id, contract.organizationId, {
     type,
     customerId: customer.id,
     customerSnapshot: snapshotOf(customer),
     legalEntityId: vehicle?.legalEntityId ?? customer.legalEntityId,
-    branchId: vehicle?.branchId ?? customer.branchId,
+    branchId: draftBranchId,
     currentVehicleId: vehicle?.id ?? null,
     currentPlate: vehicle?.plateNumber ?? null,
+    currentVehicleName: vehicle ? vehicleDisplayName(vehicle) : null,
     currentVin: vehicle?.vin ?? null,
     startsAt,
     endsAt,
     driverName: input.driverName,
     authorizedContactName: input.authorizedContactName,
+    additionalDriverCustomerId: linkedDrivers.additionalDriverCustomerId,
+    staffDriverEmployeeId: linkedDrivers.staffDriverEmployeeId,
     lenderName: input.lenderName,
     borrowCost: input.borrowCost,
     notes: input.notes,
-    details: input.details,
+    details: linkedDrivers.details,
   })
   if (!saved) throw conflict('Contract changed in the meantime. Reload and retry.')
   await audit(AUDIT_ACTIONS.CONTRACT_UPDATE, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
@@ -535,13 +795,24 @@ async function updateActive(
     }
   }
 
+  const mergedDetails = input.details ? { ...contract.details, ...input.details } : contract.details
+  const linkedDrivers = await linkContractDrivers(ctx, meta, {
+    organizationId: contract.organizationId,
+    branchId: contract.branchId,
+    details: mergedDetails,
+    existingAdditionalDriverCustomerId: contract.additionalDriverCustomerId,
+    existingStaffDriverEmployeeId: contract.staffDriverEmployeeId,
+  })
+
   const saved = await updateActiveContractRecord(contract.id, contract.organizationId, {
     driverName: input.driverName,
     authorizedContactName: input.authorizedContactName,
+    additionalDriverCustomerId: linkedDrivers.additionalDriverCustomerId,
+    staffDriverEmployeeId: linkedDrivers.staffDriverEmployeeId,
     lenderName: input.lenderName,
     borrowCost: input.borrowCost,
     notes: input.notes,
-    details: input.details ? { ...contract.details, ...input.details } : undefined,
+    details: linkedDrivers.details,
   })
   if (!saved) throw conflict('Contract changed in the meantime. Reload and retry.')
   await audit(AUDIT_ACTIONS.CONTRACT_UPDATE, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
@@ -747,6 +1018,7 @@ async function autoActivateContract(
       originalEndsAt: approved.endsAt,
       activatedAt: new Date(),
       currentPlate: assignment.vehiclePlate ?? vehicle.plateNumber,
+      currentVehicleName: vehicleDisplayName(vehicle),
       currentVin: vehicle.vin,
       currentVehicleId: vehicle.id,
     })
@@ -839,6 +1111,7 @@ export async function activateContract(ctx: AccessContext, id: string, meta: Req
     originalEndsAt: contract.endsAt,
     activatedAt: new Date(),
     currentPlate: assignment.vehiclePlate ?? vehicle.plateNumber,
+    currentVehicleName: vehicleDisplayName(vehicle),
     currentVin: vehicle.vin,
     currentVehicleId: vehicle.id,
   })
@@ -1129,6 +1402,7 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
   const saved = await transitionContract(contract.id, contract.organizationId, CONTRACT_STATUSES.ACTIVE, CONTRACT_STATUSES.ACTIVE, {
     currentVehicleId: next.id,
     currentPlate: next.plateNumber,
+    currentVehicleName: vehicleDisplayName(next),
     currentVin: next.vin,
   })
   await audit(AUDIT_ACTIONS.CONTRACT_REPLACE, saved ?? contract, ctx.userId, meta, {
@@ -1363,6 +1637,7 @@ export async function convertBookingToContract(ctx: AccessContext, bookingId: st
       bookingId: booking.id,
       currentVehicleId: vehicle.id,
       currentPlate: vehicle.plateNumber,
+      currentVehicleName: vehicleDisplayName(vehicle),
       currentVin: vehicle.vin,
       startsAt: booking.startsAt,
       endsAt: booking.endsAt,

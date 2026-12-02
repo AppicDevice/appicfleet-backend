@@ -9,13 +9,12 @@ import {
   listBorrowTermsForVehicle,
 } from '../../services/procurement/borrow-cost.service.js'
 import {
-  approveExpense,
+  createExpenseCategory,
   createExpenseDraft,
+  deleteExpense,
   getExpense,
   listExpenseCategoryDirectory,
   listExpenseDirectory,
-  postExpense,
-  submitExpense,
   updateExpense,
 } from '../../services/procurement/expense.service.js'
 import {
@@ -36,6 +35,7 @@ import {
 import {
   addVendorDocumentMeta,
   createVendor,
+  deleteVendor,
   disableVendor,
   getVendor,
   listVendorDirectory,
@@ -72,6 +72,7 @@ import type {
   CreateApPaymentBody,
   CreateBorrowTermBody,
   CreateExpenseBody,
+  CreateExpenseCategoryBody,
   CreateLpoBody,
   CreateReminderBody,
   CreateVendorBillBody,
@@ -102,17 +103,22 @@ export const getVendorHandler = asyncHandler(async (req, res) => {
 
 export const createVendorHandler = asyncHandler(async (req, res) => {
   const { body } = getValidated<ValidatedRequest<CreateVendorBody>>(req)
-  sendSuccess(res, 'Vendor created successfully.', await createVendor(requireAccess(req), body, getRequestMeta(req)), 201)
+  sendSuccess(res, 'Supplier saved successfully.', await createVendor(requireAccess(req), body, getRequestMeta(req)), 201)
 })
 
 export const updateVendorHandler = asyncHandler(async (req, res) => {
   const { params, body } = getValidated<ValidatedRequest<UpdateVendorBody, unknown, CustomerIdParams>>(req)
-  sendSuccess(res, 'Vendor updated successfully.', await updateVendorRecord(requireAccess(req), params.id, body, getRequestMeta(req)))
+  sendSuccess(res, 'Supplier updated successfully.', await updateVendorRecord(requireAccess(req), params.id, body, getRequestMeta(req)))
+})
+
+export const deleteVendorHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Supplier deleted successfully.', await deleteVendor(requireAccess(req), params.id, getRequestMeta(req)))
 })
 
 export const disableVendorHandler = asyncHandler(async (req, res) => {
   const { params, body } = getValidated<ValidatedRequest<{ reason: string }, unknown, CustomerIdParams>>(req)
-  sendSuccess(res, 'Vendor disabled successfully.', await disableVendor(requireAccess(req), params.id, body.reason, getRequestMeta(req)))
+  sendSuccess(res, 'Supplier disabled successfully.', await disableVendor(requireAccess(req), params.id, body.reason, getRequestMeta(req)))
 })
 
 export const addVendorDocumentHandler = asyncHandler(async (req, res) => {
@@ -208,6 +214,11 @@ export const listExpenseCategoriesHandler = asyncHandler(async (req, res) => {
   sendSuccess(res, 'Expense categories loaded successfully.', await listExpenseCategoryDirectory(requireAccess(req), organizationId))
 })
 
+export const createExpenseCategoryHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<CreateExpenseCategoryBody>>(req)
+  sendSuccess(res, 'Expense type saved successfully.', await createExpenseCategory(requireAccess(req), body), 201)
+})
+
 export const listExpensesHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ListExpensesQuery>>(req)
   sendSuccess(res, 'Expenses loaded successfully.', await listExpenseDirectory(requireAccess(req), query))
@@ -220,27 +231,17 @@ export const getExpenseHandler = asyncHandler(async (req, res) => {
 
 export const createExpenseHandler = asyncHandler(async (req, res) => {
   const { body } = getValidated<ValidatedRequest<CreateExpenseBody>>(req)
-  sendSuccess(res, 'Expense draft saved successfully.', await createExpenseDraft(requireAccess(req), body, getRequestMeta(req)), 201)
+  sendSuccess(res, 'Expense saved successfully.', await createExpenseDraft(requireAccess(req), body, getRequestMeta(req)), 201)
 })
 
 export const updateExpenseHandler = asyncHandler(async (req, res) => {
   const { params, body } = getValidated<ValidatedRequest<UpdateExpenseBody, unknown, CustomerIdParams>>(req)
-  sendSuccess(res, 'Expense draft updated successfully.', await updateExpense(requireAccess(req), params.id, body, getRequestMeta(req)))
+  sendSuccess(res, 'Expense updated successfully.', await updateExpense(requireAccess(req), params.id, body, getRequestMeta(req)))
 })
 
-export const submitExpenseHandler = asyncHandler(async (req, res) => {
+export const deleteExpenseHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
-  sendSuccess(res, 'Expense submitted successfully.', await submitExpense(requireAccess(req), params.id, getRequestMeta(req)))
-})
-
-export const approveExpenseHandler = asyncHandler(async (req, res) => {
-  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
-  sendSuccess(res, 'Expense approved successfully.', await approveExpense(requireAccess(req), params.id, getRequestMeta(req)))
-})
-
-export const postExpenseHandler = asyncHandler(async (req, res) => {
-  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
-  sendSuccess(res, 'Expense posted successfully.', await postExpense(requireAccess(req), params.id, getRequestMeta(req)))
+  sendSuccess(res, 'Expense deleted successfully.', await deleteExpense(requireAccess(req), params.id, getRequestMeta(req)))
 })
 
 export const listWorkOrdersHandler = asyncHandler(async (req, res) => {

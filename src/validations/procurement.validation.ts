@@ -3,8 +3,9 @@ import {
   BILL_PAYMENT_STATUSES,
   BILL_SORT_FIELDS,
   BORROW_RATE_TYPES,
+  EXPENSE_PAYMENT_STATUSES,
+  EXPENSE_PAYMENT_TYPES,
   EXPENSE_SORT_FIELDS,
-  EXPENSE_STATUSES,
   LPO_SORT_FIELDS,
   LPO_STATUSES,
   PAYMENT_TERMS,
@@ -28,7 +29,6 @@ const vendorTypeInput = enumInput(Object.values(VENDOR_TYPES))
 const paymentTermsInput = enumInput(Object.values(PAYMENT_TERMS))
 const lpoStatusInput = enumInput(Object.values(LPO_STATUSES))
 const billStatusInput = enumInput(Object.values(VENDOR_BILL_STATUSES))
-const expenseStatusInput = enumInput(Object.values(EXPENSE_STATUSES))
 const workOrderStatusInput = enumInput(Object.values(WORK_ORDER_STATUSES))
 const priorityInput = enumInput(Object.values(SERVICE_PRIORITIES))
 const serviceTypeInput = enumInput(Object.values(SERVICE_TYPES))
@@ -68,14 +68,20 @@ export const createVendorBodySchema = z.object({
   legalEntityId: objectIdSchema,
   branchId: objectIdSchema,
   name: z.string().trim().min(1).max(200),
-  vendorType: vendorTypeInput,
+  vendorType: vendorTypeInput.optional(),
   partyKind: enumInput(['COMPANY', 'INDIVIDUAL']).optional(),
   phone: optionalText(40),
   email: z.string().trim().email().max(160).optional().or(z.literal('')),
-  addressLine1: optionalText(200),
+  addressLine1: optionalText(500),
   city: optionalText(100),
   country: optionalText(100),
   taxRegistration: optionalText(80),
+  isVatRegistered: z.boolean().optional(),
+  licenseExpiresOn: instantSchema.optional(),
+  vatCertificateFileName: optionalText(255),
+  vatCertificateKey: optionalText(500),
+  vatCertificateDataUrl: z.string().trim().max(8_000_000).optional().or(z.literal('')),
+  vatCertificateMimeType: optionalText(120),
   paymentTerms: paymentTermsInput.optional(),
   customPaymentDays: z.coerce.number().int().positive().max(365).optional(),
   notes: optionalText(2000),
@@ -167,22 +173,40 @@ export const listVendorBillsQuerySchema = paginationQuerySchema.extend({
   order: z.enum(['asc', 'desc']).optional(),
 })
 
+export const createExpenseCategoryBodySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  name: z.string().trim().min(1).max(120),
+  code: z.string().trim().min(1).max(40).optional(),
+})
+
 export const createExpenseBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema,
   branchId: objectIdSchema,
   categoryCode: z.string().trim().min(1).max(64),
+  categoryName: optionalText(120),
+  receiptNumber: optionalText(64),
   vendorId: objectIdSchema.optional(),
   vehicleId: objectIdSchema.optional(),
   contractId: objectIdSchema.optional(),
   employeeUserId: objectIdSchema.optional(),
+  expenseByEmployeeId: objectIdSchema.optional(),
+  expenseByName: optionalText(200),
   currency: currencySchema.optional(),
   expenseDate: instantSchema,
+  expiresOn: instantSchema.optional(),
   description: z.string().trim().min(1).max(500),
   amount: moneySchema,
   taxRatePercent: moneySchema.optional(),
+  addVat: z.boolean().optional(),
+  amountContainsVat: z.boolean().optional(),
+  addToVehiclePnL: z.boolean().optional(),
+  paymentStatus: enumInput(Object.values(EXPENSE_PAYMENT_STATUSES)).optional(),
+  paymentType: enumInput(Object.values(EXPENSE_PAYMENT_TYPES)).optional(),
+  emirate: optionalText(64),
   notes: optionalText(2000),
   attachmentKey: optionalText(500),
+  additionalAttachmentKeys: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
 })
 
 export const updateExpenseBodySchema = createExpenseBodySchema
@@ -194,7 +218,6 @@ export const updateExpenseBodySchema = createExpenseBodySchema
 
 export const listExpensesQuerySchema = paginationQuerySchema.extend({
   organizationId: objectIdSchema.optional(),
-  status: expenseStatusInput.optional(),
   categoryCode: z.string().trim().max(64).optional(),
   vendorId: objectIdSchema.optional(),
   vehicleId: objectIdSchema.optional(),
@@ -337,6 +360,7 @@ export type UpdateLpoBody = z.infer<typeof updateLpoBodySchema>
 export type ListLposQuery = z.infer<typeof listLposQuerySchema>
 export type CreateVendorBillBody = z.infer<typeof createVendorBillBodySchema>
 export type ListVendorBillsQuery = z.infer<typeof listVendorBillsQuerySchema>
+export type CreateExpenseCategoryBody = z.infer<typeof createExpenseCategoryBodySchema>
 export type CreateExpenseBody = z.infer<typeof createExpenseBodySchema>
 export type UpdateExpenseBody = z.infer<typeof updateExpenseBodySchema>
 export type ListExpensesQuery = z.infer<typeof listExpensesQuerySchema>

@@ -136,6 +136,7 @@ export async function getCustomerRegisterStats(ctx: AccessContext, query: Custom
     individual: byType[CUSTOMER_PROFILE_TYPES.INDIVIDUAL] ?? 0,
     organization: byType[CUSTOMER_PROFILE_TYPES.ORGANIZATION] ?? 0,
     tourist: byType[CUSTOMER_PROFILE_TYPES.TOURIST] ?? 0,
+    driver: byType[CUSTOMER_PROFILE_TYPES.DRIVER] ?? 0,
   }
 }
 

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import {
-  EXPENSE_STATUSES,
   LPO_STATUSES,
   VENDOR_BILL_STATUSES,
   WORK_ORDER_STATUSES,
@@ -10,7 +9,6 @@ import {
   approvalLevelForAmount,
   billPaymentStatus,
   canTransitionBill,
-  canTransitionExpense,
   canTransitionLpo,
   canTransitionWorkOrder,
   matchBillAgainstLpo,
@@ -21,7 +19,6 @@ import { multiplyMoney } from '../../src/utils/money.js'
 
 const L = LPO_STATUSES
 const B = VENDOR_BILL_STATUSES
-const E = EXPENSE_STATUSES
 const W = WORK_ORDER_STATUSES
 
 describe('LPO transitions', () => {
@@ -41,10 +38,8 @@ describe('vendor bill transitions', () => {
   })
 })
 
-describe('expense and work order transitions', () => {
+describe('work order transitions', () => {
   it('blocks completed reopen', () => {
-    assert.equal(canTransitionExpense(E.DRAFT, E.SUBMITTED), true)
-    assert.equal(canTransitionExpense(E.POSTED, E.DRAFT), false)
     assert.equal(canTransitionWorkOrder(W.IN_PROGRESS, W.COMPLETED), true)
     assert.equal(canTransitionWorkOrder(W.COMPLETED, W.IN_PROGRESS), false)
   })
