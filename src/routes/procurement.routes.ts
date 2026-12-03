@@ -17,6 +17,7 @@ import {
   createExpenseCategoryHandler,
   createExpenseHandler,
   deleteExpenseHandler,
+  expenseDocumentOcrHandler,
   createLpoHandler,
   createReminderHandler,
   createVendorBillHandler,
@@ -61,6 +62,7 @@ import {
   createBorrowTermBodySchema,
   createExpenseBodySchema,
   createExpenseCategoryBodySchema,
+  expenseDocumentOcrBodySchema,
   createLpoBodySchema,
   createReminderBodySchema,
   createVendorBillBodySchema,
@@ -162,6 +164,12 @@ expenseRouter.post(
 )
 expenseRouter.get('/', requirePermission(PERMISSIONS.EXPENSE_VIEW), validate({ query: listExpensesQuerySchema }), listExpensesHandler)
 expenseRouter.post('/', requirePermission(PERMISSIONS.EXPENSE_CREATE), validate({ body: createExpenseBodySchema }), createExpenseHandler)
+expenseRouter.post(
+  '/document-ocr',
+  requirePermission(PERMISSIONS.EXPENSE_CREATE),
+  validate({ body: expenseDocumentOcrBodySchema }),
+  expenseDocumentOcrHandler,
+)
 expenseRouter.get('/:id', requirePermission(PERMISSIONS.EXPENSE_VIEW), validate({ params: idParamsSchema }), getExpenseHandler)
 expenseRouter.patch(
   '/:id',

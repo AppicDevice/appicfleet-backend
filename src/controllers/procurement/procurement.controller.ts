@@ -17,6 +17,7 @@ import {
   listExpenseDirectory,
   updateExpense,
 } from '../../services/procurement/expense.service.js'
+import { previewExpenseDocumentOcr } from '../../services/procurement/expense-ocr.service.js'
 import {
   approveLpo,
   cancelLpo,
@@ -73,6 +74,7 @@ import type {
   CreateBorrowTermBody,
   CreateExpenseBody,
   CreateExpenseCategoryBody,
+  ExpenseDocumentOcrBody,
   CreateLpoBody,
   CreateReminderBody,
   CreateVendorBillBody,
@@ -232,6 +234,12 @@ export const getExpenseHandler = asyncHandler(async (req, res) => {
 export const createExpenseHandler = asyncHandler(async (req, res) => {
   const { body } = getValidated<ValidatedRequest<CreateExpenseBody>>(req)
   sendSuccess(res, 'Expense saved successfully.', await createExpenseDraft(requireAccess(req), body, getRequestMeta(req)), 201)
+})
+
+export const expenseDocumentOcrHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<ExpenseDocumentOcrBody>>(req)
+  const result = await previewExpenseDocumentOcr(requireAccess(req), body)
+  sendSuccess(res, 'Expense OCR completed successfully.', result)
 })
 
 export const updateExpenseHandler = asyncHandler(async (req, res) => {

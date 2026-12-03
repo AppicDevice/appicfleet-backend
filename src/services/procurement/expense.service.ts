@@ -59,7 +59,9 @@ type CreateExpenseBody = {
   emirate?: string
   notes?: string
   attachmentKey?: string
+  attachmentDataUrl?: string
   additionalAttachmentKeys?: string[]
+  additionalAttachmentDataUrls?: string[]
 }
 
 function categoryCodeFromLabel(value: string) {
@@ -270,8 +272,10 @@ export async function createExpenseDraft(ctx: AccessContext, body: CreateExpense
     emirate: body.emirate?.trim() || undefined,
     ...money,
     notes: body.notes,
-    attachmentKey: body.attachmentKey,
+    attachmentKey: body.attachmentKey?.trim() || undefined,
+    attachmentDataUrl: body.attachmentDataUrl?.trim() || undefined,
     additionalAttachmentKeys: body.additionalAttachmentKeys ?? [],
+    additionalAttachmentDataUrls: body.additionalAttachmentDataUrls ?? [],
     createdBy: ctx.userId,
     postedBy: ctx.userId,
     postedAt: now,
@@ -310,9 +314,17 @@ export async function updateExpense(ctx: AccessContext, id: string, body: Partia
   if (body.expenseDate) patch.expenseDate = body.expenseDate
   if (body.expiresOn !== undefined) patch.expiresOn = body.expiresOn
   if (body.notes !== undefined) patch.notes = body.notes
-  if (body.attachmentKey !== undefined) patch.attachmentKey = body.attachmentKey
+  if (body.attachmentKey !== undefined) {
+    patch.attachmentKey = body.attachmentKey?.trim() || undefined
+  }
+  if (body.attachmentDataUrl !== undefined) {
+    patch.attachmentDataUrl = body.attachmentDataUrl?.trim() || undefined
+  }
   if (body.additionalAttachmentKeys !== undefined) {
     patch.additionalAttachmentKeys = body.additionalAttachmentKeys
+  }
+  if (body.additionalAttachmentDataUrls !== undefined) {
+    patch.additionalAttachmentDataUrls = body.additionalAttachmentDataUrls
   }
   if (body.currency) patch.currency = body.currency.toUpperCase()
   if (body.contractId !== undefined) patch.contractId = body.contractId

@@ -199,7 +199,9 @@ export function toExpenseResource(expense: ExpenseRecord) {
     totalAmount: expense.totalAmount,
     notes: expense.notes,
     attachmentKey: expense.attachmentKey,
+    attachmentDataUrl: expense.attachmentDataUrl,
     additionalAttachmentKeys: expense.additionalAttachmentKeys,
+    additionalAttachmentDataUrls: expense.additionalAttachmentDataUrls,
     createdAt: expense.createdAt.toISOString(),
     updatedAt: expense.updatedAt.toISOString(),
   }

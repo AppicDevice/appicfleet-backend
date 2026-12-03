@@ -681,8 +681,12 @@ function toExpense(doc: Lean) {
     totalAmount: String(doc.totalAmount),
     notes: doc.notes ? String(doc.notes) : undefined,
     attachmentKey: doc.attachmentKey ? String(doc.attachmentKey) : undefined,
+    attachmentDataUrl: doc.attachmentDataUrl ? String(doc.attachmentDataUrl) : undefined,
     additionalAttachmentKeys: Array.isArray(doc.additionalAttachmentKeys)
       ? (doc.additionalAttachmentKeys as unknown[]).map(String)
+      : [],
+    additionalAttachmentDataUrls: Array.isArray(doc.additionalAttachmentDataUrls)
+      ? (doc.additionalAttachmentDataUrls as unknown[]).map(String)
       : [],
     createdBy: sid(doc.createdBy),
     submittedBy: doc.submittedBy ? sid(doc.submittedBy) : undefined,
@@ -821,7 +825,13 @@ export async function listExpenses(input: {
   }
   const sort: Record<string, SortOrder> = { [input.sort]: input.order === 'asc' ? 1 : -1 }
   const [items, total] = await Promise.all([
-    Expense.find(filter).sort(sort).skip(input.skip).limit(input.take).lean(),
+    // Omit large attachment payloads from directory lists.
+    Expense.find(filter)
+      .select('-attachmentDataUrl -additionalAttachmentDataUrls')
+      .sort(sort)
+      .skip(input.skip)
+      .limit(input.take)
+      .lean(),
     Expense.countDocuments(filter),
   ])
   return { items: items.map((doc) => toExpense(doc as Lean)), total }

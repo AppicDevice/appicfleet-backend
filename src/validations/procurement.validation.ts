@@ -21,8 +21,18 @@ import {
   WORK_ORDER_SORT_FIELDS,
   WORK_ORDER_STATUSES,
 } from '../constants/procurement.js'
+import {
+  ALLOWED_UPLOAD_MIME_TYPES,
+  MAX_UPLOAD_BASE64_LENGTH,
+} from '../constants/customers.js'
 import { currencySchema, objectIdSchema, paginationQuerySchema } from './common.validation.js'
-import { enumInput, instantSchema, moneySchema, optionalText } from './vehicle.validation.js'
+import {
+  enumInput,
+  futureInstantSchema,
+  instantSchema,
+  moneySchema,
+  optionalText,
+} from './vehicle.validation.js'
 
 const vendorStatusInput = enumInput(Object.values(VENDOR_STATUSES))
 const vendorTypeInput = enumInput(Object.values(VENDOR_TYPES))
@@ -77,7 +87,7 @@ export const createVendorBodySchema = z.object({
   country: optionalText(100),
   taxRegistration: optionalText(80),
   isVatRegistered: z.boolean().optional(),
-  licenseExpiresOn: instantSchema.optional(),
+  licenseExpiresOn: futureInstantSchema.optional(),
   vatCertificateFileName: optionalText(255),
   vatCertificateKey: optionalText(500),
   vatCertificateDataUrl: z.string().trim().max(8_000_000).optional().or(z.literal('')),
@@ -194,7 +204,7 @@ export const createExpenseBodySchema = z.object({
   expenseByName: optionalText(200),
   currency: currencySchema.optional(),
   expenseDate: instantSchema,
-  expiresOn: instantSchema.optional(),
+  expiresOn: futureInstantSchema.optional(),
   description: z.string().trim().min(1).max(500),
   amount: moneySchema,
   taxRatePercent: moneySchema.optional(),
@@ -206,7 +216,12 @@ export const createExpenseBodySchema = z.object({
   emirate: optionalText(64),
   notes: optionalText(2000),
   attachmentKey: optionalText(500),
+  attachmentDataUrl: z.string().trim().max(8_000_000).optional().or(z.literal('')),
   additionalAttachmentKeys: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
+  additionalAttachmentDataUrls: z
+    .array(z.string().trim().max(8_000_000))
+    .max(20)
+    .optional(),
 })
 
 export const updateExpenseBodySchema = createExpenseBodySchema
@@ -352,6 +367,18 @@ export const reasonBodySchema = z.object({
   reason: z.string().trim().min(1).max(500),
 })
 
+const expenseOcrImageSchema = z.object({
+  filename: z.string().trim().min(1).max(255),
+  mimeType: z.enum(ALLOWED_UPLOAD_MIME_TYPES),
+  contentBase64: z.string().min(1).max(MAX_UPLOAD_BASE64_LENGTH),
+})
+
+/** Camera / file OCR preview for expense receipts (parking first). Keep lowercase — not a DB enum. */
+export const expenseDocumentOcrBodySchema = z.object({
+  expenseType: z.enum(['parking', 'vehicle_service', 'fuel']),
+  image: expenseOcrImageSchema,
+})
+
 export type CreateVendorBody = z.infer<typeof createVendorBodySchema>
 export type UpdateVendorBody = z.infer<typeof updateVendorBodySchema>
 export type ListVendorsQuery = z.infer<typeof listVendorsQuerySchema>
@@ -364,6 +391,7 @@ export type CreateExpenseCategoryBody = z.infer<typeof createExpenseCategoryBody
 export type CreateExpenseBody = z.infer<typeof createExpenseBodySchema>
 export type UpdateExpenseBody = z.infer<typeof updateExpenseBodySchema>
 export type ListExpensesQuery = z.infer<typeof listExpensesQuerySchema>
+export type ExpenseDocumentOcrBody = z.infer<typeof expenseDocumentOcrBodySchema>
 export type CreateWorkOrderBody = z.infer<typeof createWorkOrderBodySchema>
 export type UpdateWorkOrderBody = z.infer<typeof updateWorkOrderBodySchema>
 export type ScheduleWorkOrderBody = z.infer<typeof scheduleWorkOrderBodySchema>

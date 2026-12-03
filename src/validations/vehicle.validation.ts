@@ -126,6 +126,14 @@ export const dateOnlySchema = z
  * Compares YYYY-MM-DD calendar values (not clock timezones) so a future
  * day the user picked in the date input is never rejected spuriously.
  */
+function calendarTodayBound(): string {
+  const now = new Date()
+  // Use the later of UTC/local calendar days so TZ boundaries don't block valid future dates.
+  const utcToday = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`
+  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  return utcToday <= localToday ? utcToday : localToday
+}
+
 export const futureDateOnlySchema = z
   .string()
   .trim()
@@ -134,14 +142,7 @@ export const futureDateOnlySchema = z
     const date = new Date(`${value}T00:00:00.000Z`)
     return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value)
   }, 'Enter a real calendar date')
-  .refine((value) => {
-    const now = new Date()
-    // Use the later of UTC/local calendar days so TZ boundaries don't block valid future dates.
-    const utcToday = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`
-    const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-    const today = utcToday <= localToday ? utcToday : localToday
-    return value >= today
-  }, 'Expiry dates must be today or a future date')
+  .refine((value) => value >= calendarTodayBound(), 'Expiry dates must be today or a future date')
   .transform((value) => new Date(`${value}T00:00:00.000Z`))
 
 /** ISO 8601 instant with an explicit offset (`Z` or `+05:00`). */
@@ -154,6 +155,12 @@ export const instantSchema = z
   )
   .refine((value) => !Number.isNaN(Date.parse(value)), 'Enter a real date and time')
   .transform((value) => new Date(value))
+
+/** ISO instant whose calendar day must be today or later (for expiry fields). */
+export const futureInstantSchema = instantSchema.refine(
+  (value) => value.toISOString().slice(0, 10) >= calendarTodayBound(),
+  'Expiry dates must be today or a future date',
+)
 
 /** Money is a decimal string, never a number. "150" is normalized to "150.00". */
 export const moneySchema = z

@@ -263,7 +263,10 @@ const expenseSchema = new Schema(
     totalAmount: money,
     notes: { type: String, trim: true, maxlength: 2000 },
     attachmentKey: { type: String, trim: true, maxlength: 500 },
+    /** Data URL for primary attachment preview on edit/view. */
+    attachmentDataUrl: { type: String, trim: true },
     additionalAttachmentKeys: [{ type: String, trim: true, maxlength: 500 }],
+    additionalAttachmentDataUrls: [{ type: String, trim: true }],
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     submittedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     submittedAt: { type: Date },

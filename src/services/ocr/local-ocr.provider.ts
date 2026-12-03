@@ -45,7 +45,7 @@ async function runRecognize(
       preserve_interword_spaces: '1',
       tessedit_char_whitelist: digitsOnly
         ? '0123456789-./: '
-        : "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-./:#&' ",
+        : "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-./:#&%'() ",
     })
     const recognized = await worker.recognize(prepared)
     return recognized.data.text?.trim() ?? ''
@@ -67,6 +67,27 @@ async function recognizeText(
 ): Promise<string> {
   const prepared = await preprocessOcrImage(bytes, mode).catch(() => bytes)
   return runRecognize(prepared, psm, digitsOnly)
+}
+
+/** Raw receipt OCR text for expense parsers (parking / fuel / service). */
+export async function recognizeReceiptText(bytes: Buffer): Promise<string> {
+  const primary = await recognizeText(bytes, '6', 'full')
+  const soft = await recognizeText(bytes, '4', 'soft').catch(() => '')
+  if (!soft || soft === primary) return primary
+  // Only keep soft-pass lines that look like labeled fields — raw digit noise
+  // (e.g. 2247) was polluting amount extraction on workshop memos.
+  const usefulSoft = soft
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line.length > 0 &&
+        /total|amount|date|plate|fee|inv|valid|exp|tyre|tire|spring|mechanic|macanic|cash|debit|m\s*\/\s*s|no\.|المجموع|puncture|vulcaniz|adnoc|emarat|pump|ulg|vehicle|receipt|invoice|vat/i.test(
+          line,
+        ),
+    )
+  if (usefulSoft.length === 0) return primary
+  return `${primary}\n${usefulSoft.join('\n')}`
 }
 
 function classifyHintOrFilename(input: OcrInput): CustomerDocumentType | null {

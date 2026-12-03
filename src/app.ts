@@ -24,10 +24,14 @@ export function isLargeJsonUpload(method: string, path: string): boolean {
     if (path.includes('/vehicles/') && path.endsWith('/photo')) return true
     // Supplier create may include a VAT certificate data URL.
     if (/\/vendors\/?$/.test(path)) return true
+    // Expense create may include attachment data URLs.
+    if (/\/expenses\/?$/.test(path)) return true
+    // Expense receipt OCR (camera / file base64).
+    if (path.endsWith('/expenses/document-ocr') || path.endsWith('/document-ocr')) return true
   }
-  if (upper === 'PATCH' && /\/vendors\/[^/]+\/?$/.test(path)) {
-    // Supplier update may include a VAT certificate data URL.
-    return true
+  if (upper === 'PATCH') {
+    if (/\/vendors\/[^/]+\/?$/.test(path)) return true
+    if (/\/expenses\/[^/]+\/?$/.test(path)) return true
   }
   return false
 }
