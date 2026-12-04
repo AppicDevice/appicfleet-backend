@@ -34,6 +34,9 @@ import {
   uploadContractDocument,
 } from '../../services/contracts/contract-document.service.js'
 import { previewContractDocumentOcr } from '../../services/contracts/contract-ocr.service.js'
+import { previewMulkiyaOcr } from '../../services/contracts/mulkiya-ocr.service.js'
+import { previewVatCertificateOcr } from '../../services/contracts/vat-certificate-ocr.service.js'
+import { previewTradeLicenseOcr } from '../../services/contracts/trade-license-ocr.service.js'
 import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
 import type { CustomerIdParams } from '../../validations/customer.validation.js'
@@ -46,6 +49,9 @@ import type {
   ExtendContractBody,
   HandoverBody,
   ListContractsQuery,
+  MulkiyaOcrBody,
+  VatCertificateOcrBody,
+  TradeLicenseOcrBody,
   QuoteQuery,
   ReplaceVehicleBody,
   ReturnBody,
@@ -79,6 +85,24 @@ export const documentOcrHandler = asyncHandler(async (req, res) => {
   const { body } = getValidated<ValidatedRequest<ContractDocumentOcrBody>>(req)
   const result = await previewContractDocumentOcr(requireAccess(req), body)
   sendSuccess(res, 'Document OCR completed successfully.', result)
+})
+
+export const mulkiyaOcrHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<MulkiyaOcrBody>>(req)
+  const result = await previewMulkiyaOcr(requireAccess(req), body)
+  sendSuccess(res, 'Mulkiya OCR completed successfully.', result)
+})
+
+export const vatCertificateOcrHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<VatCertificateOcrBody>>(req)
+  const result = await previewVatCertificateOcr(requireAccess(req), body)
+  sendSuccess(res, 'VAT certificate OCR completed successfully.', result)
+})
+
+export const tradeLicenseOcrHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<TradeLicenseOcrBody>>(req)
+  const result = await previewTradeLicenseOcr(requireAccess(req), body)
+  sendSuccess(res, 'Trade license OCR completed successfully.', result)
 })
 
 export const createContractHandler = asyncHandler(async (req, res) => {

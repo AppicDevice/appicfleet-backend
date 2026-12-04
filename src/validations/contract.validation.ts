@@ -220,6 +220,22 @@ export const contractDocumentOcrBodySchema = z
     }
   })
 
+/** UAE vehicle licence (Mulkiya) — front required; back strongly recommended. */
+export const mulkiyaOcrBodySchema = z.object({
+  front: contractOcrSideSchema,
+  back: contractOcrSideSchema.optional(),
+})
+
+/** UAE VAT registration certificate — single image. */
+export const vatCertificateOcrBodySchema = z.object({
+  image: contractOcrSideSchema,
+})
+
+/** Dubai / UAE commercial (trade) license — single image. */
+export const tradeLicenseOcrBodySchema = z.object({
+  image: contractOcrSideSchema,
+})
+
 export type CreateContractBody = z.infer<typeof createContractBodySchema>
 export type UpdateContractBody = z.infer<typeof updateContractBodySchema>
 export type ListContractsQuery = z.infer<typeof listContractsQuerySchema>
@@ -235,3 +251,6 @@ export type SignatureCallbackBody = z.infer<typeof signatureCallbackBodySchema>
 export type ContractDocumentParams = z.infer<typeof contractDocumentParamsSchema>
 export type UploadContractDocumentBody = z.infer<typeof uploadContractDocumentBodySchema>
 export type ContractDocumentOcrBody = z.infer<typeof contractDocumentOcrBodySchema>
+export type MulkiyaOcrBody = z.infer<typeof mulkiyaOcrBodySchema>
+export type VatCertificateOcrBody = z.infer<typeof vatCertificateOcrBodySchema>
+export type TradeLicenseOcrBody = z.infer<typeof tradeLicenseOcrBodySchema>

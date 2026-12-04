@@ -3,6 +3,7 @@ import { appConfig } from '../config/app.config.js'
 import { authRouter } from './auth.routes.js'
 import { bookingRouter } from './booking.routes.js'
 import { contractRouter } from './contract.routes.js'
+import { addonRouter } from './addon.routes.js'
 import { branchRouter } from './branch.routes.js'
 import { customerRouter } from './customer.routes.js'
 import { docsRouter } from './docs.routes.js'
@@ -55,6 +56,7 @@ v1.use('/users', userRouter)
 v1.use('/organizations', organizationRouter)
 v1.use('/legal-entities', legalEntityRouter)
 v1.use('/branches', branchRouter)
+v1.use('/addons', addonRouter)
 v1.use('/roles', roleRouter)
 v1.use('/permissions', permissionRouter)
 v1.use('/vehicles', vehicleRouter)

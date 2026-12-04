@@ -1,0 +1,222 @@
+import {
+  ADDON_CATEGORIES,
+  ADDON_CHARGE_TYPES,
+  DEFAULT_ADDON_SEEDS,
+  type AddonCategory,
+  type AddonChargeType,
+} from '../../constants/addons.js'
+import { ENTITY_STATUSES } from '../../constants/roles.js'
+import {
+  countAddonsInOrganization,
+  createAddon,
+  findAddonById,
+  insertAddonSeeds,
+  listAddons,
+  updateAddon,
+  type AddonRecord,
+} from '../../repositories/addons/addon.repository.js'
+import { findOrganizationById } from '../../repositories/organizations/organization.repository.js'
+import type { AccessContext } from '../../types/access.js'
+import {
+  invalidField,
+  notFound,
+  toEntityStatus,
+  toPublicEntityStatus,
+} from '../../utils/httpErrors.js'
+import { resolvePagination, toPaginated } from '../../utils/pagination.js'
+import { toPublicEnum } from '../../constants/vehicles.js'
+import type {
+  CreateAddonBody,
+  ListAddonsQuery,
+  UpdateAddonBody,
+} from '../../validations/addon.validation.js'
+import {
+  assertOrganizationWideAccess,
+  hasOrganizationAccess,
+  resolveOrganizationScope,
+} from '../authorization/authorization.service.js'
+
+export type AddonResource = {
+  id: string
+  organizationId: string
+  code: string
+  name: string
+  nameAr?: string
+  category: 'extra' | 'protection'
+  chargeType: 'none' | 'fixed' | 'per_unit' | 'address_fee'
+  includesProtection: boolean
+  defaultFee?: number
+  showOnContract: boolean
+  sortOrder: number
+  isSystem: boolean
+  status: 'active' | 'inactive'
+  createdAt: string
+  updatedAt: string
+}
+
+function toResource(addon: AddonRecord): AddonResource {
+  return {
+    id: addon.id,
+    organizationId: addon.organizationId,
+    code: addon.code,
+    name: addon.name,
+    nameAr: addon.nameAr,
+    category: toPublicEnum(addon.category) as AddonResource['category'],
+    chargeType: toPublicEnum(addon.chargeType) as AddonResource['chargeType'],
+    includesProtection: addon.includesProtection,
+    defaultFee: addon.defaultFee,
+    showOnContract: addon.showOnContract,
+    sortOrder: addon.sortOrder,
+    isSystem: addon.isSystem,
+    status: toPublicEntityStatus(addon.status),
+    createdAt: addon.createdAt.toISOString(),
+    updatedAt: addon.updatedAt.toISOString(),
+  }
+}
+
+async function ensureDefaultCatalog(organizationId: string): Promise<void> {
+  const total = await countAddonsInOrganization(organizationId)
+  if (total > 0) return
+  await insertAddonSeeds(organizationId, DEFAULT_ADDON_SEEDS)
+}
+
+async function loadAccessible(ctx: AccessContext, id: string): Promise<AddonRecord> {
+  const addon = await findAddonById(id)
+  if (!addon || !hasOrganizationAccess(ctx, addon.organizationId)) {
+    throw notFound('Add-on was not found.')
+  }
+  return addon
+}
+
+function normalizeCategory(value: string | undefined): AddonCategory | undefined {
+  if (!value) return undefined
+  const upper = value.toUpperCase()
+  if (upper === ADDON_CATEGORIES.EXTRA || upper === ADDON_CATEGORIES.PROTECTION) return upper
+  return undefined
+}
+
+function normalizeChargeType(value: string | undefined): AddonChargeType | undefined {
+  if (!value) return undefined
+  const upper = value.toUpperCase()
+  if (
+    upper === ADDON_CHARGE_TYPES.NONE ||
+    upper === ADDON_CHARGE_TYPES.FIXED ||
+    upper === ADDON_CHARGE_TYPES.PER_UNIT ||
+    upper === ADDON_CHARGE_TYPES.ADDRESS_FEE
+  ) {
+    return upper
+  }
+  return undefined
+}
+
+export async function listAddonDirectory(ctx: AccessContext, query: ListAddonsQuery) {
+  const organizationId = resolveOrganizationScope(ctx, query.organizationId)
+  await ensureDefaultCatalog(organizationId)
+  const pagination = resolvePagination(query)
+  const result = await listAddons({
+    organizationId,
+    skip: pagination.skip,
+    take: pagination.take,
+    search: query.search?.trim() ? query.search.trim() : undefined,
+    status: query.status ? toEntityStatus(query.status) : undefined,
+    category: normalizeCategory(query.category),
+    showOnContract: query.showOnContract,
+  })
+  return toPaginated(result.items.map(toResource), pagination.page, pagination.limit, result.total)
+}
+
+export async function getAddon(ctx: AccessContext, id: string): Promise<AddonResource> {
+  return toResource(await loadAccessible(ctx, id))
+}
+
+export async function addAddon(
+  ctx: AccessContext,
+  input: CreateAddonBody,
+): Promise<AddonResource> {
+  const organizationId = resolveOrganizationScope(ctx, input.organizationId)
+  assertOrganizationWideAccess(ctx, organizationId)
+
+  const organization = await findOrganizationById(organizationId)
+  if (!organization) throw invalidField('organizationId', 'Organization was not found')
+  if (organization.status !== ENTITY_STATUSES.ACTIVE) {
+    throw invalidField('organizationId', 'Organization is not active')
+  }
+
+  await ensureDefaultCatalog(organizationId)
+
+  const category = normalizeCategory(input.category)
+  if (!category) throw invalidField('category', 'Choose a valid category.')
+
+  const chargeType =
+    normalizeChargeType(input.chargeType) ||
+    (category === ADDON_CATEGORIES.PROTECTION
+      ? ADDON_CHARGE_TYPES.NONE
+      : ADDON_CHARGE_TYPES.FIXED)
+
+  if (category === ADDON_CATEGORIES.PROTECTION && chargeType !== ADDON_CHARGE_TYPES.NONE) {
+    throw invalidField('chargeType', 'Protection plans do not collect a separate fee here.')
+  }
+
+  try {
+    const created = await createAddon({
+      organizationId,
+      code: input.code,
+      name: input.name,
+      nameAr: input.nameAr,
+      category,
+      chargeType,
+      includesProtection:
+        category === ADDON_CATEGORIES.EXTRA ? Boolean(input.includesProtection) : false,
+      defaultFee: input.defaultFee,
+      showOnContract: input.showOnContract ?? true,
+      sortOrder: input.sortOrder ?? 200,
+      isSystem: false,
+      status: input.status ? toEntityStatus(input.status) : ENTITY_STATUSES.ACTIVE,
+    })
+    return toResource(created)
+  } catch (error) {
+    if ((error as { code?: string }).code === 'CONFLICT' || (error as { code?: number }).code === 11000) {
+      throw invalidField('code', 'An add-on with this code already exists.')
+    }
+    throw error
+  }
+}
+
+export async function changeAddon(
+  ctx: AccessContext,
+  id: string,
+  input: UpdateAddonBody,
+): Promise<AddonResource> {
+  const existing = await loadAccessible(ctx, id)
+  assertOrganizationWideAccess(ctx, existing.organizationId)
+
+  const category = normalizeCategory(input.category) ?? existing.category
+  const chargeType = normalizeChargeType(input.chargeType) ?? existing.chargeType
+
+  if (category === ADDON_CATEGORIES.PROTECTION && chargeType !== ADDON_CHARGE_TYPES.NONE) {
+    throw invalidField('chargeType', 'Protection plans do not collect a separate fee here.')
+  }
+
+  if (existing.isSystem && input.category && category !== existing.category) {
+    throw invalidField('category', 'System add-ons keep their category.')
+  }
+
+  const updated = await updateAddon(id, existing.organizationId, {
+    name: input.name,
+    nameAr: input.nameAr,
+    category: existing.isSystem ? undefined : input.category ? category : undefined,
+    chargeType: existing.isSystem && existing.category === ADDON_CATEGORIES.PROTECTION
+      ? undefined
+      : input.chargeType
+        ? chargeType
+        : undefined,
+    includesProtection:
+      category === ADDON_CATEGORIES.EXTRA ? input.includesProtection : false,
+    defaultFee: input.defaultFee,
+    showOnContract: input.showOnContract,
+    sortOrder: input.sortOrder,
+    status: input.status ? toEntityStatus(input.status) : undefined,
+  })
+  if (!updated) throw notFound('Add-on was not found.')
+  return toResource(updated)
+}

@@ -34,6 +34,7 @@ describe('contract types and lifecycle', () => {
     assert.equal(isDraftType(CONTRACT_TYPES.BORROW, CONTRACT_STATUSES.DRAFT), false)
     assert.equal(requiredCustomerType(CONTRACT_TYPES.B2C), 'INDIVIDUAL')
     assert.equal(requiredCustomerType(CONTRACT_TYPES.B2B), 'CORPORATE')
+    assert.equal(requiredCustomerType(CONTRACT_TYPES.LPO), 'CORPORATE')
     assert.equal(requiredCustomerType(CONTRACT_TYPES.BORROW), undefined)
   })
 

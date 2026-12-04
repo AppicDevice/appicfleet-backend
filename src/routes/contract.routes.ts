@@ -9,6 +9,9 @@ import {
   convertFromBookingHandler,
   createContractHandler,
   documentOcrHandler,
+  mulkiyaOcrHandler,
+  vatCertificateOcrHandler,
+  tradeLicenseOcrHandler,
   downloadContractDocumentHandler,
   extendContractHandler,
   getContractHandler,
@@ -36,6 +39,9 @@ import { idParamsSchema } from '../validations/common.validation.js'
 import {
   amendPricingBodySchema,
   contractDocumentOcrBodySchema,
+  mulkiyaOcrBodySchema,
+  vatCertificateOcrBodySchema,
+  tradeLicenseOcrBodySchema,
   createContractBodySchema,
   contractDocumentParamsSchema,
   contractStatsQuerySchema,
@@ -70,6 +76,24 @@ contractRouter.post(
   requirePermission(PERMISSIONS.CONTRACT_VIEW),
   validate({ body: contractDocumentOcrBodySchema }),
   documentOcrHandler,
+)
+contractRouter.post(
+  '/mulkiya-ocr',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  validate({ body: mulkiyaOcrBodySchema }),
+  mulkiyaOcrHandler,
+)
+contractRouter.post(
+  '/vat-certificate-ocr',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  validate({ body: vatCertificateOcrBodySchema }),
+  vatCertificateOcrHandler,
+)
+contractRouter.post(
+  '/trade-license-ocr',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  validate({ body: tradeLicenseOcrBodySchema }),
+  tradeLicenseOcrHandler,
 )
 contractRouter.post('/', requirePermission(PERMISSIONS.CONTRACT_CREATE), validate({ body: createContractBodySchema }), createContractHandler)
 contractRouter.post(

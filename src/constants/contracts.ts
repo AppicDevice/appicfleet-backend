@@ -2,6 +2,7 @@
 export const CONTRACT_TYPES = {
   B2C: 'B2C',
   B2B: 'B2B',
+  LPO: 'LPO',
   BORROW: 'BORROW',
   OLD_CONTRACT: 'OLD_CONTRACT',
   DRAFT_B2C: 'DRAFT_B2C',

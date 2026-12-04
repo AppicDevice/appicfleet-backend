@@ -20,6 +20,13 @@ export function isLargeJsonUpload(method: string, path: string): boolean {
     if (path.includes('/customers/') && path.endsWith('/documents')) return true
     if (path.includes('/contracts/') && path.endsWith('/documents')) return true
     if (path.endsWith('/contracts/document-ocr') || path.endsWith('/document-ocr')) return true
+    if (path.endsWith('/contracts/mulkiya-ocr') || path.endsWith('/mulkiya-ocr')) return true
+    if (path.endsWith('/contracts/vat-certificate-ocr') || path.endsWith('/vat-certificate-ocr')) {
+      return true
+    }
+    if (path.endsWith('/contracts/trade-license-ocr') || path.endsWith('/trade-license-ocr')) {
+      return true
+    }
     if (path.includes('/employees/') && path.endsWith('/documents')) return true
     if (path.includes('/vehicles/') && path.endsWith('/photo')) return true
     // Supplier create may include a VAT certificate data URL.

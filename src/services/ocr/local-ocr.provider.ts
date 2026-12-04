@@ -90,6 +90,54 @@ export async function recognizeReceiptText(bytes: Buffer): Promise<string> {
   return `${primary}\n${usefulSoft.join('\n')}`
 }
 
+/** Full dual-pass OCR text for bilingual cards (Mulkiya / vehicle licence). */
+export async function recognizeCardText(bytes: Buffer): Promise<string> {
+  const primary = await recognizeText(bytes, '6', 'full')
+  const soft = await recognizeText(bytes, '4', 'soft').catch(() => '')
+  if (!soft || soft === primary) return primary
+  const seen = new Set(
+    primary
+      .split(/\n/)
+      .map((line) => line.trim().toLowerCase())
+      .filter(Boolean),
+  )
+  const extra = soft
+    .split(/\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !seen.has(line.toLowerCase()))
+  if (extra.length === 0) return primary
+  return `${primary}\n${extra.join('\n')}`
+}
+
+/**
+ * FTA VAT certificate OCR — prefer the clean English pass.
+ * Soft-pass lines are kept only when they look like English TRN / company / address rows
+ * (Arabic misreads as Latin garbage must not pollute company name / address).
+ */
+export async function recognizeCertificateText(bytes: Buffer): Promise<string> {
+  const primary = await recognizeText(bytes, '6', 'full')
+  const soft = await recognizeText(bytes, '4', 'soft').catch(() => '')
+  if (!soft || soft === primary) return primary
+  const seen = new Set(
+    primary
+      .split(/\n/)
+      .map((line) => line.trim().toLowerCase())
+      .filter(Boolean),
+  )
+  const extra = soft
+    .split(/\n/)
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line || seen.has(line.toLowerCase())) return false
+      if (/[\u0600-\u06FF]/.test(line)) return false
+      return /trn|tax\s*registration|legal\s*name|registered\s*address|l\.?l\.?c|rental|building|dubai|ras\s*al|kharbash|\+971|\d{15}|license\s*no|licence\s*no|expiry|commercial\s*license|issue\s*date|register\s*no/i.test(
+        line,
+      )
+    })
+  if (extra.length === 0) return primary
+  return `${primary}\n${extra.join('\n')}`
+}
+
 function classifyHintOrFilename(input: OcrInput): CustomerDocumentType | null {
   const haystack = `${input.documentTypeHint} ${input.filename}`.toLowerCase()
   if (/emirates/.test(haystack)) return CUSTOMER_DOCUMENT_TYPES.EMIRATES_ID
