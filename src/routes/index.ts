@@ -44,6 +44,8 @@ import {
   workOrderRouter,
 } from './procurement.routes.js'
 import { permissionRouter, roleRouter } from './role.routes.js'
+import { configurationRouter } from './configuration.routes.js'
+import { platformRouter } from './platform.routes.js'
 import { userRouter } from './user.routes.js'
 import { vehicleRouter } from './vehicle.routes.js'
 
@@ -59,6 +61,8 @@ v1.use('/branches', branchRouter)
 v1.use('/addons', addonRouter)
 v1.use('/roles', roleRouter)
 v1.use('/permissions', permissionRouter)
+v1.use('/configuration', configurationRouter)
+v1.use('/platform', platformRouter)
 v1.use('/vehicles', vehicleRouter)
 v1.use('/customers', customerRouter)
 v1.use('/bookings', bookingRouter)

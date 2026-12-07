@@ -39,6 +39,7 @@ export type JournalType = (typeof JOURNAL_TYPES)[keyof typeof JOURNAL_TYPES]
 
 export const JOURNAL_STATUSES = {
   DRAFT: 'DRAFT',
+  PENDING_APPROVAL: 'PENDING_APPROVAL',
   POSTED: 'POSTED',
   REVERSED: 'REVERSED',
   CANCELLED: 'CANCELLED',
@@ -51,6 +52,146 @@ export const PERIOD_STATUSES = {
   LOCKED: 'LOCKED',
 } as const
 export type PeriodStatus = (typeof PERIOD_STATUSES)[keyof typeof PERIOD_STATUSES]
+
+/** D003 — sensitive journals above this debit total require approval before posting. */
+export const JOURNAL_APPROVAL_THRESHOLD = '10000.00'
+
+export const JOURNAL_APPROVAL_STATUSES = {
+  PENDING: 'PENDING',
+  APPROVED: 'APPROVED',
+  REJECTED: 'REJECTED',
+} as const
+export type JournalApprovalStatus =
+  (typeof JOURNAL_APPROVAL_STATUSES)[keyof typeof JOURNAL_APPROVAL_STATUSES]
+
+/** Journal types that always require approval (D003). */
+export const SENSITIVE_JOURNAL_TYPES = [
+  'ADJUSTMENT',
+  'OPENING_BALANCE',
+  'REVERSAL',
+] as const
+
+export const REVENUE_SCHEDULE_STATUSES = {
+  DRAFT: 'DRAFT',
+  ACTIVE: 'ACTIVE',
+  COMPLETED: 'COMPLETED',
+  CANCELLED: 'CANCELLED',
+} as const
+export type RevenueScheduleStatus =
+  (typeof REVENUE_SCHEDULE_STATUSES)[keyof typeof REVENUE_SCHEDULE_STATUSES]
+
+export const CLOSE_RUN_STATUSES = {
+  DRAFT: 'DRAFT',
+  IN_PROGRESS: 'IN_PROGRESS',
+  PENDING_APPROVAL: 'PENDING_APPROVAL',
+  APPROVED: 'APPROVED',
+  COMPLETED: 'COMPLETED',
+  CANCELLED: 'CANCELLED',
+} as const
+export type CloseRunStatus = (typeof CLOSE_RUN_STATUSES)[keyof typeof CLOSE_RUN_STATUSES]
+
+export const RECONCILIATION_TYPES = {
+  BANK: 'BANK',
+  ACCOUNTS_RECEIVABLE: 'ACCOUNTS_RECEIVABLE',
+  ACCOUNTS_PAYABLE: 'ACCOUNTS_PAYABLE',
+  SUBLEDGER: 'SUBLEDGER',
+} as const
+export type ReconciliationType =
+  (typeof RECONCILIATION_TYPES)[keyof typeof RECONCILIATION_TYPES]
+
+export const RECONCILIATION_STATUSES = {
+  OPEN: 'OPEN',
+  MATCHED: 'MATCHED',
+  VARIANCE: 'VARIANCE',
+} as const
+
+export const CLOSE_CHECKLIST_CODES = [
+  'BANK_RECONCILED',
+  'AR_RECONCILED',
+  'AP_RECONCILED',
+  'TRIAL_BALANCE_BALANCED',
+  'ACCRUALS_POSTED',
+] as const
+
+/** D005 — depreciation methods (no fixed 1824-day denominator). */
+export const DEPRECIATION_METHODS = {
+  STRAIGHT_LINE: 'STRAIGHT_LINE',
+  DECLINING_BALANCE: 'DECLINING_BALANCE',
+} as const
+export type DepreciationMethod = (typeof DEPRECIATION_METHODS)[keyof typeof DEPRECIATION_METHODS]
+
+export const FIXED_ASSET_STATUSES = {
+  DRAFT: 'DRAFT',
+  ACTIVE: 'ACTIVE',
+  FULLY_DEPRECIATED: 'FULLY_DEPRECIATED',
+  DISPOSED: 'DISPOSED',
+} as const
+export type FixedAssetStatus = (typeof FIXED_ASSET_STATUSES)[keyof typeof FIXED_ASSET_STATUSES]
+
+export const DEPRECIATION_RUN_STATUSES = {
+  POSTED: 'POSTED',
+  CANCELLED: 'CANCELLED',
+} as const
+
+/** D006 — ownership / financing agreement kinds. */
+export const FINANCE_AGREEMENT_TYPES = {
+  OWNED: 'OWNED',
+  BORROWED: 'BORROWED',
+  FINANCED: 'FINANCED',
+  LEASED: 'LEASED',
+  INVESTOR: 'INVESTOR',
+} as const
+export type FinanceAgreementType =
+  (typeof FINANCE_AGREEMENT_TYPES)[keyof typeof FINANCE_AGREEMENT_TYPES]
+
+export const FINANCE_AGREEMENT_STATUSES = {
+  DRAFT: 'DRAFT',
+  ACTIVE: 'ACTIVE',
+  CLOSED: 'CLOSED',
+  CANCELLED: 'CANCELLED',
+} as const
+export type FinanceAgreementStatus =
+  (typeof FINANCE_AGREEMENT_STATUSES)[keyof typeof FINANCE_AGREEMENT_STATUSES]
+
+export const INVESTOR_INTEREST_STATUSES = {
+  ACTIVE: 'ACTIVE',
+  CLOSED: 'CLOSED',
+} as const
+
+/** D001 — one ledger per legal entity. */
+export const LEDGER_STATUSES = {
+  ACTIVE: 'ACTIVE',
+  INACTIVE: 'INACTIVE',
+  ARCHIVED: 'ARCHIVED',
+} as const
+export type LedgerStatus = (typeof LEDGER_STATUSES)[keyof typeof LEDGER_STATUSES]
+
+export const ARCHITECTURE_ACTIONS = {
+  PROVISION: 'provision',
+  UPDATE: 'update',
+  SET_BRANCH_DIMENSION: 'set-branch-dimension',
+  VALIDATE_SCOPE: 'validate-scope',
+} as const
+export type ArchitectureAction =
+  (typeof ARCHITECTURE_ACTIONS)[keyof typeof ARCHITECTURE_ACTIONS]
+
+/** D002 — account lifecycle for hybrid COA. */
+export const ACCOUNT_STATUSES = {
+  ACTIVE: 'ACTIVE',
+  ARCHIVED: 'ARCHIVED',
+} as const
+export type AccountStatus = (typeof ACCOUNT_STATUSES)[keyof typeof ACCOUNT_STATUSES]
+
+/** D002 — allowlisted chart-of-accounts commands. */
+export const CHART_ACTIONS = {
+  CREATE_CUSTOM: 'create-custom',
+  UPDATE: 'update',
+  ARCHIVE: 'archive',
+  RESTORE: 'restore',
+  SEED: 'seed',
+  UPSERT_MAPPING: 'upsert-mapping',
+} as const
+export type ChartAction = (typeof CHART_ACTIONS)[keyof typeof CHART_ACTIONS]
 
 /** Configurable system account roles — never hard-code account ObjectIds in business logic. */
 export const ACCOUNT_ROLES = {
@@ -70,8 +211,33 @@ export const ACCOUNT_ROLES = {
   SALARY_EXPENSE: 'SALARY_EXPENSE',
   EMPLOYER_CONTRIBUTION_EXPENSE: 'EMPLOYER_CONTRIBUTION_EXPENSE',
   PAYROLL_PAYABLE: 'PAYROLL_PAYABLE',
+  /** D005 */
+  VEHICLE_ASSET: 'VEHICLE_ASSET',
+  ACCUMULATED_DEPRECIATION: 'ACCUMULATED_DEPRECIATION',
+  DEPRECIATION_EXPENSE: 'DEPRECIATION_EXPENSE',
+  /** D006 */
+  FINANCE_LIABILITY: 'FINANCE_LIABILITY',
+  INTEREST_EXPENSE: 'INTEREST_EXPENSE',
+  /** D041 — equity offset for opening-balance journals. */
+  OPENING_EQUITY: 'OPENING_EQUITY',
 } as const
 export type AccountRole = (typeof ACCOUNT_ROLES)[keyof typeof ACCOUNT_ROLES]
+
+/** D041 — recurring journal template lifecycle. */
+export const RECURRING_JOURNAL_STATUSES = {
+  ACTIVE: 'ACTIVE',
+  PAUSED: 'PAUSED',
+  CANCELLED: 'CANCELLED',
+} as const
+export type RecurringJournalStatus =
+  (typeof RECURRING_JOURNAL_STATUSES)[keyof typeof RECURRING_JOURNAL_STATUSES]
+
+export const RECURRING_JOURNAL_FREQUENCIES = {
+  MONTHLY: 'MONTHLY',
+  PERIOD_END: 'PERIOD_END',
+} as const
+export type RecurringJournalFrequency =
+  (typeof RECURRING_JOURNAL_FREQUENCIES)[keyof typeof RECURRING_JOURNAL_FREQUENCIES]
 
 export const SOURCE_MODULES = {
   MANUAL: 'MANUAL',
@@ -120,6 +286,20 @@ export const DEFAULT_CHART_SEED: ReadonlyArray<{
     parentCode: '1000',
     role: ACCOUNT_ROLES.TOLL_RECOVERY_RECEIVABLE,
   },
+  {
+    code: '1500',
+    name: 'Vehicles',
+    accountType: ACCOUNT_TYPES.ASSET,
+    parentCode: '1000',
+    role: ACCOUNT_ROLES.VEHICLE_ASSET,
+  },
+  {
+    code: '1510',
+    name: 'Accumulated Depreciation',
+    accountType: ACCOUNT_TYPES.ASSET,
+    parentCode: '1000',
+    role: ACCOUNT_ROLES.ACCUMULATED_DEPRECIATION,
+  },
   { code: '2000', name: 'Liabilities', accountType: ACCOUNT_TYPES.LIABILITY },
   {
     code: '2100',
@@ -143,6 +323,13 @@ export const DEFAULT_CHART_SEED: ReadonlyArray<{
     role: ACCOUNT_ROLES.REFUND_LIABILITY,
   },
   { code: '3000', name: 'Equity', accountType: ACCOUNT_TYPES.EQUITY },
+  {
+    code: '3100',
+    name: 'Opening Balance Equity',
+    accountType: ACCOUNT_TYPES.EQUITY,
+    parentCode: '3000',
+    role: ACCOUNT_ROLES.OPENING_EQUITY,
+  },
   { code: '4000', name: 'Revenue', accountType: ACCOUNT_TYPES.REVENUE },
   {
     code: '4100',
@@ -193,6 +380,27 @@ export const DEFAULT_CHART_SEED: ReadonlyArray<{
     accountType: ACCOUNT_TYPES.LIABILITY,
     parentCode: '2000',
     role: ACCOUNT_ROLES.PAYROLL_PAYABLE,
+  },
+  {
+    code: '2500',
+    name: 'Vehicle Finance Liability',
+    accountType: ACCOUNT_TYPES.LIABILITY,
+    parentCode: '2000',
+    role: ACCOUNT_ROLES.FINANCE_LIABILITY,
+  },
+  {
+    code: '5300',
+    name: 'Depreciation Expense',
+    accountType: ACCOUNT_TYPES.EXPENSE,
+    parentCode: '5000',
+    role: ACCOUNT_ROLES.DEPRECIATION_EXPENSE,
+  },
+  {
+    code: '5400',
+    name: 'Interest Expense',
+    accountType: ACCOUNT_TYPES.EXPENSE,
+    parentCode: '5000',
+    role: ACCOUNT_ROLES.INTEREST_EXPENSE,
   },
   {
     code: '9900',

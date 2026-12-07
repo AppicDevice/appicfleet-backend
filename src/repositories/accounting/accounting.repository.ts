@@ -1,6 +1,8 @@
 import type { FilterQuery, SortOrder } from 'mongoose'
 import {
+  ACCOUNT_STATUSES,
   type AccountRole,
+  type AccountStatus,
   type AccountType,
   type JournalStatus,
   type JournalType,
@@ -72,6 +74,7 @@ export async function listAccountingStatusEvents(entityType: string, entityId: s
 }
 
 function toAccount(doc: Lean) {
+  const status = (doc.status ? String(doc.status) : doc.isActive === false ? ACCOUNT_STATUSES.ARCHIVED : ACCOUNT_STATUSES.ACTIVE) as AccountStatus
   return {
     id: doc._id.toString(),
     organizationId: sid(doc.organizationId),
@@ -85,7 +88,10 @@ function toAccount(doc: Lean) {
     currency: doc.currency ? String(doc.currency) : undefined,
     isSystem: Boolean(doc.isSystem),
     systemRole: doc.systemRole ? String(doc.systemRole) : undefined,
-    isActive: Boolean(doc.isActive),
+    isPostable: doc.isPostable === undefined ? true : Boolean(doc.isPostable),
+    status,
+    isActive: status === ACCOUNT_STATUSES.ACTIVE && Boolean(doc.isActive !== false),
+    version: Number(doc.version ?? 1),
     createdBy: sid(doc.createdBy),
     updatedBy: doc.updatedBy ? sid(doc.updatedBy) : undefined,
     createdAt: doc.createdAt as Date,
@@ -94,10 +100,17 @@ function toAccount(doc: Lean) {
 }
 export type GlAccountRecord = ReturnType<typeof toAccount>
 
-export async function insertAccount(input: Omit<GlAccountRecord, 'id' | 'createdAt' | 'updatedAt'>) {
+export async function insertAccount(
+  input: Omit<GlAccountRecord, 'id' | 'createdAt' | 'updatedAt' | 'version'> & { version?: number },
+) {
   try {
+    const status = input.status ?? (input.isActive === false ? ACCOUNT_STATUSES.ARCHIVED : ACCOUNT_STATUSES.ACTIVE)
     const doc = await GlAccount.create({
       ...input,
+      status,
+      isActive: status === ACCOUNT_STATUSES.ACTIVE,
+      isPostable: input.isPostable !== false,
+      version: input.version ?? 1,
       organizationId: oid(input.organizationId),
       legalEntityId: oid(input.legalEntityId),
       parentAccountId: oid(input.parentAccountId),
@@ -134,18 +147,51 @@ export async function findAccountByRole(organizationId: string, role: AccountRol
 export async function updateAccount(id: string, patch: Record<string, unknown>) {
   const objectId = toObjectId(id)
   if (!objectId) return null
+  const $set: Record<string, unknown> = {
+    ...patch,
+    parentAccountId:
+      patch.parentAccountId
+        ? oid(String(patch.parentAccountId))
+        : patch.parentAccountId === null
+          ? null
+          : undefined,
+    updatedBy: patch.updatedBy ? oid(String(patch.updatedBy)) : undefined,
+  }
+  if (patch.status !== undefined) {
+    $set.isActive = patch.status === ACCOUNT_STATUSES.ACTIVE
+  } else if (patch.isActive !== undefined) {
+    $set.status = patch.isActive ? ACCOUNT_STATUSES.ACTIVE : ACCOUNT_STATUSES.ARCHIVED
+  }
+  if (patch.version !== undefined) {
+    $set.version = Number(patch.version)
+  } else {
+    delete $set.version
+  }
   const doc = await GlAccount.findByIdAndUpdate(
     objectId,
     {
-      $set: {
-        ...patch,
-        parentAccountId: patch.parentAccountId ? oid(String(patch.parentAccountId)) : patch.parentAccountId === null ? null : undefined,
-        updatedBy: patch.updatedBy ? oid(String(patch.updatedBy)) : undefined,
-      },
+      $set,
+      ...(patch.version === undefined ? { $inc: { version: 1 } } : {}),
     },
     { returnDocument: 'after' },
   ).lean()
   return doc ? toAccount(doc as Lean) : null
+}
+
+export async function countChildAccounts(parentAccountId: string): Promise<number> {
+  const objectId = toObjectId(parentAccountId)
+  if (!objectId) return 0
+  return GlAccount.countDocuments({ parentAccountId: objectId })
+}
+
+export async function listChildAccountIds(organizationId: string): Promise<Map<string, number>> {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return new Map()
+  const rows = await GlAccount.aggregate<{ _id: { toString(): string }; count: number }>([
+    { $match: { organizationId: orgId, parentAccountId: { $ne: null } } },
+    { $group: { _id: '$parentAccountId', count: { $sum: 1 } } },
+  ])
+  return new Map(rows.map((row) => [row._id.toString(), row.count]))
 }
 
 export async function listAccounts(input: {
@@ -334,6 +380,11 @@ function toJournal(doc: Lean) {
     reversalOfJournalId: doc.reversalOfJournalId ? sid(doc.reversalOfJournalId) : undefined,
     reversalReason: doc.reversalReason ? String(doc.reversalReason) : undefined,
     cancelledReason: doc.cancelledReason ? String(doc.cancelledReason) : undefined,
+    requiresApproval: Boolean(doc.requiresApproval),
+    approvalId: doc.approvalId ? sid(doc.approvalId) : undefined,
+    approvedAt: doc.approvedAt as Date | undefined,
+    approvedBy: doc.approvedBy ? sid(doc.approvedBy) : undefined,
+    rejectionReason: doc.rejectionReason ? String(doc.rejectionReason) : undefined,
     createdBy: sid(doc.createdBy),
     updatedBy: doc.updatedBy ? sid(doc.updatedBy) : undefined,
     createdAt: doc.createdAt as Date,
@@ -476,6 +527,9 @@ export async function transitionJournal(
   if (!objectId) return null
   const set: Record<string, unknown> = { status: to, ...meta }
   if (meta.postedBy) set.postedBy = oid(String(meta.postedBy))
+  if (meta.approvedBy) set.approvedBy = oid(String(meta.approvedBy))
+  if (meta.approvalId) set.approvalId = oid(String(meta.approvalId))
+  if (meta.updatedBy) set.updatedBy = oid(String(meta.updatedBy))
   if (meta.reversedJournalId) set.reversedJournalId = oid(String(meta.reversedJournalId))
   if (meta.reversalOfJournalId) set.reversalOfJournalId = oid(String(meta.reversalOfJournalId))
   if (meta.fiscalPeriodId) set.fiscalPeriodId = oid(String(meta.fiscalPeriodId))
@@ -567,6 +621,29 @@ export async function applyPeriodBalanceDeltas(
   }
 }
 
+/** Period balances for one account across many periods (D041 opening balance carry-forward). */
+export async function listAccountBalancesAcrossPeriods(
+  organizationId: string,
+  accountId: string,
+  fiscalPeriodIds: string[],
+) {
+  const orgId = toObjectId(organizationId)
+  const accId = toObjectId(accountId)
+  const periodIds = fiscalPeriodIds.map((id) => toObjectId(id)).filter(Boolean)
+  if (!orgId || !accId || periodIds.length === 0) return []
+  const docs = await AccountBalance.find({
+    organizationId: orgId,
+    accountId: accId,
+    fiscalPeriodId: { $in: periodIds },
+  }).lean()
+  return docs.map((doc) => ({
+    accountId: sid(doc.accountId),
+    fiscalPeriodId: sid(doc.fiscalPeriodId),
+    periodDebit: String(doc.periodDebit),
+    periodCredit: String(doc.periodCredit),
+  }))
+}
+
 export async function listPeriodBalances(organizationId: string, fiscalPeriodId: string, legalEntityId?: string) {
   const orgId = toObjectId(organizationId)
   const periodId = toObjectId(fiscalPeriodId)
@@ -636,43 +713,150 @@ export async function listLedgerLines(input: {
   }
 }
 
+function toAccountMapping(doc: Lean) {
+  return {
+    id: doc._id.toString(),
+    organizationId: sid(doc.organizationId),
+    legalEntityId: sid(doc.legalEntityId),
+    role: String(doc.role) as AccountRole,
+    accountId: sid(doc.accountId),
+    effectiveFrom: doc.effectiveFrom as Date,
+    effectiveTo: doc.effectiveTo ? (doc.effectiveTo as Date) : undefined,
+    version: Number(doc.version ?? 1),
+    updatedBy: sid(doc.updatedBy),
+    createdAt: doc.createdAt as Date,
+    updatedAt: doc.updatedAt as Date,
+  }
+}
+export type AccountMappingRecord = ReturnType<typeof toAccountMapping>
+
+/**
+ * D002 effective mapping: close the open mapping (if any) and open a new version.
+ * Idempotent when the open mapping already points at the same account.
+ */
 export async function upsertAccountMapping(input: {
   organizationId: string
   legalEntityId: string
   role: AccountRole
   accountId: string
   updatedBy: string
-}) {
-  const doc = await AccountMapping.findOneAndUpdate(
-    {
-      organizationId: oid(input.organizationId),
-      legalEntityId: oid(input.legalEntityId),
-      role: input.role,
-    },
-    {
-      $set: {
-        accountId: oid(input.accountId),
-        updatedBy: oid(input.updatedBy),
+  effectiveFrom?: Date
+}): Promise<AccountMappingRecord> {
+  const orgId = oid(input.organizationId)
+  const leId = oid(input.legalEntityId)
+  const accountId = oid(input.accountId)
+  const actorId = oid(input.updatedBy)
+  if (!orgId || !leId || !accountId || !actorId) {
+    throw new Error('Invalid account mapping identifiers.')
+  }
+
+  const effectiveFrom = input.effectiveFrom ?? new Date()
+  const open = await AccountMapping.findOne({
+    organizationId: orgId,
+    legalEntityId: leId,
+    role: input.role,
+    effectiveTo: null,
+  }).lean()
+
+  if (open && sid((open as Lean).accountId) === input.accountId) {
+    return toAccountMapping(open as Lean)
+  }
+
+  if (open) {
+    const openFrom = (open as Lean).effectiveFrom as Date
+    const closeAt =
+      effectiveFrom.getTime() <= openFrom.getTime()
+        ? new Date(openFrom.getTime() + 1)
+        : effectiveFrom
+    await AccountMapping.updateOne(
+      { _id: (open as Lean)._id },
+      {
+        $set: {
+          effectiveTo: closeAt,
+          updatedBy: actorId,
+        },
+        $inc: { version: 1 },
       },
-    },
-    { upsert: true, returnDocument: 'after' },
-  ).lean()
-  return doc
+    )
+  }
+
+  try {
+    const doc = await AccountMapping.create({
+      organizationId: orgId,
+      legalEntityId: leId,
+      role: input.role,
+      accountId,
+      effectiveFrom,
+      effectiveTo: null,
+      version: open ? Number((open as Lean).version ?? 1) + 1 : 1,
+      updatedBy: actorId,
+    })
+    return toAccountMapping(doc.toObject() as Lean)
+  } catch (error) {
+    rethrowDatabaseError(error, 'Account mapping could not be saved.')
+  }
 }
 
-export async function listAccountMappings(organizationId: string, legalEntityId: string) {
+export async function listAccountMappings(
+  organizationId: string,
+  legalEntityId: string,
+  options?: { asOf?: Date; includeHistory?: boolean },
+): Promise<AccountMappingRecord[]> {
   const orgId = toObjectId(organizationId)
   const leId = toObjectId(legalEntityId)
   if (!orgId || !leId) return []
-  return AccountMapping.find({ organizationId: orgId, legalEntityId: leId }).lean()
+  const asOf = options?.asOf ?? new Date()
+  const filter: FilterQuery<unknown> = { organizationId: orgId, legalEntityId: leId }
+  if (!options?.includeHistory) {
+    filter.$and = [
+      {
+        $or: [
+          { effectiveFrom: { $exists: false } },
+          { effectiveFrom: null },
+          { effectiveFrom: { $lte: asOf } },
+        ],
+      },
+      {
+        $or: [{ effectiveTo: null }, { effectiveTo: { $exists: false } }, { effectiveTo: { $gt: asOf } }],
+      },
+    ]
+  }
+  const docs = await AccountMapping.find(filter).sort({ role: 1, effectiveFrom: -1 }).lean()
+  return docs.map((doc) =>
+    toAccountMapping({
+      ...(doc as Lean),
+      effectiveFrom: (doc as Lean).effectiveFrom ?? (doc as Lean).createdAt ?? asOf,
+    } as Lean),
+  )
 }
 
-export async function findMappedAccountId(organizationId: string, legalEntityId: string, role: AccountRole) {
+export async function findMappedAccountId(
+  organizationId: string,
+  legalEntityId: string,
+  role: AccountRole,
+  asOf: Date = new Date(),
+) {
   const orgId = toObjectId(organizationId)
   const leId = toObjectId(legalEntityId)
   if (!orgId || !leId) return null
-  const mapping = await AccountMapping.findOne({ organizationId: orgId, legalEntityId: leId, role }).lean()
+  const mapping = await AccountMapping.findOne({
+    organizationId: orgId,
+    legalEntityId: leId,
+    role,
+    effectiveFrom: { $lte: asOf },
+    $or: [{ effectiveTo: null }, { effectiveTo: { $gt: asOf } }],
+  })
+    .sort({ effectiveFrom: -1 })
+    .lean()
   if (mapping?.accountId) return sid(mapping.accountId)
+  // Legacy rows created before effective dating may lack effectiveFrom.
+  const legacy = await AccountMapping.findOne({
+    organizationId: orgId,
+    legalEntityId: leId,
+    role,
+    effectiveFrom: { $exists: false },
+  }).lean()
+  if (legacy?.accountId) return sid(legacy.accountId)
   const byRole = await findAccountByRole(organizationId, role)
   return byRole?.id ?? null
 }

@@ -16,5 +16,9 @@ export interface IAuditEvent {
   metadata: Record<string, unknown>
   ip?: string
   userAgent?: string
+  /** D080 — previous event hash in the org (or global) chain. */
+  previousHash?: string | null
+  /** D080 — sha256 integrity digest for this event. */
+  integrityHash?: string
   createdAt: Date
 }

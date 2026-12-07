@@ -15,6 +15,8 @@ const auditEventSchema = new Schema<IAuditEvent>(
     metadata: { type: Schema.Types.Mixed, default: {} },
     ip: { type: String, trim: true, maxlength: 64 },
     userAgent: { type: String, trim: true, maxlength: 256 },
+    previousHash: { type: String, trim: true, maxlength: 64, default: null },
+    integrityHash: { type: String, trim: true, maxlength: 64, default: null },
   },
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'audit_events', minimize: false },
 )
@@ -24,5 +26,6 @@ auditEventSchema.index({ actorUserId: 1, createdAt: -1 })
 auditEventSchema.index({ action: 1, createdAt: -1 })
 auditEventSchema.index({ entityType: 1, entityId: 1 })
 auditEventSchema.index({ requestId: 1 }, { sparse: true })
+auditEventSchema.index({ integrityHash: 1 }, { sparse: true })
 
 export const AuditEvent = model<IAuditEvent>('AuditEvent', auditEventSchema)

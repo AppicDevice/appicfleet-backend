@@ -102,3 +102,28 @@ export async function revokePresentedRefreshToken(input: {
 
   await RefreshToken.updateOne({ _id: currentId }, { $set: { revokedAt: new Date() } })
 }
+
+/** D092 — list refresh sessions for revocation UI (token hashes never exposed). */
+export async function listRefreshSessions(userId: string) {
+  const id = asObjectId(userId)
+  if (!id) return []
+  const docs = await RefreshToken.find({ userId: id }).sort({ createdAt: -1 }).limit(50).lean()
+  return docs.map((doc) => ({
+    id: doc._id.toString(),
+    createdAt: doc.createdAt ? doc.createdAt.toISOString() : new Date().toISOString(),
+    expiresAt: doc.expiresAt.toISOString(),
+    revokedAt: doc.revokedAt ? doc.revokedAt.toISOString() : null,
+    active: !doc.revokedAt && doc.expiresAt.getTime() > Date.now(),
+  }))
+}
+
+export async function revokeRefreshSession(userId: string, sessionId: string): Promise<boolean> {
+  const userObjectId = asObjectId(userId)
+  const sessionObjectId = asObjectId(sessionId)
+  if (!userObjectId || !sessionObjectId) return false
+  const result = await RefreshToken.updateOne(
+    { _id: sessionObjectId, userId: userObjectId, revokedAt: null },
+    { $set: { revokedAt: new Date() } },
+  )
+  return result.modifiedCount === 1
+}

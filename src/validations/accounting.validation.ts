@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   ACCOUNT_ROLES,
   ACCOUNT_SORT_FIELDS,
+  ACCOUNT_STATUSES,
   ACCOUNT_TYPES,
   JOURNAL_SORT_FIELDS,
   JOURNAL_STATUSES,
@@ -22,6 +23,11 @@ const sourceModuleInput = enumInput(Object.values(SOURCE_MODULES))
 export const listAccountsQuerySchema = paginationQuerySchema.extend({
   organizationId: objectIdSchema.optional(),
   accountType: accountTypeInput.optional(),
+  status: enumInput(Object.values(ACCOUNT_STATUSES)).optional(),
+  isPostable: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => (value === undefined ? undefined : value === 'true')),
   isActive: z
     .enum(['true', 'false'])
     .optional()
@@ -38,8 +44,7 @@ export const createAccountBodySchema = z.object({
   accountType: accountTypeInput,
   parentAccountId: objectIdSchema.optional(),
   description: optionalText(2000),
-  systemRole: accountRoleInput.optional(),
-  isSystem: z.boolean().optional(),
+  isPostable: z.boolean().optional(),
 })
 
 export const updateAccountBodySchema = z.object({
@@ -47,6 +52,8 @@ export const updateAccountBodySchema = z.object({
   description: optionalText(2000),
   parentAccountId: objectIdSchema.nullable().optional(),
   isActive: z.boolean().optional(),
+  isPostable: z.boolean().optional(),
+  expectedVersion: z.number().int().positive().optional(),
 })
 
 export const seedChartBodySchema = z.object({
@@ -151,11 +158,17 @@ export const mappingBodySchema = z.object({
   legalEntityId: objectIdSchema,
   role: accountRoleInput,
   accountId: objectIdSchema,
+  effectiveFrom: instantSchema.optional(),
 })
 
 export const listMappingsQuerySchema = z.object({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema,
+  asOf: instantSchema.optional(),
+  includeHistory: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => (value === undefined ? undefined : value === 'true')),
 })
 
 export const sourcePostBodySchema = z.object({

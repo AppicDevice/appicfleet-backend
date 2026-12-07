@@ -25,7 +25,10 @@ export function toAccountResource(account: GlAccountRecord) {
     currency: account.currency,
     isSystem: account.isSystem,
     systemRole: account.systemRole ? toPublicEnum(account.systemRole) : undefined,
+    isPostable: account.isPostable,
+    status: toPublicEnum(account.status),
     isActive: account.isActive,
+    version: account.version,
     createdAt: account.createdAt.toISOString(),
     updatedAt: account.updatedAt.toISOString(),
   }
@@ -56,6 +59,11 @@ export function toJournalResource(journal: JournalRecord) {
     reversedJournalId: journal.reversedJournalId,
     reversalOfJournalId: journal.reversalOfJournalId,
     reversalReason: journal.reversalReason,
+    requiresApproval: journal.requiresApproval,
+    approvalId: journal.approvalId,
+    approvedAt: iso(journal.approvedAt),
+    approvedBy: journal.approvedBy,
+    rejectionReason: journal.rejectionReason,
     createdAt: journal.createdAt.toISOString(),
     updatedAt: journal.updatedAt.toISOString(),
   }

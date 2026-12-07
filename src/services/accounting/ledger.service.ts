@@ -2,7 +2,9 @@ import { NORMAL_BALANCES, type AccountType } from '../../constants/accounting.js
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 import {
+  listAccountBalancesAcrossPeriods,
   listAllAccounts,
+  listFiscalPeriods,
   listLedgerLines,
   listPeriodBalances,
 } from '../../repositories/accounting/accounting.repository.js'
@@ -164,12 +166,28 @@ export async function getAccountBalanceSummary(
   const periodDebit = mine.reduce((sum, row) => addMoney(sum, normalizeMoney(String(row.periodDebit))), '0.00')
   const periodCredit = mine.reduce((sum, row) => addMoney(sum, normalizeMoney(String(row.periodCredit))), '0.00')
   const movement = signedMovement(account.normalBalance as 'DEBIT' | 'CREDIT', periodDebit, periodCredit)
+
+  // D041 — opening = signed sum of movements in all prior periods for this entity.
+  const allPeriods = await listFiscalPeriods(account.organizationId, period.legalEntityId)
+  const priorIds = allPeriods
+    .filter((row) => row.endDate.getTime() < period.startDate.getTime())
+    .map((row) => row.id)
+  const priorBalances = await listAccountBalancesAcrossPeriods(account.organizationId, account.id, priorIds)
+  const openingBalance = priorBalances.reduce((sum, row) => {
+    const priorMovement = signedMovement(
+      account.normalBalance as 'DEBIT' | 'CREDIT',
+      normalizeMoney(row.periodDebit),
+      normalizeMoney(row.periodCredit),
+    )
+    return addSignedMoney(sum, priorMovement)
+  }, '0.00')
+
   return {
     accountId: account.id,
     fiscalPeriodId: period.id,
-    openingBalance: '0.00',
+    openingBalance,
     periodDebit,
     periodCredit,
-    closingBalance: movement,
+    closingBalance: addSignedMoney(openingBalance, movement),
   }
 }

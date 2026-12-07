@@ -24,6 +24,9 @@ import { migration023CustomerProfileSoftDelete } from './023_customer_profile_so
 import { migration024EmployeeUserSoftDelete } from './024_employee_user_soft_delete.js'
 import { migration025ExpenseSoftDelete } from './025_expense_soft_delete.js'
 import { migration026VendorSupplierFields } from './026_vendor_supplier_fields.js'
+import { migration027AccountingControl } from './027_accounting_control.js'
+import { migration028ConfigurationEngines } from './028_configuration_engines.js'
+import { migration029PlatformFoundation } from './029_platform_foundation.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -57,4 +60,7 @@ export const migrations: readonly MigrationDefinition[] = [
   migration024EmployeeUserSoftDelete,
   migration025ExpenseSoftDelete,
   migration026VendorSupplierFields,
+  migration027AccountingControl,
+  migration028ConfigurationEngines,
+  migration029PlatformFoundation,
 ]

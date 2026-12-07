@@ -13,7 +13,8 @@ const J = JOURNAL_STATUSES
 const P = PERIOD_STATUSES
 
 export const JOURNAL_TRANSITIONS: Readonly<Record<JournalStatus, readonly JournalStatus[]>> = {
-  [J.DRAFT]: [J.POSTED, J.CANCELLED],
+  [J.DRAFT]: [J.PENDING_APPROVAL, J.POSTED, J.CANCELLED],
+  [J.PENDING_APPROVAL]: [J.POSTED, J.DRAFT, J.CANCELLED],
   [J.POSTED]: [J.REVERSED],
   [J.REVERSED]: [],
   [J.CANCELLED]: [],
@@ -22,7 +23,7 @@ export const JOURNAL_TRANSITIONS: Readonly<Record<JournalStatus, readonly Journa
 export const PERIOD_TRANSITIONS: Readonly<Record<PeriodStatus, readonly PeriodStatus[]>> = {
   [P.OPEN]: [P.CLOSED],
   [P.CLOSED]: [P.OPEN, P.LOCKED],
-  [P.LOCKED]: [],
+  [P.LOCKED]: [P.OPEN],
 }
 
 export function canTransitionJournal(from: JournalStatus, to: JournalStatus): boolean {

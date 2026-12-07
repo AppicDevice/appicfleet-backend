@@ -29,7 +29,8 @@ const P = PERIOD_STATUSES
 
 describe('journal status transitions', () => {
   const allowed: Record<JournalStatus, JournalStatus[]> = {
-    [J.DRAFT]: [J.POSTED, J.CANCELLED],
+    [J.DRAFT]: [J.PENDING_APPROVAL, J.POSTED, J.CANCELLED],
+    [J.PENDING_APPROVAL]: [J.POSTED, J.DRAFT, J.CANCELLED],
     [J.POSTED]: [J.REVERSED],
     [J.REVERSED]: [],
     [J.CANCELLED]: [],
@@ -55,10 +56,10 @@ describe('fiscal period transitions', () => {
   const allowed: Record<PeriodStatus, PeriodStatus[]> = {
     [P.OPEN]: [P.CLOSED],
     [P.CLOSED]: [P.OPEN, P.LOCKED],
-    [P.LOCKED]: [],
+    [P.LOCKED]: [P.OPEN],
   }
 
-  it('allows open→closed, closed→open/locked, and denies locked reopen', () => {
+  it('allows open→closed, closed→open/locked, and controlled locked→open unlock', () => {
     for (const from of Object.values(P)) {
       for (const to of Object.values(P)) {
         assert.equal(canTransitionPeriod(from, to), allowed[from].includes(to), `${from} -> ${to}`)

@@ -44,11 +44,13 @@ import { CustomerDuplicateReview } from '../models/customer-duplicate-review.mod
 import { Customer } from '../models/customer.model.js'
 import { BOOKING_SOURCES, BOOKING_STATUSES } from '../constants/bookings.js'
 import { Booking } from '../models/booking.model.js'
+import { REPLACEMENT_STATUSES } from '../constants/contracts.js'
 import {
   Contract,
   ContractCharge,
   ContractExtension,
   ContractHandover,
+  ContractReplacement,
   ContractReturn,
   ContractSignature,
   ContractStatusEvent,
@@ -855,6 +857,7 @@ async function seedDemoContracts(organizationId: Id, branchId: Id): Promise<void
   const completedNumber = 'CT-DEV-005'
   if (!(await Contract.exists({ organizationId, contractNumber: completedNumber }))) {
     const startsAt = plus(-20)
+    const mid = plus(-17)
     const endsAt = plus(-15)
     const contract = await Contract.create({
       organizationId,
@@ -869,19 +872,19 @@ async function seedDemoContracts(organizationId: Id, branchId: Id): Promise<void
         displayName: individual.displayName,
         type: individual.type,
       },
-      currentVehicleId: vehicle._id,
-      currentPlate: vehicle.plateNumber,
+      currentVehicleId: borrowed._id,
+      currentPlate: borrowed.plateNumber,
       startsAt,
       endsAt,
       originalEndsAt: endsAt,
       createdBy: admin._id,
     })
-    const assignment = await VehicleAssignment.create({
+    const previousAssignment = await VehicleAssignment.create({
       vehicleId: vehicle._id,
       organizationId,
       branchId,
       startsAt,
-      endsAt,
+      endsAt: mid,
       plannedEndsAt: endsAt,
       reason: `Contract ${completedNumber}`,
       status: ASSIGNMENT_STATUSES.RELEASED,
@@ -890,10 +893,39 @@ async function seedDemoContracts(organizationId: Id, branchId: Id): Promise<void
       assignmentType: 'CONTRACT',
       vehiclePlate: vehicle.plateNumber,
     })
+    const replacementAssignment = await VehicleAssignment.create({
+      vehicleId: borrowed._id,
+      organizationId,
+      branchId,
+      startsAt: mid,
+      endsAt,
+      plannedEndsAt: endsAt,
+      reason: `Contract ${completedNumber} replacement`,
+      status: ASSIGNMENT_STATUSES.RELEASED,
+      createdBy: admin._id,
+      contractId: contract._id,
+      assignmentType: 'CONTRACT',
+      vehiclePlate: borrowed.plateNumber,
+    })
+    await ContractReplacement.create({
+      contractId: contract._id,
+      organizationId,
+      previousVehicleId: vehicle._id,
+      replacementVehicleId: borrowed._id,
+      previousAssignmentId: previousAssignment._id,
+      replacementAssignmentId: replacementAssignment._id,
+      previousPlate: vehicle.plateNumber,
+      replacementPlate: borrowed.plateNumber,
+      reason: 'Demo permanent replacement',
+      status: REPLACEMENT_STATUSES.COMPLETED,
+      occurredAt: mid,
+      requestedBy: admin._id,
+      approvedBy: admin._id,
+    })
     await ContractHandover.create({
       contractId: contract._id,
       organizationId,
-      assignmentId: assignment._id,
+      assignmentId: previousAssignment._id,
       occurredAt: startsAt,
       mileageKm: 17000,
       fuelPercent: 100,
@@ -904,7 +936,7 @@ async function seedDemoContracts(organizationId: Id, branchId: Id): Promise<void
     await ContractReturn.create({
       contractId: contract._id,
       organizationId,
-      assignmentId: assignment._id,
+      assignmentId: replacementAssignment._id,
       occurredAt: endsAt,
       mileageKm: 17500,
       fuelPercent: 40,
@@ -1161,6 +1193,8 @@ async function main(): Promise<void> {
   await seedDemoBookings(orgA, branchA1)
   await seedDemoContracts(orgA, branchA1)
   await seedDemoFinance(orgA, branchA1)
+  const { seedAccountingDemoData } = await import('./accounting-demo.seed.js')
+  await seedAccountingDemoData()
 
   const orgB = await ensureOrganization('ORG-B', 'Organization B')
   const leB = await ensureLegalEntity(orgB, 'Organization B Trading Ltd', 'Org B Trading')

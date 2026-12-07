@@ -91,7 +91,35 @@ export async function loadAccessContextForUser(user: UserRecord): Promise<Access
   }
 
   const customRoles = user.roleIds.length > 0 ? await findRolesByIds(user.roleIds) : []
-  return buildAccessContext(user, customRoles)
+  const access = buildAccessContext(user, customRoles)
+
+  // D072 — temporary access grants add permissions until expiry / revoke.
+  if (!user.accessAllOrganizations && user.organizationId) {
+    const { listActiveAccessGrantsForUser } = await import(
+      '../../repositories/configuration/configuration.repository.js'
+    )
+    const grants = await listActiveAccessGrantsForUser(user.organizationId, user.id)
+    if (grants.length > 0) {
+      const permissions = new Set(access.permissions)
+      const branchIds = new Set(access.branchIds)
+      const legalEntityIds = new Set(access.legalEntityIds)
+      for (const grant of grants) {
+        for (const key of grant.permissionKeys) {
+          if (isPermission(key)) permissions.add(key)
+        }
+        for (const branchId of grant.branchIds) branchIds.add(branchId)
+        for (const legalEntityId of grant.legalEntityIds) legalEntityIds.add(legalEntityId)
+      }
+      return {
+        ...access,
+        permissions,
+        branchIds: [...branchIds],
+        legalEntityIds: [...legalEntityIds],
+      }
+    }
+  }
+
+  return access
 }
 
 export async function loadAccessContext(userId: string): Promise<AccessContext> {
@@ -234,11 +262,23 @@ export function assertCanGrantPermissions(
   }
 }
 
+/**
+ * Whether the actor is a platform operator (cross-organization scope).
+ * Used for SaaS provisioning rules such as who may create organization admins.
+ */
+export function isPlatformOperator(ctx: AccessContext): boolean {
+  return ctx.accessAllOrganizations
+}
+
 /** Whether the actor may create or assign accounts holding this system role. */
 export function assertCanAssignRole(ctx: AccessContext, role: Role): void {
   // Platform operators are provisioned out of band (seed / database), never through the API.
   if (role === ROLES.SUPER_ADMIN) {
     throw forbidden('This role cannot be assigned through the API.')
+  }
+  // Organization admins are provisioned only by the platform for each tenant.
+  if (role === ROLES.ADMIN && !isPlatformOperator(ctx)) {
+    throw forbidden('Only the platform operator can assign the organization admin role.')
   }
   assertCanGrantPermissions(ctx, SYSTEM_ROLE_PERMISSIONS[role] ?? [])
 }
@@ -246,8 +286,12 @@ export function assertCanAssignRole(ctx: AccessContext, role: Role): void {
 /** Whether the actor may modify an account that currently holds this system role. */
 export function assertCanManageRole(ctx: AccessContext, role: Role): void {
   if (role === ROLES.SUPER_ADMIN) {
-    if (!ctx.accessAllOrganizations) throw forbidden('You do not have permission to manage this account.')
+    if (!isPlatformOperator(ctx)) throw forbidden('You do not have permission to manage this account.')
     return
+  }
+  // Tenant admins must not edit, demote, or remove peer organization admins.
+  if (role === ROLES.ADMIN && !isPlatformOperator(ctx)) {
+    throw forbidden('Only the platform operator can manage organization admin accounts.')
   }
   const missing = (SYSTEM_ROLE_PERMISSIONS[role] ?? []).filter((key: Permission) => !ctx.permissions.has(key))
   if (missing.length > 0) throw forbidden('You do not have permission to manage this account.')

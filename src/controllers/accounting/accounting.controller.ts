@@ -173,6 +173,8 @@ export const listMappingsHandler = asyncHandler(async (req, res) => {
     await listMappings(requireAccess(req), {
       organizationId: typeof req.query.organizationId === 'string' ? req.query.organizationId : undefined,
       legalEntityId,
+      asOf: typeof req.query.asOf === 'string' ? req.query.asOf : undefined,
+      includeHistory: req.query.includeHistory === 'true',
     }),
   )
 })

@@ -18,6 +18,7 @@ import {
   recordAccountingStatusEvent,
   replaceJournalLines,
   transitionJournal,
+  updateJournalDraft as persistJournalDraftFields,
   type JournalRecord,
 } from '../../repositories/accounting/accounting.repository.js'
 import { findAccountById } from '../../repositories/accounting/accounting.repository.js'
@@ -35,8 +36,31 @@ import {
   sumDebits,
   validateJournalLineAmounts,
 } from './accounting-rules.js'
+import { assertAccountAcceptsPosting } from './account-posting-guard.js'
 import { loadAccessibleJournal, resolveAccountingOrganization } from './accounting-access.js'
+import { assertAccountingPostingScope } from './architecture.service.js'
+import { buildManualJournalSourceKey } from './accounting-control-rules.js'
 import { toJournalLineResource, toJournalResource } from './accounting.mapper.js'
+
+/**
+ * D041 — every posted journal must carry a unique sourceIdempotencyKey.
+ * Manual drafts mint `manual:{journalId}` at post time when the client omitted a key.
+ */
+async function ensurePostedSourceKey(journal: JournalRecord): Promise<string> {
+  if (journal.sourceIdempotencyKey) return journal.sourceIdempotencyKey
+  const key = buildManualJournalSourceKey(journal.id)
+  const claimed = await persistJournalDraftFields(journal.id, {
+    sourceIdempotencyKey: key,
+    sourceType: journal.sourceType ?? 'MANUAL_JOURNAL',
+    updatedBy: journal.updatedBy ?? journal.createdBy,
+  })
+  if (!claimed) {
+    const existing = await findJournalBySourceKey(journal.organizationId, key)
+    if (existing && existing.id === journal.id) return key
+    throw conflict('Journal source key could not be claimed for posting.')
+  }
+  return key
+}
 
 export type JournalLineBody = {
   accountId: string
@@ -106,7 +130,7 @@ async function resolveLines(organizationId: string, branchId: string, lines: Jou
     if (!account || account.organizationId !== organizationId) {
       throw notFound('Account was not found.')
     }
-    if (!account.isActive) throw invalidField(`lines.${index}.accountId`, 'Account is inactive.')
+    await assertAccountAcceptsPosting(account, `lines.${index}.accountId`)
     resolved.push({
       lineNumber: index + 1,
       accountId: account.id,
@@ -133,13 +157,18 @@ async function resolveLines(organizationId: string, branchId: string, lines: Jou
 
 export async function createJournalDraft(ctx: AccessContext, body: CreateJournalBody, meta: RequestMeta) {
   const journalType = body.journalType.toUpperCase() as JournalType
-  if (journalType === JOURNAL_TYPES.ADJUSTMENT) {
+  if (journalType === JOURNAL_TYPES.ADJUSTMENT || journalType === JOURNAL_TYPES.OPENING_BALANCE) {
     assertPermission(ctx, PERMISSIONS.ACCOUNTING_ADJUST)
   } else {
     assertPermission(ctx, PERMISSIONS.ACCOUNTING_CREATE)
   }
   const organizationId = resolveAccountingOrganization(ctx, body.organizationId)
   if (!hasBranchAccess(ctx, body.branchId, organizationId)) throw notFound('Branch was not found.')
+  await assertAccountingPostingScope(ctx, {
+    organizationId,
+    legalEntityId: body.legalEntityId,
+    branchId: body.branchId,
+  })
 
   if (body.sourceIdempotencyKey) {
     const existing = await findJournalBySourceKey(organizationId, body.sourceIdempotencyKey)
@@ -247,12 +276,40 @@ export async function updateJournalDraft(
 /**
  * Atomic post: validate period + balance, transition DRAFT→POSTED once, update balances, audit/outbox.
  * Concurrent posts: only one findOneAndUpdate wins.
+ * D003: sensitive drafts are routed to approval unless bypassSensitivityGate is set.
  */
-export async function postJournal(ctx: AccessContext, id: string, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.ACCOUNTING_POST)
+export async function postJournal(
+  ctx: AccessContext,
+  id: string,
+  meta: RequestMeta,
+  options?: { bypassSensitivityGate?: boolean },
+) {
+  if (options?.bypassSensitivityGate) {
+    assertPermission(ctx, PERMISSIONS.ACCOUNTING_APPROVE)
+  } else {
+    assertPermission(ctx, PERMISSIONS.ACCOUNTING_POST)
+  }
   const existing = await loadAccessibleJournal(ctx, id)
   if (existing.status === JOURNAL_STATUSES.POSTED) return detail(existing)
-  if (!canTransitionJournal(existing.status, JOURNAL_STATUSES.POSTED)) {
+  if (existing.status === JOURNAL_STATUSES.PENDING_APPROVAL && !options?.bypassSensitivityGate) {
+    throw conflict('Journal is pending approval and cannot be posted directly.')
+  }
+
+  if (
+    existing.status === JOURNAL_STATUSES.DRAFT &&
+    !options?.bypassSensitivityGate
+  ) {
+    const { isSensitiveJournal } = await import('./journal-sensitivity.js')
+    if (isSensitiveJournal(existing)) {
+      const { submitJournalForApproval } = await import('./journal-approval.service.js')
+      return submitJournalForApproval(ctx, id, undefined, meta)
+    }
+  }
+
+  if (!canTransitionJournal(existing.status, JOURNAL_STATUSES.POSTED) && existing.status !== JOURNAL_STATUSES.DRAFT) {
+    throw invalidField('status', `Journal cannot be posted from ${toPublicEnum(existing.status)}`)
+  }
+  if (existing.status !== JOURNAL_STATUSES.DRAFT) {
     throw invalidField('status', `Journal cannot be posted from ${toPublicEnum(existing.status)}`)
   }
 
@@ -262,7 +319,8 @@ export async function postJournal(ctx: AccessContext, id: string, meta: RequestM
   }
   for (const line of lines) {
     const account = await findAccountById(line.accountId)
-    if (!account || !account.isActive) throw conflict('Journal references an inactive or missing account.')
+    if (!account) throw conflict('Journal references a missing account.')
+    await assertAccountAcceptsPosting(account, 'lines.accountId')
   }
 
   const period = await findOpenPeriodCovering(
@@ -271,8 +329,10 @@ export async function postJournal(ctx: AccessContext, id: string, meta: RequestM
     existing.accountingDate,
   )
   if (!period) {
-    throw conflict('No open fiscal period covers the accounting date.')
+    throw conflict('No open fiscal period covers the accounting date. Closed or locked periods reject ordinary posting.')
   }
+
+  const sourceIdempotencyKey = await ensurePostedSourceKey(existing)
 
   const journalNumber = existing.journalNumber ?? (await allocateAccountingNumber(existing.organizationId, 'journal'))
   const posted = await transitionJournal(existing.id, JOURNAL_STATUSES.DRAFT, JOURNAL_STATUSES.POSTED, {
@@ -281,6 +341,7 @@ export async function postJournal(ctx: AccessContext, id: string, meta: RequestM
     postedAt: new Date(),
     postedBy: ctx.userId,
     fiscalPeriodId: period.id,
+    sourceIdempotencyKey,
   })
   if (!posted) throw conflict('Journal was already posted or is no longer a draft.')
 

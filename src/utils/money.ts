@@ -73,3 +73,21 @@ export function percentOfMoney(amount: string, ratePercent: string): string {
   const rounded = (product + 5000n) / 10000n
   return fromCents(rounded)
 }
+
+/**
+ * Prorate a money total across days (D004). Uses integer cents with remainder
+ * distributed to the first days so parts always sum exactly to the total.
+ * Example: 2500.00 over 30 days → 9 days = 750.00, remaining 21 = 1750.00.
+ */
+export function allocateMoneyByDays(total: string, totalDays: number, takeDays: number): string {
+  if (!Number.isInteger(totalDays) || totalDays <= 0) throw new Error('totalDays must be a positive integer')
+  if (!Number.isInteger(takeDays) || takeDays < 0) throw new Error('takeDays must be a non-negative integer')
+  if (takeDays === 0) return '0.00'
+  if (takeDays >= totalDays) return normalizeMoney(total)
+  const cents = toCents(total)
+  const base = cents / BigInt(totalDays)
+  const remainder = cents % BigInt(totalDays)
+  // First `remainder` days get +1 cent.
+  const extra = BigInt(Math.min(takeDays, Number(remainder)))
+  return fromCents(base * BigInt(takeDays) + extra)
+}

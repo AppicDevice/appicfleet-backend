@@ -1,4 +1,4 @@
-import { ACCOUNT_ROLES, type AccountRole } from '../../constants/accounting.js'
+import { ACCOUNT_ROLES, ACCOUNT_STATUSES, type AccountRole } from '../../constants/accounting.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 import {
@@ -17,51 +17,113 @@ import { resolveAccountingOrganization } from './accounting-access.js'
 
 export async function listMappings(
   ctx: AccessContext,
-  query: { organizationId?: string; legalEntityId: string },
+  query: {
+    organizationId?: string
+    legalEntityId: string
+    asOf?: string
+    includeHistory?: boolean
+  },
 ) {
   assertPermission(ctx, PERMISSIONS.ACCOUNTING_VIEW)
   const organizationId = resolveAccountingOrganization(ctx, query.organizationId)
-  const rows = await listAccountMappings(organizationId, query.legalEntityId)
-  return rows.map((row) => ({
-    id: String((row as { _id: { toString(): string } })._id),
-    role: toPublicEnum(String((row as { role: string }).role)),
-    accountId: String((row as { accountId: unknown }).accountId),
-  }))
+  const asOf = query.asOf ? new Date(query.asOf) : new Date()
+  const rows = await listAccountMappings(organizationId, query.legalEntityId, {
+    asOf,
+    includeHistory: Boolean(query.includeHistory),
+  })
+
+  const items = []
+  for (const row of rows) {
+    const account = await findAccountById(row.accountId)
+    items.push({
+      id: row.id,
+      organizationId: row.organizationId,
+      legalEntityId: row.legalEntityId,
+      role: toPublicEnum(row.role),
+      accountId: row.accountId,
+      accountCode: account?.code,
+      accountName: account?.name,
+      accountStatus: account ? toPublicEnum(account.status) : undefined,
+      effectiveFrom: row.effectiveFrom.toISOString(),
+      effectiveTo: row.effectiveTo?.toISOString(),
+      version: row.version,
+      isCurrent: !row.effectiveTo || row.effectiveTo.getTime() > asOf.getTime(),
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    })
+  }
+  return items
 }
 
 export async function upsertMapping(
   ctx: AccessContext,
-  body: { organizationId?: string; legalEntityId: string; role: string; accountId: string },
+  body: {
+    organizationId?: string
+    legalEntityId: string
+    role: string
+    accountId: string
+    effectiveFrom?: string
+  },
   meta: RequestMeta,
 ) {
   assertPermission(ctx, PERMISSIONS.ACCOUNTING_MANAGE_ACCOUNTS)
   const organizationId = resolveAccountingOrganization(ctx, body.organizationId)
+  if (!body.legalEntityId) throw invalidField('legalEntityId', 'legalEntityId is required.')
+  if (!body.accountId) throw invalidField('accountId', 'accountId is required.')
   const role = body.role.toUpperCase() as AccountRole
   if (!(Object.values(ACCOUNT_ROLES) as string[]).includes(role)) {
     throw invalidField('role', 'Unsupported account role.')
   }
   const account = await findAccountById(body.accountId)
   if (!account || account.organizationId !== organizationId) throw notFound('Account was not found.')
+  if (account.status !== ACCOUNT_STATUSES.ACTIVE || !account.isActive) {
+    throw invalidField('accountId', 'Cannot map an archived account.')
+  }
+  if (!account.isPostable) {
+    throw invalidField('accountId', 'Cannot map a non-postable parent account.')
+  }
+
+  const effectiveFrom = body.effectiveFrom ? new Date(body.effectiveFrom) : new Date()
+  if (Number.isNaN(effectiveFrom.getTime())) {
+    throw invalidField('effectiveFrom', 'effectiveFrom must be a valid date.')
+  }
+
   const mapping = await upsertAccountMapping({
     organizationId,
     legalEntityId: body.legalEntityId,
     role,
     accountId: body.accountId,
     updatedBy: ctx.userId,
+    effectiveFrom,
   })
+
   await recordAuditEvent({
     action: AUDIT_ACTIONS.MAPPING_UPDATE,
     entityType: AUDIT_ENTITY_TYPES.ACCOUNT_MAPPING,
-    entityId: String((mapping as { _id: { toString(): string } })._id),
+    entityId: mapping.id,
     actorUserId: ctx.userId,
     organizationId,
-    metadata: { role, accountId: body.accountId },
+    metadata: {
+      role,
+      accountId: body.accountId,
+      effectiveFrom: mapping.effectiveFrom.toISOString(),
+      version: mapping.version,
+    },
     meta,
   })
+
   return {
-    id: String((mapping as { _id: { toString(): string } })._id),
+    id: mapping.id,
+    organizationId: mapping.organizationId,
+    legalEntityId: mapping.legalEntityId,
     role: toPublicEnum(role),
-    accountId: body.accountId,
+    accountId: mapping.accountId,
+    accountCode: account.code,
+    accountName: account.name,
+    effectiveFrom: mapping.effectiveFrom.toISOString(),
+    effectiveTo: mapping.effectiveTo?.toISOString(),
+    version: mapping.version,
+    isCurrent: true,
   }
 }
 
