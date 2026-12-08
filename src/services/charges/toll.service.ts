@@ -217,16 +217,46 @@ export async function reviewToll(
 ) {
   assertPermission(ctx, PERMISSIONS.TOLL_REVIEW)
   const existing = await loadAccessibleToll(ctx, id)
-  if (!canTransitionToll(existing.status, TOLL_STATUSES.ASSIGNED)) {
+  if (
+    !canTransitionToll(existing.status, TOLL_STATUSES.ASSIGNED) &&
+    existing.status !== TOLL_STATUSES.PENDING_REVIEW &&
+    existing.status !== TOLL_STATUSES.IMPORTED
+  ) {
     throw invalidField('status', `Toll cannot be reviewed from ${toPublicEnum(existing.status)}`)
   }
-  if (!body.contractId || !body.customerId) {
-    throw invalidField('contractId', 'Manual review requires contractId and customerId.')
+  let contractId = body.contractId
+  let customerId = body.customerId
+  let customerName = body.customerName
+  let assignmentId = existing.assignmentId
+  // D039 — when staff omit overrides, re-resolve custody at event time (never current holder).
+  if (!contractId || !customerId) {
+    const responsibility = await resolveEventResponsibility({
+      organizationId: existing.organizationId,
+      vehicleId: existing.vehicleId,
+      vehiclePlate: existing.vehiclePlate,
+      eventAt: existing.eventAt,
+    })
+    if (
+      responsibility.resolution !== ASSIGNMENT_RESOLUTIONS.ASSIGNED ||
+      !responsibility.contractId ||
+      !responsibility.customerId
+    ) {
+      throw invalidField(
+        'contractId',
+        responsibility.reviewReason ??
+          'Manual review requires contractId and customerId when custody cannot be resolved.',
+      )
+    }
+    contractId = responsibility.contractId
+    customerId = responsibility.customerId
+    customerName = responsibility.customerName ?? customerName
+    assignmentId = responsibility.assignmentId ?? assignmentId
   }
   const updated = await transitionToll(existing.id, existing.status, TOLL_STATUSES.ASSIGNED, {
-    contractId: body.contractId,
-    customerId: body.customerId,
-    customerName: body.customerName,
+    contractId,
+    customerId,
+    customerName,
+    assignmentId,
     assignmentResolution: ASSIGNMENT_RESOLUTIONS.ASSIGNED,
     reviewReason: body.notes,
     reviewedBy: ctx.userId,
@@ -250,7 +280,7 @@ export async function reviewToll(
     actorUserId: ctx.userId,
     organizationId: updated.organizationId,
     branchId: updated.branchId,
-    metadata: { contractId: body.contractId },
+    metadata: { contractId, customerId, assignmentId },
     meta,
   })
   return detail(updated)

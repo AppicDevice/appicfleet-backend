@@ -63,6 +63,13 @@ export interface ICustomer {
   licenseIssuedOn?: Date
   licenseExpiresOn?: Date
   vatNumber?: string
+  /** D031 — optional org credit ceiling as decimal string; null/undefined = no limit enforced. */
+  creditLimitAmount?: string | null
+  /** D031 — org-scoped only; never treated as a global/shared blacklist. */
+  blacklisted: boolean
+  blacklistReason?: string
+  blacklistedAt?: Date
+  blacklistedBy?: Types.ObjectId
   deletedAt?: Date | null
   deletedBy?: Types.ObjectId | null
   /** Lowercase email, used only to find duplicates. */

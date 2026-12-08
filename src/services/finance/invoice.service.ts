@@ -12,6 +12,7 @@ import { findContractById, listCharges } from '../../repositories/contracts/cont
 import {
   allocateDocumentNumber,
   applyInvoiceCredit,
+  countInvoiceStats,
   findInvoiceLineBySource,
   insertInvoice,
   listAllocationsByInvoice,
@@ -230,11 +231,35 @@ export async function listInvoiceDirectory(ctx: AccessContext, query: ListQuery)
   return toPaginated(page.items.map(toInvoiceResource), pagination.page, pagination.limit, page.total)
 }
 
+export async function getInvoiceStats(
+  ctx: AccessContext,
+  query: Pick<ListQuery, 'organizationId' | 'search' | 'branchId' | 'customerId'>,
+) {
+  assertPermission(ctx, PERMISSIONS.INVOICE_VIEW)
+  const organizationId = resolveFinanceOrganization(ctx, query.organizationId)
+  if (query.branchId && !hasBranchAccess(ctx, query.branchId, organizationId)) {
+    throw notFound('Branch was not found.')
+  }
+  const orgWide = isOrganizationWide(ctx)
+  return countInvoiceStats({
+    organizationId,
+    branchIds: orgWide ? undefined : [...ctx.branchIds],
+    legalEntityIds: !orgWide && ctx.legalEntityIds.length > 0 ? [...ctx.legalEntityIds] : undefined,
+    search: query.search,
+    branchId: query.branchId,
+    customerId: query.customerId,
+  })
+}
+
 export async function getInvoice(ctx: AccessContext, id: string) {
   assertPermission(ctx, PERMISSIONS.INVOICE_VIEW)
   return detail(await loadAccessibleInvoice(ctx, id))
 }
 
+/**
+ * D037 / D008 — invoices bill charges only. Creating or posting an invoice must never
+ * call contract extend / mutate contract.endsAt or assignment windows.
+ */
 export async function createInvoiceDraft(ctx: AccessContext, body: CreateInvoiceBody, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.INVOICE_CREATE)
   const organizationId = resolveFinanceOrganization(ctx, body.organizationId)

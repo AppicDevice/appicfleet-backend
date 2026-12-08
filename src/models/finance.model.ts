@@ -278,6 +278,13 @@ const depositSchema = new Schema(
     releasedAmount: { ...money, default: '0.00' },
     remainingAmount: money,
     status: { type: String, required: true, enum: Object.values(DEPOSIT_STATUSES) },
+    /** D035/D038 — WAIVER rows are not refundable security liability. */
+    liabilityKind: {
+      type: String,
+      required: true,
+      enum: ['SECURITY', 'WAIVER'],
+      default: 'SECURITY',
+    },
     paymentId: { type: Schema.Types.ObjectId, ref: 'Payment' },
     heldAt: { type: Date, required: true },
     releasedAt: { type: Date },

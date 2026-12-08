@@ -15,6 +15,7 @@ import {
   getDebitNoteHandler,
   getDepositHandler,
   getInvoiceHandler,
+  getInvoiceStatsHandler,
   getPaymentHandler,
   getReceiptHandler,
   issueReceiptHandler,
@@ -73,6 +74,7 @@ debitNoteRouter.use(authenticate)
 depositRouter.use(authenticate)
 
 invoiceRouter.get('/', requirePermission(PERMISSIONS.INVOICE_VIEW), validate({ query: listInvoicesQuerySchema }), listInvoicesHandler)
+invoiceRouter.get('/stats', requirePermission(PERMISSIONS.INVOICE_VIEW), validate({ query: listInvoicesQuerySchema }), getInvoiceStatsHandler)
 invoiceRouter.post('/', requirePermission(PERMISSIONS.INVOICE_CREATE), validate({ body: createInvoiceBodySchema }), createInvoiceHandler)
 invoiceRouter.get('/:id', requirePermission(PERMISSIONS.INVOICE_VIEW), validate({ params: idParamsSchema }), getInvoiceHandler)
 invoiceRouter.patch(

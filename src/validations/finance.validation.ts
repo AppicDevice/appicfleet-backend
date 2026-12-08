@@ -199,6 +199,8 @@ export const createDepositBodySchema = z.object({
   contractId: objectIdSchema,
   currency: currencySchema.optional(),
   amount: moneySchema,
+  /** D035/D038 — waiver fees must not be created as refundable SECURITY deposits. */
+  liabilityKind: z.enum(['security', 'waiver', 'SECURITY', 'WAIVER']).optional(),
   paymentId: objectIdSchema.optional(),
   heldAt: instantSchema.optional(),
   notes: optionalText(2000),

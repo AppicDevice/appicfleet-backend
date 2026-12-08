@@ -52,6 +52,11 @@ export type CustomerRecord = {
   licenseIssuedOn?: Date
   licenseExpiresOn?: Date
   vatNumber?: string
+  creditLimitAmount?: string | null
+  blacklisted: boolean
+  blacklistReason?: string
+  blacklistedAt?: Date
+  blacklistedBy?: string
   normalizedEmail?: string
   normalizedPhone?: string
   documentStatus: CustomerDocumentStatus
@@ -87,6 +92,11 @@ type PersistableCustomer = {
   licenseIssuedOn?: Date | null
   licenseExpiresOn?: Date | null
   vatNumber?: string | null
+  creditLimitAmount?: string | null
+  blacklisted?: boolean | null
+  blacklistReason?: string | null
+  blacklistedAt?: Date | null
+  blacklistedBy?: { toString(): string } | null
   deletedAt?: Date | null
   deletedBy?: { toString(): string } | null
   normalizedEmail?: string | null
@@ -151,6 +161,11 @@ function toRecord(doc: PersistableCustomer): CustomerRecord {
     licenseIssuedOn: doc.licenseIssuedOn ?? undefined,
     licenseExpiresOn: doc.licenseExpiresOn ?? undefined,
     vatNumber: doc.vatNumber ?? undefined,
+    creditLimitAmount: doc.creditLimitAmount ?? null,
+    blacklisted: Boolean(doc.blacklisted),
+    blacklistReason: doc.blacklistReason ?? undefined,
+    blacklistedAt: doc.blacklistedAt ?? undefined,
+    blacklistedBy: doc.blacklistedBy?.toString(),
     normalizedEmail: doc.normalizedEmail ?? undefined,
     normalizedPhone: doc.normalizedPhone ?? undefined,
     documentStatus: doc.documentStatus as CustomerDocumentStatus,
@@ -391,6 +406,9 @@ export type NewCustomer = {
   licenseIssuedOn?: Date
   licenseExpiresOn?: Date
   vatNumber?: string
+  creditLimitAmount?: string | null
+  blacklisted?: boolean
+  blacklistReason?: string
   normalizedEmail?: string
   normalizedPhone?: string
   createdBy: string
@@ -493,6 +511,11 @@ export type CustomerUpdate = {
   licenseIssuedOn?: Date | null
   licenseExpiresOn?: Date | null
   vatNumber?: string | null
+  creditLimitAmount?: string | null
+  blacklisted?: boolean
+  blacklistReason?: string | null
+  blacklistedAt?: Date | null
+  blacklistedBy?: string | null
 }
 
 function buildUpdate(input: CustomerUpdate): {
@@ -541,7 +564,13 @@ export async function updateCustomer(
   const orgId = toObjectId(organizationId)
   if (!objectId || !orgId) return null
 
-  const { $set, $unset } = buildUpdate(input)
+  const { blacklistedBy, ...rest } = input
+  const { $set, $unset } = buildUpdate(rest)
+  if (blacklistedBy === null) $unset.blacklistedBy = ''
+  else if (blacklistedBy !== undefined) {
+    const actor = toObjectId(blacklistedBy)
+    if (actor) $set.blacklistedBy = actor
+  }
   const update: Record<string, unknown> = {}
   if (Object.keys($set).length > 0) update.$set = $set
   if (Object.keys($unset).length > 0) update.$unset = $unset
@@ -630,6 +659,38 @@ export type DuplicateSearch = {
 }
 
 const MAX_DUPLICATE_CANDIDATES = 20
+
+/**
+ * D031 — org-scoped blacklist match only. organizationId is required; never search across tenants.
+ */
+export async function findOrgBlacklistedByIdentity(input: {
+  organizationId: string
+  excludeId?: string
+  normalizedEmail?: string
+  normalizedPhone?: string
+  identityNumber?: string
+}): Promise<CustomerRecord[]> {
+  const organizationId = toObjectId(input.organizationId)
+  if (!organizationId) return []
+  const or: FilterQuery<ICustomer>[] = []
+  if (input.normalizedEmail) or.push({ normalizedEmail: input.normalizedEmail })
+  if (input.normalizedPhone) or.push({ normalizedPhone: input.normalizedPhone })
+  if (input.identityNumber) or.push({ identityNumber: input.identityNumber })
+  if (or.length === 0) return []
+
+  const filter: FilterQuery<ICustomer> = {
+    organizationId,
+    blacklisted: true,
+    ...NOT_DELETED,
+    $or: or,
+  }
+  if (input.excludeId) {
+    const exclude = toObjectId(input.excludeId)
+    if (exclude) filter._id = { $ne: exclude }
+  }
+  const docs = await Customer.find(filter).limit(20).lean()
+  return docs.map((doc) => toRecord(doc))
+}
 
 /** Other customers of the same organization that share an email, phone or registration number. */
 export async function findDuplicateCandidates(input: DuplicateSearch): Promise<CustomerRecord[]> {

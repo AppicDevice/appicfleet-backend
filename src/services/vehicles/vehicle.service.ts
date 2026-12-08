@@ -336,8 +336,36 @@ export async function changeVehicle(
     complianceState,
   }
 
-  const updated = await updateVehicle(existing.id, existing.organizationId, update)
+  const updated = await updateVehicle(existing.id, existing.organizationId, {
+    ...update,
+    ...(input.latitude !== undefined || input.longitude !== undefined
+      ? { gpsUpdatedAt: new Date() }
+      : {}),
+  })
   if (!updated) throw notFound('Vehicle was not found.')
+
+  if (input.plateNumber && input.plateNumber !== existing.plateNumber) {
+    const { recordIdentityHistory } = await import('./fleet-ops.service.js')
+    await recordIdentityHistory({
+      organizationId: existing.organizationId,
+      vehicleId: existing.id,
+      field: 'plateNumber',
+      previousValue: existing.plateNumber,
+      nextValue: updated.plateNumber,
+      changedBy: ctx.userId,
+    })
+  }
+  if (input.vin !== undefined && (input.vin ?? undefined) !== existing.vin) {
+    const { recordIdentityHistory } = await import('./fleet-ops.service.js')
+    await recordIdentityHistory({
+      organizationId: existing.organizationId,
+      vehicleId: existing.id,
+      field: 'vin',
+      previousValue: existing.vin,
+      nextValue: updated.vin,
+      changedBy: ctx.userId,
+    })
+  }
 
   if (updated.make) {
     await upsertVehicleMakeForUser({
@@ -392,6 +420,11 @@ export async function changeVehicleStatus(
     assertPermission(ctx, PERMISSIONS.VEHICLE_DEACTIVATE)
   }
   assertTransition(from, to)
+
+  // D022 — return does not mark ready before inspection and preparation.
+  if (to === VEHICLE_STATUSES.AVAILABLE && vehicle.preparationRequired) {
+    throw conflict('Return does not mark ready before inspection and preparation.')
+  }
 
   const updated = await transitionVehicleStatus(vehicle.id, vehicle.organizationId, from, to)
   if (!updated) throw conflict('Vehicle status changed in the meantime. Reload and retry.')

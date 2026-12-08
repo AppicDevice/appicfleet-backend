@@ -1,8 +1,10 @@
 import {
   DEFAULT_CURRENCY,
   DEPOSIT_EVENT_KINDS,
+  DEPOSIT_LIABILITY_KINDS,
   DEPOSIT_STATUSES,
   DOC_STATUSES,
+  type DepositLiabilityKind,
   type DepositStatus,
 } from '../../constants/finance.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
@@ -43,6 +45,7 @@ type CreateDepositBody = {
   contractId: string
   currency?: string
   amount: string
+  liabilityKind?: string
   paymentId?: string
   heldAt?: Date
   notes?: string
@@ -133,6 +136,17 @@ export async function createDeposit(ctx: AccessContext, body: CreateDepositBody,
   if (contract.customerId !== customer.id) {
     throw invalidField('contractId', 'Contract does not belong to the selected customer.')
   }
+  const liabilityKind: DepositLiabilityKind =
+    String(body.liabilityKind ?? 'SECURITY').toUpperCase() === DEPOSIT_LIABILITY_KINDS.WAIVER
+      ? DEPOSIT_LIABILITY_KINDS.WAIVER
+      : DEPOSIT_LIABILITY_KINDS.SECURITY
+  // D035 — never treat waiver fees as refundable security deposits.
+  if (liabilityKind === DEPOSIT_LIABILITY_KINDS.WAIVER) {
+    throw invalidField(
+      'liabilityKind',
+      'Waiver fees are not refundable deposits. Post them as contract protection charges instead.',
+    )
+  }
   const depositNumber = await allocateDocumentNumber(organizationId, 'deposit')
   const deposit = await insertDeposit({
     organizationId,
@@ -148,6 +162,7 @@ export async function createDeposit(ctx: AccessContext, body: CreateDepositBody,
     releasedAmount: '0.00',
     remainingAmount: amount,
     status: DEPOSIT_STATUSES.HELD,
+    liabilityKind,
     paymentId: body.paymentId,
     heldAt: body.heldAt ?? new Date(),
     notes: body.notes,

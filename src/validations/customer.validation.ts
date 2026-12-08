@@ -27,6 +27,7 @@ import {
   dateOnlySchema,
   enumInput,
   futureDateOnlySchema,
+  moneySchema,
   optionalText,
   text,
 } from './vehicle.validation.js'
@@ -153,6 +154,9 @@ export const createCustomerBodySchema = z
     licenseIssuedOn: dateOnlySchema.optional(),
     licenseExpiresOn: futureDateOnlySchema.optional(),
     vatNumber: optionalText(80),
+    creditLimitAmount: moneySchema.nullable().optional(),
+    blacklisted: z.boolean().optional(),
+    blacklistReason: optionalText(500),
     individual: individualCreateSchema.optional(),
     corporate: corporateCreateSchema.optional(),
   })
@@ -233,6 +237,9 @@ export const updateCustomerBodySchema = z
     licenseIssuedOn: dateOnlySchema.nullable().optional(),
     licenseExpiresOn: dateOnlySchema.nullable().optional(),
     vatNumber: clearableText(80),
+    creditLimitAmount: moneySchema.nullable().optional(),
+    blacklisted: z.boolean().optional(),
+    blacklistReason: clearableText(500),
     individual: individualUpdateSchema.optional(),
     corporate: corporateUpdateSchema.optional(),
   })

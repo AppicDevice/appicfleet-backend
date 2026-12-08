@@ -1,17 +1,33 @@
 import { Router } from 'express'
 import { PERMISSIONS } from '../constants/permissions.js'
 import {
+  addFuelLogHandler,
+  applyPriceRuleHandler,
   archiveVehicleDocumentHandler,
+  bulkImportVehiclesHandler,
   changeVehicleStatusHandler,
   checkVehicleAvailabilityHandler,
+  clearPreparationHandler,
+  completeTransferHandler,
+  createClaimHandler,
+  createInspectionHandler,
   createVehicleAssignmentHandler,
   createVehicleDocumentHandler,
   createVehicleHandler,
   createVehicleRateHandler,
   deleteVehicleHandler,
+  disablePriceRuleHandler,
   downloadVehiclePhotoHandler,
+  fleetCalendarHandler,
+  getVehicle360Handler,
   getVehicleHandler,
   getVehicleStatsHandler,
+  listClaimsHandler,
+  listFuelLogsHandler,
+  listInspectionsHandler,
+  listPlateHistoryHandler,
+  listPriceRulesHandler,
+  listTransfersHandler,
   listVehicleAssignmentsHandler,
   listVehicleDocumentsHandler,
   listVehicleMakesHandler,
@@ -20,6 +36,9 @@ import {
   listVehiclesHandler,
   listVehicleStatusHistoryHandler,
   releaseVehicleAssignmentHandler,
+  requestTransferHandler,
+  updateAcquisitionHandler,
+  updateGpsHandler,
   updateVehicleHandler,
   uploadVehiclePhotoHandler,
 } from '../controllers/vehicles/vehicle.controller.js'
@@ -42,6 +61,17 @@ import {
   listVehiclesQuerySchema,
   updateVehicleBodySchema,
   uploadVehiclePhotoBodySchema,
+  acquisitionBodySchema,
+  bulkImportVehiclesBodySchema,
+  bulkPriceRuleBodySchema,
+  claimBodySchema,
+  createInspectionBodySchema,
+  fleetCalendarQuerySchema,
+  fuelLogBodySchema,
+  gpsBodySchema,
+  priceRuleIdParamsSchema,
+  transferBodySchema,
+  transferParamsSchema,
   vehicleAssignmentParamsSchema,
   vehicleDocumentParamsSchema,
   vehicleIdParamsSchema,
@@ -96,6 +126,35 @@ vehicleRouter.post(
   requirePermission(PERMISSIONS.VEHICLE_CREATE),
   validate({ body: createVehicleBodySchema }),
   createVehicleHandler,
+)
+vehicleRouter.post(
+  '/bulk-import',
+  requirePermission(PERMISSIONS.VEHICLE_CREATE),
+  validate({ body: bulkImportVehiclesBodySchema }),
+  bulkImportVehiclesHandler,
+)
+vehicleRouter.get(
+  '/calendar',
+  requirePermission(PERMISSIONS.VEHICLE_CHECK_AVAILABILITY),
+  validate({ query: fleetCalendarQuerySchema }),
+  fleetCalendarHandler,
+)
+vehicleRouter.get(
+  '/price-rules',
+  requirePermission(PERMISSIONS.VEHICLE_VIEW),
+  listPriceRulesHandler,
+)
+vehicleRouter.post(
+  '/price-rules',
+  requirePermission(PERMISSIONS.VEHICLE_MANAGE_RATES),
+  validate({ body: bulkPriceRuleBodySchema }),
+  applyPriceRuleHandler,
+)
+vehicleRouter.post(
+  '/price-rules/:id/disable',
+  requirePermission(PERMISSIONS.VEHICLE_MANAGE_RATES),
+  validate({ params: priceRuleIdParamsSchema }),
+  disablePriceRuleHandler,
 )
 vehicleRouter.get(
   '/:id',
@@ -196,4 +255,89 @@ vehicleRouter.post(
   requirePermission(PERMISSIONS.VEHICLE_ALLOCATE),
   validate({ params: vehicleAssignmentParamsSchema }),
   releaseVehicleAssignmentHandler,
+)
+
+vehicleRouter.get(
+  '/:id/plate-history',
+  requirePermission(PERMISSIONS.VEHICLE_VIEW_HISTORY),
+  validate({ params: vehicleIdParamsSchema }),
+  listPlateHistoryHandler,
+)
+vehicleRouter.get(
+  '/:id/360',
+  requirePermission(PERMISSIONS.VEHICLE_VIEW),
+  validate({ params: vehicleIdParamsSchema }),
+  getVehicle360Handler,
+)
+vehicleRouter.post(
+  '/:id/preparation/clear',
+  requirePermission(PERMISSIONS.VEHICLE_CHANGE_STATUS),
+  validate({ params: vehicleIdParamsSchema }),
+  clearPreparationHandler,
+)
+vehicleRouter.get(
+  '/:id/inspections',
+  requirePermission(PERMISSIONS.VEHICLE_VIEW),
+  validate({ params: vehicleIdParamsSchema }),
+  listInspectionsHandler,
+)
+vehicleRouter.post(
+  '/:id/inspections',
+  requirePermission(PERMISSIONS.VEHICLE_UPDATE),
+  validate({ params: vehicleIdParamsSchema, body: createInspectionBodySchema }),
+  createInspectionHandler,
+)
+vehicleRouter.get(
+  '/:id/transfers',
+  requirePermission(PERMISSIONS.VEHICLE_VIEW),
+  validate({ params: vehicleIdParamsSchema }),
+  listTransfersHandler,
+)
+vehicleRouter.post(
+  '/:id/transfers',
+  requirePermission(PERMISSIONS.VEHICLE_UPDATE),
+  validate({ params: vehicleIdParamsSchema, body: transferBodySchema }),
+  requestTransferHandler,
+)
+vehicleRouter.post(
+  '/:id/transfers/:transferId/complete',
+  requirePermission(PERMISSIONS.VEHICLE_UPDATE),
+  validate({ params: transferParamsSchema }),
+  completeTransferHandler,
+)
+vehicleRouter.post(
+  '/:id/gps',
+  requirePermission(PERMISSIONS.VEHICLE_UPDATE),
+  validate({ params: vehicleIdParamsSchema, body: gpsBodySchema }),
+  updateGpsHandler,
+)
+vehicleRouter.get(
+  '/:id/fuel-logs',
+  requirePermission(PERMISSIONS.VEHICLE_VIEW),
+  validate({ params: vehicleIdParamsSchema }),
+  listFuelLogsHandler,
+)
+vehicleRouter.post(
+  '/:id/fuel-logs',
+  requirePermission(PERMISSIONS.VEHICLE_UPDATE),
+  validate({ params: vehicleIdParamsSchema, body: fuelLogBodySchema }),
+  addFuelLogHandler,
+)
+vehicleRouter.get(
+  '/:id/claims',
+  requirePermission(PERMISSIONS.VEHICLE_VIEW),
+  validate({ params: vehicleIdParamsSchema }),
+  listClaimsHandler,
+)
+vehicleRouter.post(
+  '/:id/claims',
+  requirePermission(PERMISSIONS.VEHICLE_MANAGE_DOCUMENTS),
+  validate({ params: vehicleIdParamsSchema, body: claimBodySchema }),
+  createClaimHandler,
+)
+vehicleRouter.put(
+  '/:id/acquisition',
+  requirePermission(PERMISSIONS.VEHICLE_UPDATE),
+  validate({ params: vehicleIdParamsSchema, body: acquisitionBodySchema }),
+  updateAcquisitionHandler,
 )

@@ -14,9 +14,11 @@ import {
   tradeLicenseOcrHandler,
   downloadContractDocumentHandler,
   extendContractHandler,
+  getContractClosureHandler,
   getContractHandler,
   getContractStatsHandler,
   handoverHandler,
+  issueFinalStatementHandler,
   listContractsHandler,
   quoteHandler,
   rejectContractHandler,
@@ -30,6 +32,7 @@ import {
   suspendContractHandler,
   terminateContractHandler,
   termsHandler,
+  updateContractClosureHandler,
   updateContractHandler,
   uploadContractDocumentHandler,
 } from '../controllers/contracts/contract.controller.js'
@@ -55,6 +58,7 @@ import {
   signatureBodySchema,
   signatureCallbackBodySchema,
   termsBodySchema,
+  updateClosureBodySchema,
   updateContractBodySchema,
   uploadContractDocumentBodySchema,
 } from '../validations/contract.validation.js'
@@ -143,6 +147,24 @@ contractRouter.post('/:id/activate', requirePermission(PERMISSIONS.CONTRACT_ACTI
 contractRouter.post('/:id/suspend', requirePermission(PERMISSIONS.CONTRACT_UPDATE), validate({ params: idParamsSchema }), suspendContractHandler)
 contractRouter.post('/:id/resume', requirePermission(PERMISSIONS.CONTRACT_ACTIVATE), validate({ params: idParamsSchema }), resumeContractHandler)
 contractRouter.post('/:id/complete', requirePermission(PERMISSIONS.CONTRACT_UPDATE), validate({ params: idParamsSchema }), completeContractHandler)
+contractRouter.get(
+  '/:id/closure',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  validate({ params: idParamsSchema }),
+  getContractClosureHandler,
+)
+contractRouter.patch(
+  '/:id/closure',
+  requirePermission(PERMISSIONS.CONTRACT_UPDATE),
+  validate({ params: idParamsSchema, body: updateClosureBodySchema }),
+  updateContractClosureHandler,
+)
+contractRouter.post(
+  '/:id/final-statement',
+  requirePermission(PERMISSIONS.CONTRACT_UPDATE),
+  validate({ params: idParamsSchema }),
+  issueFinalStatementHandler,
+)
 contractRouter.post(
   '/:id/cancel',
   requirePermission(PERMISSIONS.CONTRACT_CANCEL),

@@ -88,6 +88,59 @@ export const COMPLIANCE_STATES = {
 } as const
 export type ComplianceState = (typeof COMPLIANCE_STATES)[keyof typeof COMPLIANCE_STATES]
 
+/** D022 — independent physical readiness (prep/inspection lane). */
+export const PHYSICAL_STATUSES = {
+  READY: 'READY',
+  NEEDS_PREP: 'NEEDS_PREP',
+  IN_INSPECTION: 'IN_INSPECTION',
+  DAMAGED: 'DAMAGED',
+} as const
+export type PhysicalStatus = (typeof PHYSICAL_STATUSES)[keyof typeof PHYSICAL_STATUSES]
+
+/** D022 — independent financial readiness. */
+export const FINANCIAL_STATUSES = {
+  CLEAR: 'CLEAR',
+  PENDING_COST: 'PENDING_COST',
+  WRITE_OFF: 'WRITE_OFF',
+} as const
+export type FinancialStatus = (typeof FINANCIAL_STATUSES)[keyof typeof FINANCIAL_STATUSES]
+
+/** D028 — inspection kinds. */
+export const INSPECTION_KINDS = {
+  HANDOVER: 'HANDOVER',
+  RETURN: 'RETURN',
+  PERIODIC: 'PERIODIC',
+  DAMAGE: 'DAMAGE',
+  PREP: 'PREP',
+} as const
+export type InspectionKind = (typeof INSPECTION_KINDS)[keyof typeof INSPECTION_KINDS]
+
+export const INSPECTION_STATUSES = {
+  OPEN: 'OPEN',
+  COMPLETED: 'COMPLETED',
+  DISPUTED: 'DISPUTED',
+} as const
+export type InspectionStatus = (typeof INSPECTION_STATUSES)[keyof typeof INSPECTION_STATUSES]
+
+/** D029 — branch transfer. */
+export const TRANSFER_STATUSES = {
+  REQUESTED: 'REQUESTED',
+  IN_TRANSIT: 'IN_TRANSIT',
+  COMPLETED: 'COMPLETED',
+  CANCELLED: 'CANCELLED',
+} as const
+export type TransferStatus = (typeof TRANSFER_STATUSES)[keyof typeof TRANSFER_STATUSES]
+
+/** D025 — reversible bulk price rules. */
+export const PRICE_RULE_STATUSES = {
+  ACTIVE: 'ACTIVE',
+  DISABLED: 'DISABLED',
+} as const
+export type PriceRuleStatus = (typeof PRICE_RULE_STATUSES)[keyof typeof PRICE_RULE_STATUSES]
+
+/** GPS freshness window (D029). Positions older than this are labeled stale. */
+export const GPS_STALE_AFTER_MS = 15 * 60 * 1000
+
 /** Sort keys accepted by the vehicle list (closed whitelist). */
 export const VEHICLE_SORT_FIELDS = ['plateNumber', 'make', 'year', 'status', 'createdAt'] as const
 export type VehicleSortField = (typeof VEHICLE_SORT_FIELDS)[number]

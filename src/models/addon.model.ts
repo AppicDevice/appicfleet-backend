@@ -1,5 +1,5 @@
 import { Schema, model } from 'mongoose'
-import { ADDON_CATEGORIES, ADDON_CHARGE_TYPES } from '../constants/addons.js'
+import { ADDON_CATEGORIES, ADDON_CHARGE_TYPES, ADDON_LIABILITY_KINDS } from '../constants/addons.js'
 import { ENTITY_STATUSES } from '../constants/roles.js'
 import type { IContractAddon } from '../interfaces/addon.interface.js'
 
@@ -19,6 +19,12 @@ const contractAddonSchema = new Schema<IContractAddon>(
       required: true,
       enum: Object.values(ADDON_CHARGE_TYPES),
       default: ADDON_CHARGE_TYPES.NONE,
+    },
+    liabilityKind: {
+      type: String,
+      required: true,
+      enum: Object.values(ADDON_LIABILITY_KINDS),
+      default: ADDON_LIABILITY_KINDS.NONE,
     },
     includesProtection: { type: Boolean, required: true, default: false },
     defaultFee: { type: Number, min: 0 },

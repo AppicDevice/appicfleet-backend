@@ -176,6 +176,7 @@ export type DepositRecord = {
   releasedAmount: string
   remainingAmount: string
   status: DepositStatus
+  liabilityKind: 'SECURITY' | 'WAIVER'
   paymentId?: string
   heldAt: Date
   releasedAt?: Date
@@ -340,6 +341,7 @@ function toDebitNote(doc: LeanDoc): DebitNoteRecord {
 }
 
 function toDeposit(doc: LeanDoc): DepositRecord {
+  const liability = String(doc.liabilityKind ?? 'SECURITY').toUpperCase()
   return {
     id: doc._id.toString(),
     organizationId: strId(doc.organizationId),
@@ -355,6 +357,7 @@ function toDeposit(doc: LeanDoc): DepositRecord {
     releasedAmount: String(doc.releasedAmount ?? '0.00'),
     remainingAmount: String(doc.remainingAmount),
     status: doc.status as DepositStatus,
+    liabilityKind: liability === 'WAIVER' ? 'WAIVER' : 'SECURITY',
     paymentId: doc.paymentId ? strId(doc.paymentId) : undefined,
     heldAt: doc.heldAt as Date,
     releasedAt: doc.releasedAt as Date | undefined,
@@ -613,6 +616,47 @@ export async function listInvoices(input: {
     Invoice.countDocuments(filter),
   ])
   return { items: items.map((doc) => toInvoice(doc as LeanDoc)), total }
+}
+
+/** D042 — directory KPI counts (status + overdue posted with outstanding). */
+export async function countInvoiceStats(input: {
+  organizationId: string
+  branchIds?: string[]
+  legalEntityIds?: string[]
+  search?: string
+  branchId?: string
+  customerId?: string
+}): Promise<{ total: number; draft: number; posted: number; overdue: number }> {
+  const organizationId = toObjectId(input.organizationId)
+  if (!organizationId) return { total: 0, draft: 0, posted: 0, overdue: 0 }
+  const filter: FilterQuery<unknown> = { organizationId }
+  if (input.branchIds) filter.branchId = { $in: input.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
+  if (input.legalEntityIds) {
+    filter.legalEntityId = { $in: input.legalEntityIds.map((id) => toObjectId(id)).filter(Boolean) }
+  }
+  if (input.branchId) filter.branchId = oid(input.branchId)
+  if (input.customerId) filter.customerId = oid(input.customerId)
+  if (input.search) {
+    const ids = await customerIdsForSearch(organizationId, input.search)
+    filter.$or = [
+      { documentNumber: { $regex: escapeRegex(input.search), $options: 'i' } },
+      { customerDisplayName: { $regex: escapeRegex(input.search), $options: 'i' } },
+      ...(ids.length ? [{ customerId: { $in: ids } }] : []),
+    ]
+  }
+  const now = new Date()
+  const [total, draft, posted, overdue] = await Promise.all([
+    Invoice.countDocuments(filter),
+    Invoice.countDocuments({ ...filter, status: DOC_STATUSES.DRAFT }),
+    Invoice.countDocuments({ ...filter, status: DOC_STATUSES.POSTED }),
+    Invoice.countDocuments({
+      ...filter,
+      status: DOC_STATUSES.POSTED,
+      dueDate: { $lt: now },
+      outstandingAmount: { $ne: '0.00' },
+    }),
+  ])
+  return { total, draft, posted, overdue }
 }
 
 export async function insertPayment(input: Omit<PaymentRecord, 'id' | 'createdAt' | 'updatedAt' | 'paymentNumber'> & { paymentNumber?: string }) {

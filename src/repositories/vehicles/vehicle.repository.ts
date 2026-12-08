@@ -2,7 +2,9 @@ import type { FilterQuery, SortOrder } from 'mongoose'
 import {
   VEHICLE_STATUSES,
   type ComplianceState,
+  type FinancialStatus,
   type OwnershipType,
+  type PhysicalStatus,
   type VehicleFuelType,
   type VehicleSortField,
   type VehicleStatus,
@@ -11,6 +13,7 @@ import {
 import { rethrowDatabaseError } from '../../exceptions/mongooseError.js'
 import type {
   IVehicle,
+  IVehicleAcquisition,
   IVehicleCompliance,
   IVehicleOwnership,
 } from '../../interfaces/vehicle.interface.js'
@@ -44,8 +47,13 @@ export type VehicleRecord = {
   ownershipType: OwnershipType
   ownership?: IVehicleOwnership
   status: VehicleStatus
+  physicalStatus: PhysicalStatus
+  financialStatus: FinancialStatus
+  preparationRequired: boolean
   compliance: IVehicleCompliance
   complianceState: ComplianceState
+  acquisition?: IVehicleAcquisition
+  gpsUpdatedAt?: Date
   photoStorageKey?: string
   photoMimeType?: string
   deletedAt?: Date
@@ -82,8 +90,13 @@ type PersistableVehicle = {
   ownershipType: string
   ownership?: IVehicleOwnership | null
   status: string
+  physicalStatus?: string | null
+  financialStatus?: string | null
+  preparationRequired?: boolean | null
   compliance?: IVehicleCompliance | null
   complianceState: string
+  acquisition?: IVehicleAcquisition | null
+  gpsUpdatedAt?: Date | null
   photoStorageKey?: string | null
   photoMimeType?: string | null
   deletedAt?: Date | null
@@ -145,12 +158,28 @@ function toRecord(doc: PersistableVehicle): VehicleRecord {
     ownershipType: doc.ownershipType as OwnershipType,
     ownership: toOwnership(doc.ownership),
     status: doc.status as VehicleStatus,
+    physicalStatus: (doc.physicalStatus as PhysicalStatus) ?? 'READY',
+    financialStatus: (doc.financialStatus as FinancialStatus) ?? 'CLEAR',
+    preparationRequired: Boolean(doc.preparationRequired),
     compliance: {
       registrationExpiresOn: doc.compliance?.registrationExpiresOn ?? undefined,
       insuranceExpiresOn: doc.compliance?.insuranceExpiresOn ?? undefined,
       inspectionExpiresOn: doc.compliance?.inspectionExpiresOn ?? undefined,
     },
     complianceState: doc.complianceState as ComplianceState,
+    acquisition: doc.acquisition
+      ? {
+          purchaseOrderId: doc.acquisition.purchaseOrderId,
+          goodsReceiptId: doc.acquisition.goodsReceiptId,
+          vendorInvoiceId: doc.acquisition.vendorInvoiceId,
+          landedCost: doc.acquisition.landedCost,
+          landedCostCurrency: doc.acquisition.landedCostCurrency,
+          financingId: doc.acquisition.financingId,
+          investorId: doc.acquisition.investorId,
+          assetRecognized: Boolean(doc.acquisition.assetRecognized),
+        }
+      : undefined,
+    gpsUpdatedAt: doc.gpsUpdatedAt ?? undefined,
     photoStorageKey: doc.photoStorageKey ?? undefined,
     photoMimeType: doc.photoMimeType ?? undefined,
     deletedAt: doc.deletedAt ?? undefined,
@@ -393,6 +422,11 @@ export type VehicleUpdate = {
     inspectionExpiresOn?: Date | null
   }
   complianceState?: ComplianceState
+  physicalStatus?: PhysicalStatus
+  financialStatus?: FinancialStatus
+  preparationRequired?: boolean
+  acquisition?: IVehicleAcquisition | null
+  gpsUpdatedAt?: Date | null
   photoStorageKey?: string | null
   photoMimeType?: string | null
 }
@@ -401,7 +435,7 @@ function buildUpdate(input: VehicleUpdate): {
   $set: Record<string, unknown>
   $unset: Record<string, ''>
 } {
-  const { compliance, ownership, branchId, legalEntityId, ...plain } = input
+  const { compliance, ownership, acquisition, branchId, legalEntityId, ...plain } = input
   const $set: Record<string, unknown> = {}
   const $unset: Record<string, ''> = {}
 
@@ -415,6 +449,9 @@ function buildUpdate(input: VehicleUpdate): {
 
   if (ownership === null) $unset.ownership = ''
   else if (ownership !== undefined) $set.ownership = omitUndefined({ ...ownership })
+
+  if (acquisition === null) $unset.acquisition = ''
+  else if (acquisition !== undefined) $set.acquisition = omitUndefined({ ...acquisition })
 
   if (compliance) {
     for (const [key, value] of Object.entries(compliance)) {

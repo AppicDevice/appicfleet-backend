@@ -1,5 +1,9 @@
 import { z } from 'zod'
 import {
+  CLOSURE_DEPOSIT_STATUSES,
+  CLOSURE_FINANCIAL_STATUSES,
+  CLOSURE_OPERATIONAL_STATUSES,
+  CLOSURE_READINESS_STATUSES,
   CONTRACT_DOCUMENT_TYPES,
   CONTRACT_SORT_FIELDS,
   CONTRACT_STATUSES,
@@ -124,10 +128,21 @@ export const reasonBodySchema = z.object({
 })
 
 export const extendContractBodySchema = z
-  .object(windowFields)
+  .object({
+    ...windowFields,
+    /** D037 — explicit consent; invoices alone must never extend rental. */
+    renewalConsent: z.boolean(),
+  })
   .superRefine((value, ctx) => {
     if (value.endsAt.getTime() <= value.startsAt.getTime()) {
       ctx.addIssue({ code: 'custom', message: 'Return must be after pickup', path: ['endsAt'] })
+    }
+    if (!value.renewalConsent) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Renewal consent is required. A recurring invoice alone does not extend rental.',
+        path: ['renewalConsent'],
+      })
     }
   })
 
@@ -142,6 +157,9 @@ export const replaceVehicleBodySchema = z.object({
   occurredAt: instantSchema,
   reason: z.string().trim().min(3).max(500),
   notes: optionalText(2000),
+  /** D037 — temporary keeps original vehicle held (reserved) for return. */
+  replacementKind: z.enum(['temporary', 'permanent', 'TEMPORARY', 'PERMANENT']).optional(),
+  mileageKm: z.coerce.number().int().min(0).max(5_000_000).optional(),
 })
 
 const inspectionFields = {
@@ -236,6 +254,25 @@ export const tradeLicenseOcrBodySchema = z.object({
   image: contractOcrSideSchema,
 })
 
+/** D040 — patch independent closure dimensions (final statement is a separate POST). */
+export const updateClosureBodySchema = z
+  .object({
+    operationalStatus: enumInput(Object.values(CLOSURE_OPERATIONAL_STATUSES)).optional(),
+    financialStatus: enumInput(Object.values(CLOSURE_FINANCIAL_STATUSES)).optional(),
+    depositStatus: enumInput(Object.values(CLOSURE_DEPOSIT_STATUSES)).optional(),
+    readinessStatus: enumInput(Object.values(CLOSURE_READINESS_STATUSES)).optional(),
+  })
+  .refine(
+    (body) =>
+      Boolean(
+        body.operationalStatus ||
+          body.financialStatus ||
+          body.depositStatus ||
+          body.readinessStatus,
+      ),
+    { message: 'Provide at least one closure dimension to update.' },
+  )
+
 export type CreateContractBody = z.infer<typeof createContractBodySchema>
 export type UpdateContractBody = z.infer<typeof updateContractBodySchema>
 export type ListContractsQuery = z.infer<typeof listContractsQuerySchema>
@@ -254,3 +291,4 @@ export type ContractDocumentOcrBody = z.infer<typeof contractDocumentOcrBodySche
 export type MulkiyaOcrBody = z.infer<typeof mulkiyaOcrBodySchema>
 export type VatCertificateOcrBody = z.infer<typeof vatCertificateOcrBodySchema>
 export type TradeLicenseOcrBody = z.infer<typeof tradeLicenseOcrBodySchema>
+export type UpdateClosureBody = z.infer<typeof updateClosureBodySchema>

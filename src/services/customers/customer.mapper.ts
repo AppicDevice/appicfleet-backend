@@ -56,6 +56,18 @@ export type CustomerResource = CustomerListResource & {
   licenseIssuedOn?: string
   licenseExpiresOn?: string
   vatNumber?: string
+  creditLimitAmount?: string | null
+  blacklisted: boolean
+  blacklistReason?: string
+  blacklistedAt?: string
+  credit?: {
+    limitAmount: string | null
+    outstandingInvoices: string
+    bookingCommitments: string
+    exposure: string
+    available: string | null
+    currency: string
+  }
   createdBy: string
   updatedAt: string
 }
@@ -118,6 +130,10 @@ export function toCustomerResource(customer: CustomerRecord, reveal: boolean): C
     licenseIssuedOn: optionalDateOnly(customer.licenseIssuedOn),
     licenseExpiresOn: optionalDateOnly(customer.licenseExpiresOn),
     vatNumber: maskValue(customer.vatNumber, reveal),
+    creditLimitAmount: customer.creditLimitAmount ?? null,
+    blacklisted: customer.blacklisted,
+    blacklistReason: customer.blacklistReason,
+    blacklistedAt: customer.blacklistedAt?.toISOString(),
     createdBy: customer.createdBy,
     updatedAt: customer.updatedAt.toISOString(),
   }

@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { appConfig } from '../config/app.config.js'
 import { authRouter } from './auth.routes.js'
 import { bookingRouter } from './booking.routes.js'
+import { crmRouter } from './crm.routes.js'
 import { contractRouter } from './contract.routes.js'
 import { addonRouter } from './addon.routes.js'
 import { branchRouter } from './branch.routes.js'
@@ -19,6 +20,7 @@ import { healthRouter } from './health.routes.js'
 import { legalEntityRouter } from './legal-entity.routes.js'
 import { organizationRouter } from './organization.routes.js'
 import { accountingRouter } from './accounting.routes.js'
+import { bankingRouter } from './banking.routes.js'
 import { taxRouter } from './tax.routes.js'
 import { reportingRouter } from './reporting.routes.js'
 import { investorPortalRouter, investorsAdminRouter } from './investor.routes.js'
@@ -66,6 +68,7 @@ v1.use('/platform', platformRouter)
 v1.use('/vehicles', vehicleRouter)
 v1.use('/customers', customerRouter)
 v1.use('/bookings', bookingRouter)
+v1.use('/crm', crmRouter)
 v1.use('/contracts', contractRouter)
 v1.use('/invoices', invoiceRouter)
 v1.use('/payments', paymentRouter)
@@ -86,6 +89,7 @@ v1.use('/tolls', tollRouter)
 v1.use('/fine-toll-imports', fineTollImportRouter)
 v1.use('/refunds', refundRouter)
 v1.use('/accounting', accountingRouter)
+v1.use('/banking', bankingRouter)
 v1.use('/tax', taxRouter)
 v1.use(reportingRouter)
 v1.use('/investors', investorsAdminRouter)

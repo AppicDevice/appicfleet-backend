@@ -3,6 +3,11 @@ import { sendSuccess } from '../../helpers/response.js'
 import { requireAccess } from '../../middlewares/auth.middleware.js'
 import { getValidated } from '../../middlewares/validation.middleware.js'
 import {
+  getContractClosure,
+  issueFinalStatement,
+  updateContractClosure,
+} from '../../services/contracts/contract-closure.service.js'
+import {
   activateContract,
   addTerms,
   amendPricing,
@@ -57,6 +62,7 @@ import type {
   ReturnBody,
   SignatureBody,
   SignatureCallbackBody,
+  UpdateClosureBody,
   UpdateContractBody,
   UploadContractDocumentBody,
 } from '../../validations/contract.validation.js'
@@ -267,4 +273,22 @@ export const signHandler = asyncHandler(async (req, res) => {
   const { body, params } = getValidated<ValidatedRequest<SignatureBody, unknown, CustomerIdParams>>(req)
   const contract = await signContract(requireAccess(req), params.id, body, getRequestMeta(req))
   sendSuccess(res, 'Signature recorded successfully.', contract)
+})
+
+export const getContractClosureHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  const closure = await getContractClosure(requireAccess(req), params.id)
+  sendSuccess(res, 'Contract closure loaded successfully.', closure)
+})
+
+export const updateContractClosureHandler = asyncHandler(async (req, res) => {
+  const { body, params } = getValidated<ValidatedRequest<UpdateClosureBody, unknown, CustomerIdParams>>(req)
+  const closure = await updateContractClosure(requireAccess(req), params.id, body, getRequestMeta(req))
+  sendSuccess(res, 'Contract closure updated successfully.', closure)
+})
+
+export const issueFinalStatementHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  const statement = await issueFinalStatement(requireAccess(req), params.id, getRequestMeta(req))
+  sendSuccess(res, 'Final statement issued successfully (not a tax invoice).', statement, 201)
 })

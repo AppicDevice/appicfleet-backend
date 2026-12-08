@@ -27,6 +27,12 @@ import { migration026VendorSupplierFields } from './026_vendor_supplier_fields.j
 import { migration027AccountingControl } from './027_accounting_control.js'
 import { migration028ConfigurationEngines } from './028_configuration_engines.js'
 import { migration029PlatformFoundation } from './029_platform_foundation.js'
+import { migration030VehicleFleetOps } from './030_vehicle_fleet_ops.js'
+import { migration031CustomerCreditExposure } from './031_customer_credit_exposure.js'
+import { migration032ChargesProtectionDeposits } from './032_charges_protection_deposits.js'
+import { migration033ContractClosureSettlements } from './033_contract_closure_settlements.js'
+import { migration034RentalCrm } from './034_rental_crm.js'
+import { migration035Banking } from './035_banking.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -63,4 +69,10 @@ export const migrations: readonly MigrationDefinition[] = [
   migration027AccountingControl,
   migration028ConfigurationEngines,
   migration029PlatformFoundation,
+  migration030VehicleFleetOps,
+  migration031CustomerCreditExposure,
+  migration032ChargesProtectionDeposits,
+  migration033ContractClosureSettlements,
+  migration034RentalCrm,
+  migration035Banking,
 ]

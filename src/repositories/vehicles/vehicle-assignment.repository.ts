@@ -75,6 +75,11 @@ function toRecord(doc: PersistableAssignment): VehicleAssignmentRecord {
  * Half-open coverage: assignment matches when startsAt <= instant < endsAt.
  * Used for fine/toll event-time responsibility (never current vehicle customer).
  */
+/**
+ * D039 — custody at occurrence time.
+ * Includes RELEASED windows so post-close fines/tolls still map to the renter who
+ * held the vehicle at eventAt, never the vehicle's current holder.
+ */
 export async function findAssignmentsCoveringInstant(
   vehicleId: string,
   organizationId: string,
@@ -86,7 +91,7 @@ export async function findAssignmentsCoveringInstant(
   const docs = await VehicleAssignment.find({
     vehicleId: vehicleObjectId,
     organizationId: orgId,
-    status: ASSIGNMENT_STATUSES.ACTIVE,
+    status: { $in: [ASSIGNMENT_STATUSES.ACTIVE, ASSIGNMENT_STATUSES.RELEASED] },
     startsAt: { $lte: instant },
     endsAt: { $gt: instant },
   })

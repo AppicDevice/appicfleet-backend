@@ -70,6 +70,11 @@ const customerSchema = new Schema<ICustomer>(
     licenseIssuedOn: { type: Date },
     licenseExpiresOn: { type: Date },
     vatNumber: { type: String, trim: true, uppercase: true, maxlength: 80 },
+    creditLimitAmount: { type: String, trim: true, maxlength: 20, default: null },
+    blacklisted: { type: Boolean, required: true, default: false },
+    blacklistReason: { type: String, trim: true, maxlength: 500 },
+    blacklistedAt: { type: Date },
+    blacklistedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     normalizedEmail: { type: String, maxlength: 200 },
     normalizedPhone: { type: String, maxlength: 40 },
     documentStatus: {
@@ -91,5 +96,7 @@ customerSchema.index({ organizationId: 1, normalizedPhone: 1 })
 customerSchema.index({ organizationId: 1, branchId: 1, status: 1 })
 customerSchema.index({ organizationId: 1, type: 1 })
 customerSchema.index({ organizationId: 1, customerType: 1, deletedAt: 1 })
+/** D031 — blacklist lookups must always include organizationId (no cross-tenant match). */
+customerSchema.index({ organizationId: 1, blacklisted: 1 })
 
 export const Customer = model<ICustomer>('Customer', customerSchema)

@@ -1,11 +1,22 @@
 import { createHash } from 'node:crypto'
 import type { FilterQuery, SortOrder } from 'mongoose'
 import {
+  CLOSURE_DEPOSIT_STATUSES,
+  CLOSURE_FINANCIAL_STATUSES,
+  CLOSURE_OPERATIONAL_STATUSES,
+  CLOSURE_READINESS_STATUSES,
   CONTRACT_TYPES,
   CONTRACT_STATUSES,
+  SETTLEMENT_KINDS,
+  SETTLEMENT_STATUSES,
+  type ClosureDepositStatus,
+  type ClosureFinancialStatus,
+  type ClosureOperationalStatus,
+  type ClosureReadinessStatus,
   type ContractSortField,
   type ContractStatus,
   type ContractType,
+  type SettlementStatus,
 } from '../../constants/contracts.js'
 import { rethrowDatabaseError } from '../../exceptions/mongooseError.js'
 import {
@@ -18,6 +29,7 @@ import {
   ContractPricingAmendment,
   ContractReplacement,
   ContractReturn,
+  ContractSettlement,
   ContractSignature,
   ContractStatusEvent,
   ContractTermsVersion,
@@ -33,6 +45,18 @@ export type CustomerSnapshot = {
   email?: string
   phone?: string
   companyName?: string
+}
+
+export type ContractClosureState = {
+  operationalStatus: ClosureOperationalStatus
+  financialStatus: ClosureFinancialStatus
+  depositStatus: ClosureDepositStatus
+  readinessStatus: ClosureReadinessStatus
+  operationalClosedAt?: Date
+  financialSettledAt?: Date
+  depositClosedAt?: Date
+  readinessReadyAt?: Date
+  updatedBy?: string
 }
 
 export type ContractRecord = {
@@ -66,6 +90,29 @@ export type ContractRecord = {
   approvedBy?: string
   approvedAt?: Date
   activatedAt?: Date
+  closure: ContractClosureState
+  createdBy: string
+  createdAt: Date
+  updatedAt: Date
+}
+
+export type ContractSettlementRecord = {
+  id: string
+  organizationId: string
+  legalEntityId: string
+  branchId: string
+  contractId: string
+  customerId: string
+  statementNumber: string
+  kind: string
+  status: SettlementStatus
+  currency: string
+  lines: Array<{ description: string; amount: string; sourceKind?: string; sourceId?: string }>
+  totalAmount: string
+  isTaxInvoice: boolean
+  disclaimer: string
+  issuedAt?: Date
+  issuedBy?: string
   createdBy: string
   createdAt: Date
   updatedAt: Date
@@ -102,9 +149,47 @@ type Persistable = {
   approvedBy?: { toString(): string }
   approvedAt?: Date
   activatedAt?: Date
+  closure?: {
+    operationalStatus?: string
+    financialStatus?: string
+    depositStatus?: string
+    readinessStatus?: string
+    operationalClosedAt?: Date
+    financialSettledAt?: Date
+    depositClosedAt?: Date
+    readinessReadyAt?: Date
+    updatedBy?: { toString(): string }
+  } | null
   createdBy: { toString(): string }
   createdAt: Date
   updatedAt: Date
+}
+
+function defaultClosure(): ContractClosureState {
+  return {
+    operationalStatus: CLOSURE_OPERATIONAL_STATUSES.OPEN,
+    financialStatus: CLOSURE_FINANCIAL_STATUSES.OPEN,
+    depositStatus: CLOSURE_DEPOSIT_STATUSES.OPEN,
+    readinessStatus: CLOSURE_READINESS_STATUSES.BLOCKED,
+  }
+}
+
+function toClosure(raw: Persistable['closure']): ContractClosureState {
+  if (!raw) return defaultClosure()
+  return {
+    operationalStatus:
+      (raw.operationalStatus as ClosureOperationalStatus) || CLOSURE_OPERATIONAL_STATUSES.OPEN,
+    financialStatus:
+      (raw.financialStatus as ClosureFinancialStatus) || CLOSURE_FINANCIAL_STATUSES.OPEN,
+    depositStatus: (raw.depositStatus as ClosureDepositStatus) || CLOSURE_DEPOSIT_STATUSES.OPEN,
+    readinessStatus:
+      (raw.readinessStatus as ClosureReadinessStatus) || CLOSURE_READINESS_STATUSES.BLOCKED,
+    operationalClosedAt: raw.operationalClosedAt,
+    financialSettledAt: raw.financialSettledAt,
+    depositClosedAt: raw.depositClosedAt,
+    readinessReadyAt: raw.readinessReadyAt,
+    updatedBy: raw.updatedBy?.toString(),
+  }
 }
 
 function toContract(doc: Persistable): ContractRecord {
@@ -139,6 +224,7 @@ function toContract(doc: Persistable): ContractRecord {
     approvedBy: doc.approvedBy?.toString(),
     approvedAt: doc.approvedAt,
     activatedAt: doc.activatedAt,
+    closure: toClosure(doc.closure),
     createdBy: doc.createdBy.toString(),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
@@ -537,14 +623,35 @@ export async function insertCharge(input: {
   periodEnd: Date
   createdBy: string
   supersededBy?: string
+  taxRatePercent?: string
+  taxAmount?: string
+  liabilityKind?: 'NONE' | 'WAIVER' | 'SECURITY_DEPOSIT'
 }) {
-  const doc = await ContractCharge.create({
-    ...input,
-    contractId: toObjectId(input.contractId),
-    organizationId: toObjectId(input.organizationId),
-    createdBy: toObjectId(input.createdBy),
-  })
-  return doc
+  try {
+    const doc = await ContractCharge.create({
+      ...input,
+      taxRatePercent: input.taxRatePercent ?? '0.00',
+      taxAmount: input.taxAmount ?? '0.00',
+      liabilityKind: input.liabilityKind ?? 'NONE',
+      contractId: toObjectId(input.contractId),
+      organizationId: toObjectId(input.organizationId),
+      createdBy: toObjectId(input.createdBy),
+    })
+    return doc
+  } catch (error) {
+    rethrowDatabaseError(error, 'Duplicate event charge rejected for this contract source.')
+  }
+}
+
+export async function findChargeBySource(
+  contractId: string,
+  kind: string,
+  sourceId: string,
+): Promise<{ id: string } | null> {
+  const id = toObjectId(contractId)
+  if (!id) return null
+  const doc = await ContractCharge.findOne({ contractId: id, kind, sourceId }).select('_id').lean()
+  return doc ? { id: String(doc._id) } : null
 }
 
 export async function listCharges(contractId: string) {
@@ -608,13 +715,23 @@ export async function insertExtension(input: {
   quantityDays: number
   totalAmount: string
   rateType: string
+  renewalConsent: boolean
+  renewalConsentBy: string
   createdBy: string
 }) {
   return ContractExtension.create({
-    ...input,
     contractId: toObjectId(input.contractId),
     organizationId: toObjectId(input.organizationId),
     assignmentId: toObjectId(input.assignmentId),
+    startsAt: input.startsAt,
+    endsAt: input.endsAt,
+    currency: input.currency,
+    unitAmount: input.unitAmount,
+    quantityDays: input.quantityDays,
+    totalAmount: input.totalAmount,
+    rateType: input.rateType,
+    renewalConsent: input.renewalConsent,
+    renewalConsentBy: toObjectId(input.renewalConsentBy),
     createdBy: toObjectId(input.createdBy),
   })
 }
@@ -645,6 +762,8 @@ export async function insertReplacement(input: {
   notes?: string
   status: string
   occurredAt: Date
+  replacementKind?: 'TEMPORARY' | 'PERMANENT'
+  mileageKm?: number
   requestedBy: string
   approvedBy: string
 }) {
@@ -661,6 +780,8 @@ export async function insertReplacement(input: {
     notes: input.notes,
     status: input.status,
     occurredAt: input.occurredAt,
+    replacementKind: input.replacementKind ?? 'PERMANENT',
+    mileageKm: input.mileageKm,
     requestedBy: toObjectId(input.requestedBy),
     approvedBy: toObjectId(input.approvedBy),
   })
@@ -806,4 +927,148 @@ export async function contractIdForKey(organizationId: string, key: string): Pro
   if (!orgId) return undefined
   const doc = await ContractIdempotency.findOne({ organizationId: orgId, key }).lean()
   return doc?.contractId?.toString()
+}
+
+/** D040 — update independent closure dimensions without forcing contract.status. */
+export async function patchContractClosure(
+  id: string,
+  organizationId: string,
+  closure: ContractClosureState,
+): Promise<ContractRecord | null> {
+  const objectId = toObjectId(id)
+  const orgId = toObjectId(organizationId)
+  if (!objectId || !orgId) return null
+  const doc = await Contract.findOneAndUpdate(
+    { _id: objectId, organizationId: orgId },
+    {
+      $set: {
+        closure: {
+          ...closure,
+          updatedBy: closure.updatedBy ? toObjectId(closure.updatedBy) : undefined,
+        },
+      },
+    },
+    { new: true },
+  ).lean()
+  return doc ? toContract(doc as Persistable) : null
+}
+
+function toSettlement(doc: {
+  _id: { toString(): string }
+  organizationId: { toString(): string }
+  legalEntityId: { toString(): string }
+  branchId: { toString(): string }
+  contractId: { toString(): string }
+  customerId: { toString(): string }
+  statementNumber: string
+  kind: string
+  status: string
+  currency: string
+  lines?: Array<{ description: string; amount: string; sourceKind?: string; sourceId?: string }>
+  totalAmount: string
+  isTaxInvoice: boolean
+  disclaimer: string
+  issuedAt?: Date
+  issuedBy?: { toString(): string }
+  createdBy: { toString(): string }
+  createdAt: Date
+  updatedAt: Date
+}): ContractSettlementRecord {
+  return {
+    id: doc._id.toString(),
+    organizationId: doc.organizationId.toString(),
+    legalEntityId: doc.legalEntityId.toString(),
+    branchId: doc.branchId.toString(),
+    contractId: doc.contractId.toString(),
+    customerId: doc.customerId.toString(),
+    statementNumber: doc.statementNumber,
+    kind: doc.kind,
+    status: doc.status as SettlementStatus,
+    currency: doc.currency,
+    lines: (doc.lines ?? []).map((line) => ({
+      description: line.description,
+      amount: line.amount,
+      sourceKind: line.sourceKind,
+      sourceId: line.sourceId,
+    })),
+    totalAmount: doc.totalAmount,
+    isTaxInvoice: Boolean(doc.isTaxInvoice),
+    disclaimer: doc.disclaimer,
+    issuedAt: doc.issuedAt,
+    issuedBy: doc.issuedBy?.toString(),
+    createdBy: doc.createdBy.toString(),
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  }
+}
+
+export async function allocateSettlementNumber(organizationId: string): Promise<string> {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) throw new Error('organizationId is required')
+  const counter = await ContractCounter.findOneAndUpdate(
+    { organizationId: orgId, name: 'settlement' },
+    { $inc: { seq: 1 } },
+    { upsert: true, new: true },
+  ).lean()
+  const seq = Number(counter?.seq ?? 1)
+  return `STM-${String(seq).padStart(5, '0')}`
+}
+
+export async function findIssuedFinalStatement(
+  contractId: string,
+): Promise<ContractSettlementRecord | null> {
+  const id = toObjectId(contractId)
+  if (!id) return null
+  const doc = await ContractSettlement.findOne({
+    contractId: id,
+    kind: SETTLEMENT_KINDS.FINAL_STATEMENT,
+    status: SETTLEMENT_STATUSES.ISSUED,
+  })
+    .sort({ issuedAt: -1 })
+    .lean()
+  return doc ? toSettlement(doc as Parameters<typeof toSettlement>[0]) : null
+}
+
+export async function listSettlementsForContract(contractId: string): Promise<ContractSettlementRecord[]> {
+  const id = toObjectId(contractId)
+  if (!id) return []
+  const docs = await ContractSettlement.find({ contractId: id }).sort({ createdAt: -1 }).lean()
+  return docs.map((doc) => toSettlement(doc as Parameters<typeof toSettlement>[0]))
+}
+
+export async function insertFinalStatement(input: {
+  organizationId: string
+  legalEntityId: string
+  branchId: string
+  contractId: string
+  customerId: string
+  statementNumber: string
+  currency: string
+  lines: Array<{ description: string; amount: string; sourceKind?: string; sourceId?: string }>
+  totalAmount: string
+  createdBy: string
+}): Promise<ContractSettlementRecord> {
+  try {
+    const doc = await ContractSettlement.create({
+      organizationId: toObjectId(input.organizationId),
+      legalEntityId: toObjectId(input.legalEntityId),
+      branchId: toObjectId(input.branchId),
+      contractId: toObjectId(input.contractId),
+      customerId: toObjectId(input.customerId),
+      statementNumber: input.statementNumber,
+      kind: SETTLEMENT_KINDS.FINAL_STATEMENT,
+      status: SETTLEMENT_STATUSES.ISSUED,
+      currency: input.currency,
+      lines: input.lines,
+      totalAmount: input.totalAmount,
+      isTaxInvoice: false,
+      disclaimer: 'Final statement — not a tax invoice. Do not use for tax filing.',
+      issuedAt: new Date(),
+      issuedBy: toObjectId(input.createdBy),
+      createdBy: toObjectId(input.createdBy),
+    })
+    return toSettlement(doc.toObject() as Parameters<typeof toSettlement>[0])
+  } catch (error) {
+    rethrowDatabaseError(error, 'A final statement with this number already exists.')
+  }
 }

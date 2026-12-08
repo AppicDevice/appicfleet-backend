@@ -13,14 +13,21 @@ import {
   listChargeStatusEvents,
   listRefunds,
   recordChargeStatusEvent,
+  sumOpenDepositRefundAmount,
   transitionRefund,
   type RefundRecord,
 } from '../../repositories/charges/charges.repository.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
 import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
-import { findDepositById } from '../../repositories/finance/finance.repository.js'
+import {
+  findDepositById,
+  insertDepositEvent,
+  updateDepositAmounts,
+} from '../../repositories/finance/finance.repository.js'
+import { DEPOSIT_EVENT_KINDS, DEPOSIT_LIABILITY_KINDS, DEPOSIT_STATUSES } from '../../constants/finance.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
-import { compareMoney, normalizeMoney } from '../../utils/money.js'
+import { addMoney, compareMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
+import { computeCustomerCreditExposure } from '../customers/credit-exposure.service.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
@@ -115,13 +122,30 @@ export async function createRefund(ctx: AccessContext, body: CreateRefundBody, m
     if (deposit.customerId !== body.customerId) {
       throw invalidField('depositId', 'Deposit customer must match refund customer.')
     }
-    if (compareMoney(amount, deposit.remainingAmount) > 0) {
-      throw invalidField('amount', 'Refund amount exceeds refundable deposit balance.')
+    // D035/D038 — waiver fees are not refundable security liability.
+    if (deposit.liabilityKind === DEPOSIT_LIABILITY_KINDS.WAIVER) {
+      throw invalidField('depositId', 'Waiver fees are not refundable as deposits.')
+    }
+    const reserved = await sumOpenDepositRefundAmount(organizationId, deposit.id)
+    const available = subtractMoney(deposit.remainingAmount, reserved, true)
+    if (compareMoney(available, '0.00') < 0 || compareMoney(amount, available) > 0) {
+      throw invalidField(
+        'amount',
+        `Refund cannot exceed available liability (${available} after open refunds).`,
+      )
     }
   }
 
   if (sourceKind === REFUND_SOURCES.PAYMENT && !body.paymentId) {
     throw invalidField('paymentId', 'paymentId is required for payment refunds.')
+  }
+
+  // D038 — non-deposit refunds cannot proceed when customer credit is already over limit.
+  if (sourceKind !== REFUND_SOURCES.DEPOSIT) {
+    const credit = await computeCustomerCreditExposure(customer)
+    if (credit.available != null && compareMoney(credit.available, '0.00') < 0) {
+      throw conflict('Customer credit exposure exceeds limit; resolve before non-deposit refunds.')
+    }
   }
 
   const documentNumber = await allocateChargeNumber(organizationId, 'refund')
@@ -313,6 +337,10 @@ export async function executeRefund(ctx: AccessContext, id: string, meta: Reques
     throw invalidField('status', `Refund cannot be executed from ${toPublicEnum(existing.status)}`)
   }
 
+  let depositForRelease:
+    | Awaited<ReturnType<typeof findDepositById>>
+    | undefined
+
   if (existing.sourceKind === REFUND_SOURCES.DEPOSIT && existing.depositId) {
     const deposit = await findDepositById(existing.depositId)
     if (!deposit || !canAccessChargeRecord(ctx, {
@@ -322,9 +350,18 @@ export async function executeRefund(ctx: AccessContext, id: string, meta: Reques
     })) {
       throw notFound('Deposit was not found.')
     }
-    if (compareMoney(existing.amount, deposit.remainingAmount) > 0) {
+    if (deposit.liabilityKind === DEPOSIT_LIABILITY_KINDS.WAIVER) {
+      throw conflict('Waiver fees are not refundable as deposits.')
+    }
+    const reservedOthers = await sumOpenDepositRefundAmount(
+      existing.organizationId,
+      deposit.id,
+      existing.id,
+    )
+    const available = subtractMoney(deposit.remainingAmount, reservedOthers, true)
+    if (compareMoney(existing.amount, available) > 0) {
       const failed = await transitionRefund(existing.id, existing.status, REFUND_STATUSES.FAILED, {
-        failedReason: 'Refund exceeds remaining deposit balance.',
+        failedReason: 'Refund exceeds available deposit liability.',
       })
       await emitAccountingSourceEvent({
         organizationId: existing.organizationId,
@@ -337,6 +374,7 @@ export async function executeRefund(ctx: AccessContext, id: string, meta: Reques
       if (!failed) throw conflict('Refund execution failed.')
       return detail(failed)
     }
+    depositForRelease = deposit
   }
 
   const processing = await transitionRefund(
@@ -347,9 +385,37 @@ export async function executeRefund(ctx: AccessContext, id: string, meta: Reques
   )
   if (!processing) throw conflict('Refund could not start processing.')
 
-  // Execution records completion against Module 8 deposit/payment systems without a second gateway.
-  // For deposit refunds, remaining balance is reduced via deposit release API by the operator;
-  // this module records the refund lifecycle and emits accounting source events.
+  // D038 — deposit refunds reduce remaining liability atomically on execute.
+  if (depositForRelease && existing.depositId) {
+    const releasedAmount = addMoney(depositForRelease.releasedAmount, existing.amount)
+    const remainingAmount = subtractMoney(depositForRelease.remainingAmount, existing.amount)
+    const status =
+      compareMoney(remainingAmount, '0.00') === 0
+        ? DEPOSIT_STATUSES.RELEASED
+        : DEPOSIT_STATUSES.PARTIALLY_APPLIED
+    const updated = await updateDepositAmounts(depositForRelease.id, depositForRelease.remainingAmount, {
+      appliedAmount: depositForRelease.appliedAmount,
+      releasedAmount,
+      remainingAmount,
+      status,
+      releasedAt: compareMoney(remainingAmount, '0.00') === 0 ? new Date() : undefined,
+    })
+    if (!updated) {
+      await transitionRefund(processing.id, REFUND_STATUSES.PROCESSING, REFUND_STATUSES.FAILED, {
+        failedReason: 'Deposit was modified concurrently.',
+      })
+      throw conflict('Deposit was modified concurrently. Retry the refund.')
+    }
+    await insertDepositEvent({
+      depositId: depositForRelease.id,
+      organizationId: depositForRelease.organizationId,
+      kind: DEPOSIT_EVENT_KINDS.REFUNDED,
+      amount: existing.amount,
+      reason: existing.reason,
+      actorUserId: ctx.userId,
+    })
+  }
+
   const completed = await transitionRefund(processing.id, REFUND_STATUSES.PROCESSING, REFUND_STATUSES.COMPLETED, {
     executedBy: ctx.userId,
     executedAt: new Date(),

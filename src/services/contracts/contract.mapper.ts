@@ -16,6 +16,19 @@ function iso(value: unknown): string | undefined {
   return undefined
 }
 
+export function toClosureResource(closure: ContractRecord['closure']) {
+  return {
+    operationalStatus: toPublicEnum(closure.operationalStatus),
+    financialStatus: toPublicEnum(closure.financialStatus),
+    depositStatus: toPublicEnum(closure.depositStatus),
+    readinessStatus: toPublicEnum(closure.readinessStatus),
+    operationalClosedAt: closure.operationalClosedAt?.toISOString(),
+    financialSettledAt: closure.financialSettledAt?.toISOString(),
+    depositClosedAt: closure.depositClosedAt?.toISOString(),
+    readinessReadyAt: closure.readinessReadyAt?.toISOString(),
+  }
+}
+
 export function toContractResource(contract: ContractRecord) {
   return {
     id: contract.id,
@@ -48,6 +61,7 @@ export function toContractResource(contract: ContractRecord) {
     acceptedTermsVersionId: contract.acceptedTermsVersionId,
     approvedAt: contract.approvedAt?.toISOString(),
     activatedAt: contract.activatedAt?.toISOString(),
+    closure: toClosureResource(contract.closure),
     createdAt: contract.createdAt.toISOString(),
     updatedAt: contract.updatedAt.toISOString(),
   }
@@ -81,6 +95,19 @@ export function toContractDetail(input: {
   handover: Row | null
   vehicleReturn: Row | null
   history: Row[]
+  settlements?: Array<{
+    id: string
+    statementNumber: string
+    kind: string
+    status: string
+    currency: string
+    lines: Array<{ description: string; amount: string; sourceKind?: string; sourceId?: string }>
+    totalAmount: string
+    isTaxInvoice: boolean
+    disclaimer: string
+    issuedAt?: Date
+    createdAt: Date
+  }>
   documents: {
     id: string
     documentType: string
@@ -93,6 +120,19 @@ export function toContractDetail(input: {
   const charges = input.charges.map(chargeOf)
   return {
     ...toContractResource(input.contract),
+    settlements: (input.settlements ?? []).map((row) => ({
+      id: row.id,
+      statementNumber: row.statementNumber,
+      kind: toPublicEnum(row.kind),
+      status: toPublicEnum(row.status),
+      currency: row.currency,
+      lines: row.lines,
+      totalAmount: row.totalAmount,
+      isTaxInvoice: row.isTaxInvoice,
+      disclaimer: row.disclaimer,
+      issuedAt: row.issuedAt?.toISOString(),
+      createdAt: row.createdAt.toISOString(),
+    })),
     assignments: input.assignments.map((row) => ({
       id: row.id,
       vehicleId: row.vehicleId,

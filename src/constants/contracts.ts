@@ -37,12 +37,62 @@ export const CONTRACT_STATUSES = {
 } as const
 export type ContractStatus = (typeof CONTRACT_STATUSES)[keyof typeof CONTRACT_STATUSES]
 
+/** D040 — independent closure dimensions (not a single contract.status). */
+export const CLOSURE_OPERATIONAL_STATUSES = {
+  OPEN: 'OPEN',
+  RETURNED: 'RETURNED',
+  CLOSED: 'CLOSED',
+} as const
+export type ClosureOperationalStatus =
+  (typeof CLOSURE_OPERATIONAL_STATUSES)[keyof typeof CLOSURE_OPERATIONAL_STATUSES]
+
+export const CLOSURE_FINANCIAL_STATUSES = {
+  OPEN: 'OPEN',
+  SETTLED: 'SETTLED',
+  WRITE_OFF: 'WRITE_OFF',
+} as const
+export type ClosureFinancialStatus =
+  (typeof CLOSURE_FINANCIAL_STATUSES)[keyof typeof CLOSURE_FINANCIAL_STATUSES]
+
+export const CLOSURE_DEPOSIT_STATUSES = {
+  OPEN: 'OPEN',
+  HELD: 'HELD',
+  RELEASED: 'RELEASED',
+  APPLIED: 'APPLIED',
+} as const
+export type ClosureDepositStatus =
+  (typeof CLOSURE_DEPOSIT_STATUSES)[keyof typeof CLOSURE_DEPOSIT_STATUSES]
+
+export const CLOSURE_READINESS_STATUSES = {
+  BLOCKED: 'BLOCKED',
+  READY: 'READY',
+} as const
+export type ClosureReadinessStatus =
+  (typeof CLOSURE_READINESS_STATUSES)[keyof typeof CLOSURE_READINESS_STATUSES]
+
+/** Final statement is settlement only — never a tax invoice document. */
+export const SETTLEMENT_KINDS = {
+  FINAL_STATEMENT: 'FINAL_STATEMENT',
+} as const
+
+export const SETTLEMENT_STATUSES = {
+  DRAFT: 'DRAFT',
+  ISSUED: 'ISSUED',
+  VOID: 'VOID',
+} as const
+export type SettlementStatus = (typeof SETTLEMENT_STATUSES)[keyof typeof SETTLEMENT_STATUSES]
+
 export const CHARGE_KINDS = {
   RENTAL: 'RENTAL',
   EXTENSION: 'EXTENSION',
   AMENDMENT: 'AMENDMENT',
   FINE_RECOVERY: 'FINE_RECOVERY',
   TOLL_RECOVERY: 'TOLL_RECOVERY',
+  /** D035 — protection plan / CDW / SCDW lines (waiver fees, not deposits). */
+  PROTECTION: 'PROTECTION',
+  ADDON: 'ADDON',
+  MILEAGE: 'MILEAGE',
+  FUEL: 'FUEL',
 } as const
 export type ChargeKind = (typeof CHARGE_KINDS)[keyof typeof CHARGE_KINDS]
 

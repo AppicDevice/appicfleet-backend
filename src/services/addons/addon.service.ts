@@ -1,9 +1,11 @@
 import {
   ADDON_CATEGORIES,
   ADDON_CHARGE_TYPES,
+  ADDON_LIABILITY_KINDS,
   DEFAULT_ADDON_SEEDS,
   type AddonCategory,
   type AddonChargeType,
+  type AddonLiabilityKind,
 } from '../../constants/addons.js'
 import { ENTITY_STATUSES } from '../../constants/roles.js'
 import {
@@ -44,6 +46,7 @@ export type AddonResource = {
   nameAr?: string
   category: 'extra' | 'protection'
   chargeType: 'none' | 'fixed' | 'per_unit' | 'address_fee'
+  liabilityKind: 'none' | 'waiver' | 'security_deposit'
   includesProtection: boolean
   defaultFee?: number
   showOnContract: boolean
@@ -63,6 +66,7 @@ function toResource(addon: AddonRecord): AddonResource {
     nameAr: addon.nameAr,
     category: toPublicEnum(addon.category) as AddonResource['category'],
     chargeType: toPublicEnum(addon.chargeType) as AddonResource['chargeType'],
+    liabilityKind: toPublicEnum(addon.liabilityKind) as AddonResource['liabilityKind'],
     includesProtection: addon.includesProtection,
     defaultFee: addon.defaultFee,
     showOnContract: addon.showOnContract,
@@ -103,6 +107,19 @@ function normalizeChargeType(value: string | undefined): AddonChargeType | undef
     upper === ADDON_CHARGE_TYPES.FIXED ||
     upper === ADDON_CHARGE_TYPES.PER_UNIT ||
     upper === ADDON_CHARGE_TYPES.ADDRESS_FEE
+  ) {
+    return upper
+  }
+  return undefined
+}
+
+function normalizeLiabilityKind(value: string | undefined): AddonLiabilityKind | undefined {
+  if (!value) return undefined
+  const upper = value.toUpperCase()
+  if (
+    upper === ADDON_LIABILITY_KINDS.NONE ||
+    upper === ADDON_LIABILITY_KINDS.WAIVER ||
+    upper === ADDON_LIABILITY_KINDS.SECURITY_DEPOSIT
   ) {
     return upper
   }
@@ -150,11 +167,29 @@ export async function addAddon(
   const chargeType =
     normalizeChargeType(input.chargeType) ||
     (category === ADDON_CATEGORIES.PROTECTION
-      ? ADDON_CHARGE_TYPES.NONE
+      ? ADDON_CHARGE_TYPES.FIXED
       : ADDON_CHARGE_TYPES.FIXED)
 
-  if (category === ADDON_CATEGORIES.PROTECTION && chargeType !== ADDON_CHARGE_TYPES.NONE) {
-    throw invalidField('chargeType', 'Protection plans do not collect a separate fee here.')
+  if (
+    category === ADDON_CATEGORIES.PROTECTION &&
+    chargeType !== ADDON_CHARGE_TYPES.NONE &&
+    chargeType !== ADDON_CHARGE_TYPES.FIXED
+  ) {
+    throw invalidField('chargeType', 'Protection plans use none or a fixed waiver fee.')
+  }
+
+  const liabilityKind =
+    normalizeLiabilityKind(input.liabilityKind) ||
+    (category === ADDON_CATEGORIES.PROTECTION
+      ? ADDON_LIABILITY_KINDS.WAIVER
+      : ADDON_LIABILITY_KINDS.NONE)
+
+  // D035 — waiver fees must never be classified as security deposits.
+  if (
+    liabilityKind === ADDON_LIABILITY_KINDS.SECURITY_DEPOSIT &&
+    category === ADDON_CATEGORIES.PROTECTION
+  ) {
+    throw invalidField('liabilityKind', 'Protection waiver fees are not refundable deposits.')
   }
 
   try {
@@ -165,6 +200,7 @@ export async function addAddon(
       nameAr: input.nameAr,
       category,
       chargeType,
+      liabilityKind,
       includesProtection:
         category === ADDON_CATEGORIES.EXTRA ? Boolean(input.includesProtection) : false,
       defaultFee: input.defaultFee,
@@ -192,9 +228,20 @@ export async function changeAddon(
 
   const category = normalizeCategory(input.category) ?? existing.category
   const chargeType = normalizeChargeType(input.chargeType) ?? existing.chargeType
+  const liabilityKind = normalizeLiabilityKind(input.liabilityKind) ?? existing.liabilityKind
 
-  if (category === ADDON_CATEGORIES.PROTECTION && chargeType !== ADDON_CHARGE_TYPES.NONE) {
-    throw invalidField('chargeType', 'Protection plans do not collect a separate fee here.')
+  if (
+    category === ADDON_CATEGORIES.PROTECTION &&
+    chargeType !== ADDON_CHARGE_TYPES.NONE &&
+    chargeType !== ADDON_CHARGE_TYPES.FIXED
+  ) {
+    throw invalidField('chargeType', 'Protection plans use none or a fixed waiver fee.')
+  }
+  if (
+    liabilityKind === ADDON_LIABILITY_KINDS.SECURITY_DEPOSIT &&
+    category === ADDON_CATEGORIES.PROTECTION
+  ) {
+    throw invalidField('liabilityKind', 'Protection waiver fees are not refundable deposits.')
   }
 
   if (existing.isSystem && input.category && category !== existing.category) {
@@ -205,11 +252,8 @@ export async function changeAddon(
     name: input.name,
     nameAr: input.nameAr,
     category: existing.isSystem ? undefined : input.category ? category : undefined,
-    chargeType: existing.isSystem && existing.category === ADDON_CATEGORIES.PROTECTION
-      ? undefined
-      : input.chargeType
-        ? chargeType
-        : undefined,
+    chargeType: input.chargeType ? chargeType : undefined,
+    liabilityKind: input.liabilityKind ? liabilityKind : undefined,
     includesProtection:
       category === ADDON_CATEGORIES.EXTRA ? input.includesProtection : false,
     defaultFee: input.defaultFee,

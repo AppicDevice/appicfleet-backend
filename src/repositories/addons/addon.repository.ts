@@ -1,5 +1,6 @@
 import type { FilterQuery } from 'mongoose'
-import type { AddonCategory, AddonChargeType } from '../../constants/addons.js'
+import type { AddonCategory, AddonChargeType, AddonLiabilityKind } from '../../constants/addons.js'
+import { ADDON_LIABILITY_KINDS } from '../../constants/addons.js'
 import { ENTITY_STATUSES, type EntityStatus } from '../../constants/roles.js'
 import { rethrowDatabaseError } from '../../exceptions/mongooseError.js'
 import type { IContractAddon } from '../../interfaces/addon.interface.js'
@@ -14,6 +15,7 @@ export type AddonRecord = {
   nameAr?: string
   category: AddonCategory
   chargeType: AddonChargeType
+  liabilityKind: AddonLiabilityKind
   includesProtection: boolean
   defaultFee?: number
   showOnContract: boolean
@@ -32,6 +34,7 @@ type Persistable = {
   nameAr?: string | null
   category: string
   chargeType: string
+  liabilityKind?: string | null
   includesProtection: boolean
   defaultFee?: number | null
   showOnContract: boolean
@@ -40,6 +43,18 @@ type Persistable = {
   status: string
   createdAt: Date
   updatedAt: Date
+}
+
+function toLiabilityKind(value: string | null | undefined, category: string): AddonLiabilityKind {
+  const upper = String(value ?? '').toUpperCase()
+  if (
+    upper === ADDON_LIABILITY_KINDS.WAIVER ||
+    upper === ADDON_LIABILITY_KINDS.SECURITY_DEPOSIT ||
+    upper === ADDON_LIABILITY_KINDS.NONE
+  ) {
+    return upper
+  }
+  return category === 'PROTECTION' ? ADDON_LIABILITY_KINDS.WAIVER : ADDON_LIABILITY_KINDS.NONE
 }
 
 function toRecord(doc: Persistable): AddonRecord {
@@ -51,6 +66,7 @@ function toRecord(doc: Persistable): AddonRecord {
     nameAr: doc.nameAr?.trim() || undefined,
     category: doc.category as AddonCategory,
     chargeType: doc.chargeType as AddonChargeType,
+    liabilityKind: toLiabilityKind(doc.liabilityKind, doc.category),
     includesProtection: Boolean(doc.includesProtection),
     defaultFee: doc.defaultFee == null ? undefined : doc.defaultFee,
     showOnContract: Boolean(doc.showOnContract),
@@ -118,6 +134,7 @@ export async function createAddon(input: {
   nameAr?: string
   category: AddonCategory
   chargeType: AddonChargeType
+  liabilityKind?: AddonLiabilityKind
   includesProtection?: boolean
   defaultFee?: number
   showOnContract?: boolean
@@ -126,6 +143,9 @@ export async function createAddon(input: {
   status?: EntityStatus
 }): Promise<AddonRecord> {
   try {
+    const liabilityKind =
+      input.liabilityKind ??
+      (input.category === 'PROTECTION' ? ADDON_LIABILITY_KINDS.WAIVER : ADDON_LIABILITY_KINDS.NONE)
     const doc = await ContractAddon.create({
       organizationId: toObjectId(input.organizationId),
       code: input.code.trim().toUpperCase(),
@@ -133,6 +153,7 @@ export async function createAddon(input: {
       nameAr: input.nameAr?.trim() || undefined,
       category: input.category,
       chargeType: input.chargeType,
+      liabilityKind,
       includesProtection: Boolean(input.includesProtection),
       defaultFee: input.defaultFee,
       showOnContract: input.showOnContract ?? true,
@@ -154,6 +175,7 @@ export async function updateAddon(
     nameAr?: string | null
     category?: AddonCategory
     chargeType?: AddonChargeType
+    liabilityKind?: AddonLiabilityKind
     includesProtection?: boolean
     defaultFee?: number | null
     showOnContract?: boolean
@@ -173,6 +195,7 @@ export async function updateAddon(
           nameAr: patch.nameAr === null ? undefined : patch.nameAr?.trim(),
           category: patch.category,
           chargeType: patch.chargeType,
+          liabilityKind: patch.liabilityKind,
           includesProtection: patch.includesProtection,
           defaultFee: patch.defaultFee === null ? undefined : patch.defaultFee,
           showOnContract: patch.showOnContract,
@@ -204,6 +227,7 @@ export async function insertAddonSeeds(
     nameAr: string
     category: AddonCategory
     chargeType: AddonChargeType
+    liabilityKind: AddonLiabilityKind
     includesProtection: boolean
     showOnContract: boolean
     sortOrder: number
@@ -221,6 +245,7 @@ export async function insertAddonSeeds(
         nameAr: seed.nameAr,
         category: seed.category,
         chargeType: seed.chargeType,
+        liabilityKind: seed.liabilityKind,
         includesProtection: seed.includesProtection,
         showOnContract: seed.showOnContract,
         sortOrder: seed.sortOrder,

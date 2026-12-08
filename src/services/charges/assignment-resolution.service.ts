@@ -24,8 +24,9 @@ export type EventResponsibility = {
 }
 
 /**
- * Resolve who was responsible at event time.
- * Never uses the vehicle's current customer. Half-open: startsAt <= eventAt < endsAt.
+ * Resolve who was responsible at event time (D039).
+ * Never uses the vehicle's current customer/holder.
+ * Half-open: startsAt <= eventAt < endsAt, including RELEASED historical windows.
  */
 export async function resolveEventResponsibility(input: {
   organizationId: string

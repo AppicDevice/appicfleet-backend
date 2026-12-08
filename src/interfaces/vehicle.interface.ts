@@ -4,7 +4,9 @@ import type {
   ComplianceState,
   DocumentStatus,
   DocumentType,
+  FinancialStatus,
   OwnershipType,
+  PhysicalStatus,
   RateStatus,
   RateType,
   VehicleFuelType,
@@ -42,6 +44,18 @@ export interface IVehicleCompliance {
   inspectionExpiresOn?: Date
 }
 
+/** D023 — acquisition linkage (PO alone does not recognize asset). */
+export interface IVehicleAcquisition {
+  purchaseOrderId?: string
+  goodsReceiptId?: string
+  vendorInvoiceId?: string
+  landedCost?: string
+  landedCostCurrency?: string
+  financingId?: string
+  investorId?: string
+  assetRecognized?: boolean
+}
+
 export interface IVehicle {
   organizationId: Types.ObjectId
   legalEntityId: Types.ObjectId
@@ -73,9 +87,18 @@ export interface IVehicle {
   ownershipType: OwnershipType
   ownership?: IVehicleOwnership
   status: VehicleStatus
+  /** D022 — physical readiness independent of rental status. */
+  physicalStatus?: PhysicalStatus
+  /** D022 — financial readiness independent of rental status. */
+  financialStatus?: FinancialStatus
+  /** D022 — return sets this; clearing prep is required before AVAILABLE. */
+  preparationRequired?: boolean
   compliance?: IVehicleCompliance
   /** Denormalized overall compliance state, recomputed on every write of the compliance dates. */
   complianceState: ComplianceState
+  acquisition?: IVehicleAcquisition
+  /** D029 — last GPS fix time for freshness labeling. */
+  gpsUpdatedAt?: Date
   /** Opaque object-store key for the primary vehicle photo. Never a URL. */
   photoStorageKey?: string
   /** MIME type of the primary photo (`image/jpeg`, `image/png`, or `image/webp`). */

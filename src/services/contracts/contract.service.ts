@@ -15,7 +15,7 @@ import {
 } from '../../constants/customers.js'
 import { EMPLOYEE_CATEGORIES, EMPLOYMENT_STATUSES } from '../../constants/hr.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
-import { ASSIGNMENT_STATUSES, OWNERSHIP_TYPES, toPublicEnum } from '../../constants/vehicles.js'
+import { ASSIGNMENT_STATUSES, OWNERSHIP_TYPES, VEHICLE_STATUSES, toPublicEnum } from '../../constants/vehicles.js'
 import { findEmployeeById } from '../../repositories/hr/hr.repository.js'
 import { findBookingById, transitionBooking } from '../../repositories/bookings/booking.repository.js'
 import {
@@ -49,9 +49,11 @@ import {
   listContracts,
   listExtensions,
   listReplacements,
+  listSettlementsForContract,
   listSignatures,
   listStatusEvents,
   listTerms,
+  patchContractClosure,
   releaseContractKey,
   supersedeCharge,
   transitionContract,
@@ -61,6 +63,7 @@ import {
   type ContractRecord,
   type CustomerSnapshot,
 } from '../../repositories/contracts/contract.repository.js'
+import { recomputeClosureState } from './contract-closure.service.js'
 import { listContractDocuments } from '../../repositories/contracts/contract-document.repository.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
 import {
@@ -75,6 +78,8 @@ import {
 import {
   findVehicleById,
   findVehiclesByIds,
+  transitionVehicleStatus,
+  updateVehicle,
   type VehicleRecord,
 } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
@@ -130,6 +135,9 @@ async function requireCustomer(ctx: AccessContext, customerId: string, organizat
   const customer = await findCustomerById(customerId)
   if (!customer || customer.organizationId !== organizationId || !canAccessCustomer(ctx, customer)) {
     throw notFound('Customer was not found.')
+  }
+  if (customer.blacklisted) {
+    throw invalidField('customerId', 'Customer is blacklisted in this organization')
   }
   if (customer.status !== CUSTOMER_STATUSES.ACTIVE) {
     throw invalidField('customerId', 'The customer must be active.')
@@ -434,7 +442,7 @@ async function assertVehicleWindowAvailable(
 }
 
 async function detail(contract: ContractRecord): Promise<ContractDetail> {
-  const [assignments, charges, terms, signatures, extensions, replacements, amendments, handover, vehicleReturn, history, documents, liveVehicle] =
+  const [assignments, charges, terms, signatures, extensions, replacements, amendments, handover, vehicleReturn, history, documents, settlements, liveVehicle] =
     await Promise.all([
       listAssignmentsForContract(contract.id, contract.organizationId),
       listCharges(contract.id),
@@ -447,6 +455,7 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
       findReturn(contract.id),
       listStatusEvents(contract.id),
       listContractDocuments(contract.id, contract.organizationId),
+      listSettlementsForContract(contract.id),
       !contract.currentVehicleName && contract.currentVehicleId
         ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
         : Promise.resolve(null),
@@ -467,6 +476,7 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
     handover,
     vehicleReturn,
     history,
+    settlements,
     documents,
   })
 }
@@ -1013,31 +1023,24 @@ async function autoActivateContract(
       automatic: true,
     })
 
-    assertMove(approved.status, CONTRACT_STATUSES.ACTIVE)
-    const active = await transitionContract(approved.id, approved.organizationId, approved.status, CONTRACT_STATUSES.ACTIVE, {
+    // D034 — signature/approval reserves the window; actual handover activates rental.
+    const prepared = await transitionContract(approved.id, approved.organizationId, approved.status, approved.status, {
       originalEndsAt: approved.endsAt,
-      activatedAt: new Date(),
       currentPlate: assignment.vehiclePlate ?? vehicle.plateNumber,
       currentVehicleName: vehicleDisplayName(vehicle),
       currentVin: vehicle.vin,
       currentVehicleId: vehicle.id,
     })
-    if (!active) {
-      const latest = await loadAccessibleContract(ctx, approved.id)
-      if (latest.status === CONTRACT_STATUSES.ACTIVE) {
-        activated = true
-        return detail(latest)
-      }
-      throw conflict('Contract changed in the meantime. Reload and retry.')
-    }
+    const ready = prepared ?? approved
     activated = true
-    await writeHistory(active, approved.status, CONTRACT_STATUSES.ACTIVE, 'activated on save', ctx.userId)
-    await audit(AUDIT_ACTIONS.CONTRACT_ACTIVATE, active, ctx.userId, meta, {
-      contractNumber: active.contractNumber,
+    await writeHistory(ready, approved.status, CONTRACT_STATUSES.APPROVED, 'prepared for handover on save', ctx.userId)
+    await audit(AUDIT_ACTIONS.CONTRACT_ACTIVATE, ready, ctx.userId, meta, {
+      contractNumber: ready.contractNumber,
       assignmentId: assignment.id,
       automatic: true,
+      preparedForHandover: true,
     })
-    return detail(active)
+    return detail(ready)
   } catch (error) {
     if (!activated && !existingAssignment) {
       await releaseVehicleAssignment(assignment.vehicleId, assignment.organizationId, assignment.id)
@@ -1046,86 +1049,44 @@ async function autoActivateContract(
   }
 }
 
+/**
+ * D034 — prepare dispatch only. Reserves the assignment window and keeps status APPROVED.
+ * Actual rental activation happens on handover (`recordHandover`).
+ */
 export async function activateContract(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_ACTIVATE)
   const contract = await loadAccessibleContract(ctx, id)
   if (contract.status === CONTRACT_STATUSES.ACTIVE) return detail(contract)
-  assertMove(contract.status, CONTRACT_STATUSES.ACTIVE)
+  if (contract.status !== CONTRACT_STATUSES.APPROVED) {
+    throw invalidField('status', 'Only an approved contract can be prepared for handover.')
+  }
   if (!contract.acceptedTermsVersionId) throw invalidField('terms', 'Approve the contract terms first.')
   const signed = await findSignedTerms(contract.id, contract.acceptedTermsVersionId)
-  if (!signed) throw invalidField('signature', 'The accepted terms must be signed before activation.')
+  if (!signed) throw invalidField('signature', 'The accepted terms must be signed before handover preparation.')
   if (!contract.currentVehicleId) throw invalidField('vehicleId', 'Choose a vehicle before activation.')
   const vehicle = await requireVehicle(ctx, contract.currentVehicleId, contract.organizationId, contract.type)
   const assignment = await ensureWindow(contract, vehicle, ctx.userId)
-  // const quote = await quoteContractWindow({
-  //   vehicleId: vehicle.id,
-  //   organizationId: contract.organizationId,
-  //   startsAt: contract.startsAt,
-  //   endsAt: contract.endsAt,
-  //   kind: CHARGE_KINDS.RENTAL,
-  // })
-  const borrow = contract.borrowCost
-  // if (quote) {
-  //   try {
-  //     await insertCharge({
-  //       contractId: contract.id,
-  //       organizationId: contract.organizationId,
-  //       kind: CHARGE_KINDS.RENTAL,
-  //       sourceId: contract.id,
-  //       currency: quote.currency,
-  //       unitAmount: quote.unitAmount,
-  //       quantityDays: quote.quantityDays,
-  //       totalAmount: quote.totalAmount,
-  //       rateType: quote.rateType,
-  //       periodStart: contract.startsAt,
-  //       periodEnd: contract.endsAt,
-  //       createdBy: ctx.userId,
-  //     })
-  //   } catch (error) {
-  //     const code = (error as { code?: number }).code
-  //     if (code !== 11000) throw error
-  //   }
-  // } else if (borrow) {
-  //   const days = billableDays(contract.startsAt, contract.endsAt)
-  //   try {
-  //     await insertCharge({
-  //       contractId: contract.id,
-  //       organizationId: contract.organizationId,
-  //       kind: CHARGE_KINDS.RENTAL,
-  //       sourceId: contract.id,
-  //       currency: 'PKR',
-  //       unitAmount: borrow,
-  //       quantityDays: days,
-  //       totalAmount: multiplyMoney(borrow, days),
-  //       rateType: 'BORROW',
-  //       periodStart: contract.startsAt,
-  //       periodEnd: contract.endsAt,
-  //       createdBy: ctx.userId,
-  //     })
-  //   } catch (error) {
-  //     const code = (error as { code?: number }).code
-  //     if (code !== 11000) throw error
-  //   }
-  // }
-  const saved = await transitionContract(contract.id, contract.organizationId, CONTRACT_STATUSES.APPROVED, CONTRACT_STATUSES.ACTIVE, {
-    originalEndsAt: contract.endsAt,
-    activatedAt: new Date(),
-    currentPlate: assignment.vehiclePlate ?? vehicle.plateNumber,
-    currentVehicleName: vehicleDisplayName(vehicle),
-    currentVin: vehicle.vin,
-    currentVehicleId: vehicle.id,
-  })
-  if (!saved) {
-    const current = await loadAccessibleContract(ctx, id)
-    if (current.status === CONTRACT_STATUSES.ACTIVE) return detail(current)
-    throw conflict('Contract changed in the meantime. Reload and retry.')
-  }
-  await writeHistory(saved, CONTRACT_STATUSES.APPROVED, CONTRACT_STATUSES.ACTIVE, 'activated', ctx.userId)
-  await audit(AUDIT_ACTIONS.CONTRACT_ACTIVATE, saved, ctx.userId, meta, {
-    contractNumber: saved.contractNumber,
+  const saved = await transitionContract(
+    contract.id,
+    contract.organizationId,
+    CONTRACT_STATUSES.APPROVED,
+    CONTRACT_STATUSES.APPROVED,
+    {
+      originalEndsAt: contract.endsAt,
+      currentPlate: assignment.vehiclePlate ?? vehicle.plateNumber,
+      currentVehicleName: vehicleDisplayName(vehicle),
+      currentVin: vehicle.vin,
+      currentVehicleId: vehicle.id,
+    },
+  )
+  const ready = saved ?? contract
+  await writeHistory(ready, CONTRACT_STATUSES.APPROVED, CONTRACT_STATUSES.APPROVED, 'prepared for handover', ctx.userId)
+  await audit(AUDIT_ACTIONS.CONTRACT_ACTIVATE, ready, ctx.userId, meta, {
+    contractNumber: ready.contractNumber,
     assignmentId: assignment.id,
+    preparedForHandover: true,
   })
-  return detail(saved)
+  return detail(ready)
 }
 
 export async function suspendContract(ctx: AccessContext, id: string, meta: RequestMeta) {
@@ -1148,7 +1109,9 @@ export async function completeContract(ctx: AccessContext, id: string, meta: Req
     const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
     const open = openAssignment(rows)
     if (open) await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
-    return detail(contract)
+    const closure = await recomputeClosureState(contract, ctx.userId)
+    const refreshed = (await patchContractClosure(contract.id, contract.organizationId, closure)) ?? contract
+    return detail(refreshed)
   }
   if (!vehicleReturn) throw invalidField('return', 'Record the vehicle return before completing the contract.')
   const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
@@ -1167,8 +1130,14 @@ export async function completeContract(ctx: AccessContext, id: string, meta: Req
     }
     await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
   }
-  await audit(AUDIT_ACTIONS.CONTRACT_COMPLETE, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
-  return detail(saved)
+  // D040 — operational close is independent of financial/deposit/readiness.
+  const closure = await recomputeClosureState(saved, ctx.userId)
+  const withClosure = (await patchContractClosure(saved.id, saved.organizationId, closure)) ?? saved
+  await audit(AUDIT_ACTIONS.CONTRACT_COMPLETE, withClosure, ctx.userId, meta, {
+    contractNumber: withClosure.contractNumber,
+    operationalStatus: closure.operationalStatus,
+  })
+  return detail(withClosure)
 }
 
 export async function terminateContract(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {
@@ -1197,15 +1166,32 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
   const existing = await findExtensionWindow(contract.id, input.startsAt)
   if (existing) return detail(contract)
 
+  if (!input.renewalConsent) {
+    throw invalidField(
+      'renewalConsent',
+      'Renewal consent is required. A recurring invoice alone does not extend rental.',
+    )
+  }
+
   const vehicle = await requireVehicle(ctx, open.vehicleId, contract.organizationId, contract.type)
-  // const quote = await quoteContractWindow({
-  //   vehicleId: vehicle.id,
-  //   organizationId: contract.organizationId,
-  //   startsAt: input.startsAt,
-  //   endsAt: input.endsAt,
-  //   kind: CHARGE_KINDS.EXTENSION,
-  // })
-  // if (!quote) throw conflict('No rate card covers this extension.')
+  const liveVehicle = await findVehicleById(vehicle.id)
+  if (liveVehicle) {
+    const { assertComplianceAllowsHandover } = await import('../vehicles/fleet-ops.service.js')
+    assertComplianceAllowsHandover(liveVehicle)
+  }
+  if (liveVehicle && isNonOperationalStatus(liveVehicle.status) && liveVehicle.status !== VEHICLE_STATUSES.RENTED) {
+    throw conflict(`Vehicle is ${toPublicEnum(liveVehicle.status)} and cannot be extended.`)
+  }
+
+  // D008 — bill only the added interval via vehicle rate card covering the extension start.
+  const { quoteBooking } = await import('../bookings/booking-pricing.js')
+  const quote = await quoteBooking({
+    vehicleId: vehicle.id,
+    organizationId: contract.organizationId,
+    startsAt: input.startsAt,
+    endsAt: input.endsAt,
+  })
+  if (!quote) throw conflict('No rate card covers this extension interval.')
 
   const extended = await withVehicleLock(vehicle.id, async () => {
     const fresh = (await listAssignmentsForContract(contract.id, contract.organizationId)).find((row) => row.id === open.id)
@@ -1245,6 +1231,8 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
       quantityDays: quote.quantityDays,
       totalAmount: quote.totalAmount,
       rateType: quote.rateType,
+      renewalConsent: true,
+      renewalConsentBy: ctx.userId,
       createdBy: ctx.userId,
     })
     extensionId = String(extension._id)
@@ -1274,6 +1262,7 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
     extensionId,
     startsAt: input.startsAt.toISOString(),
     endsAt: input.endsAt.toISOString(),
+    renewalConsent: true,
   })
   return detail(saved ?? contract)
 }
@@ -1383,6 +1372,11 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     throw conflict('The current assignment changed. The replacement was not applied.')
   }
 
+  const replacementKind =
+    String(input.replacementKind ?? 'permanent').toUpperCase() === 'TEMPORARY'
+      ? ('TEMPORARY' as const)
+      : ('PERMANENT' as const)
+
   await insertReplacement({
     contractId: contract.id,
     organizationId: contract.organizationId,
@@ -1396,9 +1390,33 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     notes: input.notes,
     status: REPLACEMENT_STATUSES.COMPLETED,
     occurredAt: input.occurredAt,
+    replacementKind,
+    mileageKm: input.mileageKm,
     requestedBy: ctx.userId,
     approvedBy: ctx.userId,
   })
+
+  // D037 — temporary replacement holds the original vehicle (reserved) for return.
+  const previousVehicle = await findVehicleById(open.vehicleId)
+  if (replacementKind === 'TEMPORARY' && previousVehicle) {
+    if (
+      previousVehicle.status === VEHICLE_STATUSES.RENTED ||
+      previousVehicle.status === VEHICLE_STATUSES.AVAILABLE
+    ) {
+      await transitionVehicleStatus(
+        previousVehicle.id,
+        previousVehicle.organizationId,
+        previousVehicle.status,
+        VEHICLE_STATUSES.RESERVED,
+      )
+    }
+  }
+
+  // Replacement vehicle takes custody.
+  if (next.status === VEHICLE_STATUSES.AVAILABLE || next.status === VEHICLE_STATUSES.RESERVED) {
+    await transitionVehicleStatus(next.id, next.organizationId, next.status, VEHICLE_STATUSES.RENTED)
+  }
+
   const saved = await transitionContract(contract.id, contract.organizationId, CONTRACT_STATUSES.ACTIVE, CONTRACT_STATUSES.ACTIVE, {
     currentVehicleId: next.id,
     currentPlate: next.plateNumber,
@@ -1411,6 +1429,8 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     replacementVehicleId: next.id,
     previousAssignmentId: open.id,
     replacementAssignmentId: created.id,
+    replacementKind,
+    mileageKm: input.mileageKm ?? null,
   })
   return detail(saved ?? contract)
 }
@@ -1419,11 +1439,21 @@ async function inspection(
   ctx: AccessContext,
   id: string,
   permission: (typeof PERMISSIONS)[keyof typeof PERMISSIONS],
+  options: { allowApproved?: boolean } = {},
 ) {
   assertPermission(ctx, permission)
   const contract = await loadAccessibleContract(ctx, id)
-  if (contract.status !== CONTRACT_STATUSES.ACTIVE && contract.status !== CONTRACT_STATUSES.SUSPENDED) {
-    throw invalidField('status', 'Handover and return apply to an active contract.')
+  const allowed =
+    contract.status === CONTRACT_STATUSES.ACTIVE ||
+    contract.status === CONTRACT_STATUSES.SUSPENDED ||
+    (Boolean(options.allowApproved) && contract.status === CONTRACT_STATUSES.APPROVED)
+  if (!allowed) {
+    throw invalidField(
+      'status',
+      options.allowApproved
+        ? 'Handover applies to an approved or active contract.'
+        : 'Return applies to an active contract.',
+    )
   }
   const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
   const open = openAssignment(rows)
@@ -1431,10 +1461,29 @@ async function inspection(
   return { contract, open }
 }
 
+/** D034 — actual handover activates rental; signature alone does not. */
 export async function recordHandover(ctx: AccessContext, id: string, input: HandoverBody, meta: RequestMeta) {
-  const { contract, open } = await inspection(ctx, id, PERMISSIONS.CONTRACT_HANDOVER)
+  const { contract, open } = await inspection(ctx, id, PERMISSIONS.CONTRACT_HANDOVER, { allowApproved: true })
   const existing = await findHandover(contract.id)
-  if (existing) return detail(contract)
+  if (existing) {
+    if (contract.status === CONTRACT_STATUSES.APPROVED) {
+      // Self-heal older rows that recorded handover before activation wiring.
+      return activateFromHandover(ctx, contract, open, meta)
+    }
+    return detail(contract)
+  }
+  if (!contract.acceptedTermsVersionId) {
+    throw invalidField('terms', 'Approve and sign the contract terms before handover.')
+  }
+  const signed = await findSignedTerms(contract.id, contract.acceptedTermsVersionId)
+  if (!signed) throw invalidField('signature', 'The accepted terms must be signed before handover.')
+
+  // D027 — expired required compliance blocks eligible handover.
+  const liveVehicle = await findVehicleById(open.vehicleId)
+  if (liveVehicle) {
+    const { assertComplianceAllowsHandover } = await import('../vehicles/fleet-ops.service.js')
+    assertComplianceAllowsHandover(liveVehicle)
+  }
   await insertHandover({
     contractId: contract.id,
     organizationId: contract.organizationId,
@@ -1447,8 +1496,75 @@ export async function recordHandover(ctx: AccessContext, id: string, input: Hand
     acknowledged: input.acknowledged,
     staffUserId: ctx.userId,
   })
-  await audit(AUDIT_ACTIONS.CONTRACT_HANDOVER, contract, ctx.userId, meta, { contractNumber: contract.contractNumber })
-  return detail(contract)
+  await audit(AUDIT_ACTIONS.CONTRACT_HANDOVER, contract, ctx.userId, meta, {
+    contractNumber: contract.contractNumber,
+  })
+  return activateFromHandover(ctx, contract, open, meta)
+}
+
+async function activateFromHandover(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  open: VehicleAssignmentRecord,
+  meta: RequestMeta,
+) {
+  let current = contract
+  if (current.status === CONTRACT_STATUSES.APPROVED) {
+    assertMove(current.status, CONTRACT_STATUSES.ACTIVE)
+    const vehicle = await findVehicleById(open.vehicleId)
+    const saved = await transitionContract(
+      current.id,
+      current.organizationId,
+      CONTRACT_STATUSES.APPROVED,
+      CONTRACT_STATUSES.ACTIVE,
+      {
+        activatedAt: new Date(),
+        originalEndsAt: current.originalEndsAt ?? current.endsAt,
+        currentPlate: open.vehiclePlate ?? vehicle?.plateNumber ?? current.currentPlate,
+        currentVehicleName: vehicle ? vehicleDisplayName(vehicle) : current.currentVehicleName,
+        currentVin: vehicle?.vin ?? current.currentVin,
+        currentVehicleId: open.vehicleId,
+      },
+    )
+    if (!saved) {
+      const latest = await loadAccessibleContract(ctx, current.id)
+      if (latest.status !== CONTRACT_STATUSES.ACTIVE) {
+        throw conflict('Contract changed in the meantime. Reload and retry.')
+      }
+      current = latest
+    } else {
+      await writeHistory(saved, CONTRACT_STATUSES.APPROVED, CONTRACT_STATUSES.ACTIVE, 'activated on handover', ctx.userId)
+      await audit(AUDIT_ACTIONS.CONTRACT_ACTIVATE, saved, ctx.userId, meta, {
+        contractNumber: saved.contractNumber,
+        assignmentId: open.id,
+        activatedByHandover: true,
+      })
+      current = saved
+    }
+  }
+
+  const liveVehicle = await findVehicleById(open.vehicleId)
+  if (
+    liveVehicle &&
+    liveVehicle.status !== VEHICLE_STATUSES.RENTED &&
+    (liveVehicle.status === VEHICLE_STATUSES.AVAILABLE || liveVehicle.status === VEHICLE_STATUSES.RESERVED)
+  ) {
+    const moved = await transitionVehicleStatus(
+      liveVehicle.id,
+      liveVehicle.organizationId,
+      liveVehicle.status,
+      VEHICLE_STATUSES.RENTED,
+    )
+    if (!moved) {
+      await updateVehicle(liveVehicle.id, liveVehicle.organizationId, { status: VEHICLE_STATUSES.RENTED })
+    }
+  }
+
+  // D035 — materialize protection/addon charges at custody start (idempotent / no duplicates).
+  const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
+  await syncContractProtectionCharges(current, ctx.userId)
+
+  return detail(current)
 }
 
 export async function recordReturn(ctx: AccessContext, id: string, input: ReturnBody, meta: RequestMeta) {
@@ -1476,8 +1592,43 @@ export async function recordReturn(ctx: AccessContext, id: string, input: Return
     acknowledged: input.acknowledged,
     staffUserId: ctx.userId,
   })
-  await audit(AUDIT_ACTIONS.CONTRACT_RETURN, contract, ctx.userId, meta, { contractNumber: contract.contractNumber })
-  return detail(contract)
+  // D022 — return does not mark ready before inspection and preparation.
+  const { markReturnedForPreparation } = await import('../vehicles/fleet-ops.service.js')
+  await markReturnedForPreparation(open.vehicleId, contract.organizationId)
+
+  // D035 — optional mileage/fuel event charges (unique sourceId; duplicates rejected).
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  const { insertUniqueEventCharge } = await import('./contract-charges.service.js')
+  const { CHARGE_KINDS } = await import('../../constants/contracts.js')
+  const mileageFee = typeof details.excessMileageAmount === 'string' ? details.excessMileageAmount : undefined
+  const fuelFee = typeof details.excessFuelAmount === 'string' ? details.excessFuelAmount : undefined
+  if (mileageFee) {
+    await insertUniqueEventCharge({
+      contract,
+      kind: CHARGE_KINDS.MILEAGE,
+      sourceId: `return:${contract.id}:mileage`,
+      amount: mileageFee,
+      actorUserId: ctx.userId,
+    })
+  }
+  if (fuelFee) {
+    await insertUniqueEventCharge({
+      contract,
+      kind: CHARGE_KINDS.FUEL,
+      sourceId: `return:${contract.id}:fuel`,
+      amount: fuelFee,
+      actorUserId: ctx.userId,
+    })
+  }
+
+  // D040 — return advances operational closure without completing the contract.
+  const closure = await recomputeClosureState(contract, ctx.userId)
+  const withClosure = (await patchContractClosure(contract.id, contract.organizationId, closure)) ?? contract
+  await audit(AUDIT_ACTIONS.CONTRACT_RETURN, withClosure, ctx.userId, meta, {
+    contractNumber: withClosure.contractNumber,
+    operationalStatus: closure.operationalStatus,
+  })
+  return detail(withClosure)
 }
 
 export async function addTerms(ctx: AccessContext, id: string, content: string, meta: RequestMeta) {

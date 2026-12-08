@@ -1,9 +1,15 @@
 import { Schema, model } from 'mongoose'
 import {
   CHARGE_KINDS,
+  CLOSURE_DEPOSIT_STATUSES,
+  CLOSURE_FINANCIAL_STATUSES,
+  CLOSURE_OPERATIONAL_STATUSES,
+  CLOSURE_READINESS_STATUSES,
   CONTRACT_STATUSES,
   CONTRACT_TYPES,
   REPLACEMENT_STATUSES,
+  SETTLEMENT_KINDS,
+  SETTLEMENT_STATUSES,
   SIGNATURE_STATUSES,
   TERMS_STATUSES,
 } from '../constants/contracts.js'
@@ -56,6 +62,34 @@ const contractSchema = new Schema(
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     approvedAt: { type: Date },
     activatedAt: { type: Date },
+    /** D040 — independent closure dimensions. */
+    closure: {
+      operationalStatus: {
+        type: String,
+        enum: Object.values(CLOSURE_OPERATIONAL_STATUSES),
+        default: CLOSURE_OPERATIONAL_STATUSES.OPEN,
+      },
+      financialStatus: {
+        type: String,
+        enum: Object.values(CLOSURE_FINANCIAL_STATUSES),
+        default: CLOSURE_FINANCIAL_STATUSES.OPEN,
+      },
+      depositStatus: {
+        type: String,
+        enum: Object.values(CLOSURE_DEPOSIT_STATUSES),
+        default: CLOSURE_DEPOSIT_STATUSES.OPEN,
+      },
+      readinessStatus: {
+        type: String,
+        enum: Object.values(CLOSURE_READINESS_STATUSES),
+        default: CLOSURE_READINESS_STATUSES.BLOCKED,
+      },
+      operationalClosedAt: { type: Date },
+      financialSettledAt: { type: Date },
+      depositClosedAt: { type: Date },
+      readinessReadyAt: { type: Date },
+      updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true, collection: 'contracts' },
@@ -89,12 +123,22 @@ const chargeSchema = new Schema(
     contractId: { type: Schema.Types.ObjectId, ref: 'Contract', required: true },
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
     kind: { type: String, required: true, enum: Object.values(CHARGE_KINDS) },
+    /** D035 — unique with kind+contractId; blocks duplicate event charges. */
     sourceId: { type: String, required: true },
     supersededBy: { type: String },
     currency: { type: String, required: true },
     unitAmount: { type: String, required: true },
     quantityDays: { type: Number, required: true, min: 1 },
     totalAmount: { type: String, required: true },
+    /** Snapshot at charge time (percent string e.g. "5.00"). */
+    taxRatePercent: { type: String, trim: true, maxlength: 12, default: '0.00' },
+    taxAmount: { type: String, trim: true, maxlength: 20, default: '0.00' },
+    /** D035 — WAIVER must never feed deposit refund liability. */
+    liabilityKind: {
+      type: String,
+      enum: ['NONE', 'WAIVER', 'SECURITY_DEPOSIT'],
+      default: 'NONE',
+    },
     rateType: { type: String, required: true },
     periodStart: { type: Date, required: true },
     periodEnd: { type: Date, required: true },
@@ -134,6 +178,9 @@ const extensionSchema = new Schema(
     quantityDays: { type: Number, required: true },
     totalAmount: { type: String, required: true },
     rateType: { type: String, required: true },
+    /** D037 — stored consent; invoice alone must never create this row. */
+    renewalConsent: { type: Boolean, required: true, default: true },
+    renewalConsentBy: { type: Schema.Types.ObjectId, ref: 'User' },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'contract_extensions' },
@@ -154,6 +201,12 @@ const replacementSchema = new Schema(
     notes: { type: String, maxlength: 2000 },
     status: { type: String, required: true, enum: Object.values(REPLACEMENT_STATUSES) },
     occurredAt: { type: Date, required: true },
+    replacementKind: {
+      type: String,
+      enum: ['TEMPORARY', 'PERMANENT'],
+      default: 'PERMANENT',
+    },
+    mileageKm: { type: Number, min: 0 },
     requestedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
@@ -250,9 +303,60 @@ const idempotencySchema = new Schema(
 )
 idempotencySchema.index({ organizationId: 1, key: 1 }, { unique: true })
 
+const settlementLineSchema = new Schema(
+  {
+    description: { type: String, required: true, trim: true, maxlength: 500 },
+    amount: { type: String, required: true },
+    sourceKind: { type: String, trim: true, maxlength: 40 },
+    sourceId: { type: String, trim: true, maxlength: 80 },
+  },
+  { _id: false },
+)
+
+/** D040 — final statement; explicitly not a tax invoice. */
+const settlementSchema = new Schema(
+  {
+    organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
+    legalEntityId: { type: Schema.Types.ObjectId, ref: 'LegalEntity', required: true },
+    branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
+    contractId: { type: Schema.Types.ObjectId, ref: 'Contract', required: true },
+    customerId: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
+    statementNumber: { type: String, required: true, trim: true, maxlength: 40 },
+    kind: {
+      type: String,
+      required: true,
+      enum: Object.values(SETTLEMENT_KINDS),
+      default: SETTLEMENT_KINDS.FINAL_STATEMENT,
+    },
+    status: {
+      type: String,
+      required: true,
+      enum: Object.values(SETTLEMENT_STATUSES),
+      default: SETTLEMENT_STATUSES.DRAFT,
+    },
+    currency: { type: String, required: true, uppercase: true, maxlength: 3 },
+    lines: { type: [settlementLineSchema], default: [] },
+    totalAmount: { type: String, required: true },
+    /** Hard marker so finance never treats this as a tax invoice. */
+    isTaxInvoice: { type: Boolean, required: true, default: false },
+    disclaimer: {
+      type: String,
+      required: true,
+      default: 'Final statement — not a tax invoice.',
+    },
+    issuedAt: { type: Date },
+    issuedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  },
+  { timestamps: true, collection: 'contract_settlements' },
+)
+settlementSchema.index({ organizationId: 1, statementNumber: 1 }, { unique: true })
+settlementSchema.index({ contractId: 1, kind: 1, status: 1 })
+
 export const Contract = model('Contract', contractSchema)
 export const ContractTermsVersion = model('ContractTermsVersion', termsSchema)
 export const ContractCharge = model('ContractCharge', chargeSchema)
+export const ContractSettlement = model('ContractSettlement', settlementSchema)
 export const ContractPricingAmendment = model('ContractPricingAmendment', amendmentSchema)
 export const ContractExtension = model('ContractExtension', extensionSchema)
 export const ContractReplacement = model('ContractReplacement', replacementSchema)

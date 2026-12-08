@@ -12,6 +12,7 @@ import {
 import {
   createInvoiceDraft,
   getInvoice,
+  getInvoiceStats,
   listInvoiceDirectory,
   postInvoice,
   updateInvoiceDraft,
@@ -67,6 +68,11 @@ import type {
 export const listInvoicesHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ListInvoicesQuery>>(req)
   sendSuccess(res, 'Invoices loaded successfully.', await listInvoiceDirectory(requireAccess(req), query))
+})
+
+export const getInvoiceStatsHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, ListInvoicesQuery>>(req)
+  sendSuccess(res, 'Invoice stats loaded successfully.', await getInvoiceStats(requireAccess(req), query))
 })
 
 export const getInvoiceHandler = asyncHandler(async (req, res) => {

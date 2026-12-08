@@ -225,13 +225,39 @@ export async function reviewFine(
   if (!canTransitionFine(existing.status, FINE_STATUSES.ASSIGNED) && existing.status !== FINE_STATUSES.PENDING_REVIEW && existing.status !== FINE_STATUSES.IMPORTED) {
     throw invalidField('status', `Fine cannot be reviewed from ${toPublicEnum(existing.status)}`)
   }
-  if (!body.contractId || !body.customerId) {
-    throw invalidField('contractId', 'Manual review requires contractId and customerId.')
+  let contractId = body.contractId
+  let customerId = body.customerId
+  let customerName = body.customerName
+  let assignmentId = existing.assignmentId
+  // D039 — when staff omit overrides, re-resolve custody at event time (never current holder).
+  if (!contractId || !customerId) {
+    const responsibility = await resolveEventResponsibility({
+      organizationId: existing.organizationId,
+      vehicleId: existing.vehicleId,
+      vehiclePlate: existing.vehiclePlate,
+      eventAt: existing.eventAt,
+    })
+    if (
+      responsibility.resolution !== ASSIGNMENT_RESOLUTIONS.ASSIGNED ||
+      !responsibility.contractId ||
+      !responsibility.customerId
+    ) {
+      throw invalidField(
+        'contractId',
+        responsibility.reviewReason ??
+          'Manual review requires contractId and customerId when custody cannot be resolved.',
+      )
+    }
+    contractId = responsibility.contractId
+    customerId = responsibility.customerId
+    customerName = responsibility.customerName ?? customerName
+    assignmentId = responsibility.assignmentId ?? assignmentId
   }
   const updated = await transitionFine(existing.id, existing.status, FINE_STATUSES.ASSIGNED, {
-    contractId: body.contractId,
-    customerId: body.customerId,
-    customerName: body.customerName,
+    contractId,
+    customerId,
+    customerName,
+    assignmentId,
     assignmentResolution: ASSIGNMENT_RESOLUTIONS.ASSIGNED,
     reviewReason: body.notes,
     reviewedBy: ctx.userId,
@@ -263,7 +289,7 @@ export async function reviewFine(
     actorUserId: ctx.userId,
     organizationId: updated.organizationId,
     branchId: updated.branchId,
-    metadata: { contractId: body.contractId, customerId: body.customerId },
+    metadata: { contractId, customerId, assignmentId },
     meta,
   })
   return detail(updated)

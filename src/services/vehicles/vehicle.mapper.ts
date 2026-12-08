@@ -100,7 +100,27 @@ export type VehicleResource = Omit<VehicleListResource, 'complianceState'> & {
   longitude?: string
   featureOnWebsite: boolean
   notes?: string
+  physicalStatus: string
+  financialStatus: string
+  preparationRequired: boolean
   ownership?: OwnershipResource
+  acquisition: {
+    purchaseOrderId?: string
+    goodsReceiptId?: string
+    vendorInvoiceId?: string
+    landedCost?: string
+    landedCostCurrency?: string
+    financingId?: string
+    investorId?: string
+    assetRecognized?: boolean
+  } | null
+  gps: {
+    latitude: string | null
+    longitude: string | null
+    gpsUpdatedAt: string | null
+    stale: boolean
+    immobilizationSupported: boolean
+  }
   compliance: {
     registration: ComplianceItemResource
     insurance: ComplianceItemResource
@@ -183,10 +203,32 @@ export function toVehicleResource(vehicle: VehicleRecord, now: Date): VehicleRes
     featureOnWebsite: Boolean(vehicle.featureOnWebsite),
     notes: vehicle.notes,
     status: toPublicEnum(vehicle.status),
+    physicalStatus: toPublicEnum(vehicle.physicalStatus),
+    financialStatus: toPublicEnum(vehicle.financialStatus),
+    preparationRequired: Boolean(vehicle.preparationRequired),
     ownershipType: toPublicEnum(vehicle.ownershipType),
     ownership: toOwnershipResource(vehicle.ownership),
     branchId: vehicle.branchId,
     legalEntityId: vehicle.legalEntityId,
+    acquisition: vehicle.acquisition
+      ? {
+          purchaseOrderId: vehicle.acquisition.purchaseOrderId,
+          goodsReceiptId: vehicle.acquisition.goodsReceiptId,
+          vendorInvoiceId: vehicle.acquisition.vendorInvoiceId,
+          landedCost: vehicle.acquisition.landedCost,
+          landedCostCurrency: vehicle.acquisition.landedCostCurrency,
+          financingId: vehicle.acquisition.financingId,
+          investorId: vehicle.acquisition.investorId,
+          assetRecognized: Boolean(vehicle.acquisition.assetRecognized),
+        }
+      : null,
+    gps: {
+      latitude: vehicle.latitude ?? null,
+      longitude: vehicle.longitude ?? null,
+      gpsUpdatedAt: vehicle.gpsUpdatedAt ? vehicle.gpsUpdatedAt.toISOString() : null,
+      stale: !vehicle.gpsUpdatedAt || Date.now() - vehicle.gpsUpdatedAt.getTime() > 15 * 60 * 1000,
+      immobilizationSupported: false,
+    },
     compliance: {
       registration: {
         expiresOn: registrationExpiresOn ? toDateOnly(registrationExpiresOn) : null,

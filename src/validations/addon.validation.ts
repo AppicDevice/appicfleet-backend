@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ADDON_CATEGORIES, ADDON_CHARGE_TYPES } from '../constants/addons.js'
+import { ADDON_CATEGORIES, ADDON_CHARGE_TYPES, ADDON_LIABILITY_KINDS } from '../constants/addons.js'
 import {
   AT_LEAST_ONE_FIELD_MESSAGE,
   atLeastOneField,
@@ -13,6 +13,7 @@ import { enumInput, optionalText } from './vehicle.validation.js'
 
 const categoryInput = enumInput(Object.values(ADDON_CATEGORIES))
 const chargeTypeInput = enumInput(Object.values(ADDON_CHARGE_TYPES))
+const liabilityKindInput = enumInput(Object.values(ADDON_LIABILITY_KINDS))
 const nameSchema = z.string().trim().min(1).max(120)
 
 export const createAddonBodySchema = z.object({
@@ -22,6 +23,7 @@ export const createAddonBodySchema = z.object({
   nameAr: optionalText(120),
   category: categoryInput,
   chargeType: chargeTypeInput.optional(),
+  liabilityKind: liabilityKindInput.optional(),
   includesProtection: z.boolean().optional(),
   defaultFee: z.number().min(0).optional(),
   showOnContract: z.boolean().optional(),
@@ -35,6 +37,7 @@ export const updateAddonBodySchema = z
     nameAr: optionalText(120).nullable().optional(),
     category: categoryInput.optional(),
     chargeType: chargeTypeInput.optional(),
+    liabilityKind: liabilityKindInput.optional(),
     includesProtection: z.boolean().optional(),
     defaultFee: z.number().min(0).nullable().optional(),
     showOnContract: z.boolean().optional(),

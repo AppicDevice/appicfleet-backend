@@ -441,3 +441,95 @@ export type CheckAvailabilityBody = z.infer<typeof checkAvailabilityBodySchema>
 export type CreateVehicleAssignmentBody = z.infer<typeof createVehicleAssignmentBodySchema>
 export type ListVehicleAssignmentsQuery = z.infer<typeof listVehicleAssignmentsQuerySchema>
 export type VehicleAssignmentParams = z.infer<typeof vehicleAssignmentParamsSchema>
+
+/** D021–D030 fleet ops extensions (same vehicle module). */
+export const bulkImportVehiclesBodySchema = z.object({
+  rows: z.array(z.record(z.string(), z.unknown())).min(1).max(200),
+})
+
+export const fleetCalendarQuerySchema = z
+  .object({
+    from: instantSchema,
+    to: instantSchema,
+    organizationId: objectIdSchema.optional(),
+    branchId: objectIdSchema.optional(),
+  })
+  .refine((value) => value.to.getTime() > value.from.getTime(), {
+    message: 'to must be after from',
+    path: ['to'],
+  })
+
+export const createInspectionBodySchema = z.object({
+  kind: z.enum(['handover', 'return', 'periodic', 'damage', 'prep', 'HANDOVER', 'RETURN', 'PERIODIC', 'DAMAGE', 'PREP']),
+  occurredAt: instantSchema,
+  mileageKm: z.number().int().min(0).optional(),
+  fuelPercent: z.number().min(0).max(100).optional(),
+  checklist: z.record(z.string(), z.unknown()).optional(),
+  damageNotes: z.string().trim().max(2000).optional(),
+  signatureName: z.string().trim().max(120).optional(),
+  createsCustomerLiability: z.boolean().optional(),
+})
+
+export const transferBodySchema = z.object({
+  toBranchId: objectIdSchema,
+  reason: z.string().trim().max(500).optional(),
+  parkingSlot: z.string().trim().max(80).optional(),
+})
+
+export const transferParamsSchema = z.object({
+  id: objectIdSchema,
+  transferId: objectIdSchema,
+})
+
+export const gpsBodySchema = z.object({
+  latitude: z.string().trim().min(1).max(24),
+  longitude: z.string().trim().min(1).max(24),
+})
+
+export const fuelLogBodySchema = z.object({
+  occurredAt: instantSchema,
+  liters: z.string().trim().min(1).max(16),
+  amount: z.string().trim().min(1).max(16),
+  currency: z.string().trim().length(3),
+  odometerKm: z.number().int().min(0).optional(),
+  notes: z.string().trim().max(500).optional(),
+})
+
+export const claimBodySchema = z.object({
+  claimNumber: z.string().trim().min(2).max(80),
+  insurer: z.string().trim().max(120).optional(),
+  occurredAt: instantSchema,
+  description: z.string().trim().min(3).max(2000),
+  amount: z.string().trim().max(16).optional(),
+  currency: z.string().trim().length(3).optional(),
+})
+
+export const acquisitionBodySchema = z.object({
+  purchaseOrderId: z.string().trim().max(64).optional(),
+  goodsReceiptId: z.string().trim().max(64).optional(),
+  vendorInvoiceId: z.string().trim().max(64).optional(),
+  landedCost: z.string().trim().max(16).optional(),
+  landedCostCurrency: z.string().trim().length(3).optional(),
+  financingId: z.string().trim().max(64).optional(),
+  investorId: z.string().trim().max(64).optional(),
+  recognizeAsset: z.boolean().optional(),
+})
+
+export const bulkPriceRuleBodySchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  percentChange: z.number().min(-90).max(500),
+  rateType: z.enum(['daily', 'weekly', 'monthly', 'all', 'DAILY', 'WEEKLY', 'MONTHLY', 'ALL']).optional(),
+  organizationId: objectIdSchema.optional(),
+})
+
+export const priceRuleIdParamsSchema = z.object({ id: objectIdSchema })
+
+export type BulkImportVehiclesBody = z.infer<typeof bulkImportVehiclesBodySchema>
+export type FleetCalendarQuery = z.infer<typeof fleetCalendarQuerySchema>
+export type CreateInspectionBody = z.infer<typeof createInspectionBodySchema>
+export type TransferBody = z.infer<typeof transferBodySchema>
+export type GpsBody = z.infer<typeof gpsBodySchema>
+export type FuelLogBody = z.infer<typeof fuelLogBodySchema>
+export type ClaimBody = z.infer<typeof claimBodySchema>
+export type AcquisitionBody = z.infer<typeof acquisitionBodySchema>
+export type BulkPriceRuleBody = z.infer<typeof bulkPriceRuleBodySchema>

@@ -73,9 +73,10 @@ export const updateFineBodySchema = z.object({
   evidenceKey: optionalText(500),
 })
 
+/** D039 — contract/customer optional; service re-resolves custody at event time when omitted. */
 export const reviewFineBodySchema = z.object({
-  contractId: objectIdSchema,
-  customerId: objectIdSchema,
+  contractId: objectIdSchema.optional(),
+  customerId: objectIdSchema.optional(),
   customerName: z.string().trim().max(200).optional(),
   notes: optionalText(2000),
 })

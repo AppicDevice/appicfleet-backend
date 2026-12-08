@@ -311,6 +311,7 @@ export function toDepositResource(deposit: DepositRecord) {
     releasedAmount: deposit.releasedAmount,
     remainingAmount: deposit.remainingAmount,
     status: toPublicEnum(deposit.status),
+    liabilityKind: toPublicEnum(deposit.liabilityKind),
     paymentId: deposit.paymentId,
     heldAt: deposit.heldAt.toISOString(),
     releasedAt: iso(deposit.releasedAt),

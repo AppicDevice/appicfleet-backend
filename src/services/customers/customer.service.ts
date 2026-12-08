@@ -49,12 +49,16 @@ import {
   normalizeRegistration,
 } from './customer-rules.js'
 import {
+  computeCustomerCreditExposure,
+} from './credit-exposure.service.js'
+import {
   toCustomerListResource,
   toCustomerResource,
   type CustomerResource,
   type DuplicateReviewResource,
 } from './customer.mapper.js'
 import { detectDuplicates, matchKeysOf } from './duplicate.service.js'
+import { normalizeMoney } from '../../utils/money.js'
 
 /** Customer plus the potential duplicates found when it was saved (review only, nothing blocked). */
 export type CustomerWithDuplicates = CustomerResource & {
@@ -146,7 +150,19 @@ export async function getCustomer(
   revealRequested?: boolean,
 ): Promise<CustomerResource> {
   const customer = await loadAccessibleCustomer(ctx, id)
-  return toCustomerResource(customer, canReveal(ctx, revealRequested))
+  const resource = toCustomerResource(customer, canReveal(ctx, revealRequested))
+  const credit = await computeCustomerCreditExposure(customer)
+  return {
+    ...resource,
+    credit: {
+      limitAmount: credit.limitAmount,
+      outstandingInvoices: credit.outstandingInvoices,
+      bookingCommitments: credit.bookingCommitments,
+      exposure: credit.exposure,
+      available: credit.available,
+      currency: credit.currency,
+    },
+  }
 }
 
 export async function addCustomer(
@@ -216,6 +232,14 @@ export async function addCustomer(
     licenseIssuedOn: input.licenseIssuedOn,
     licenseExpiresOn: input.licenseExpiresOn,
     vatNumber: input.vatNumber,
+    creditLimitAmount:
+      input.creditLimitAmount === undefined
+        ? null
+        : input.creditLimitAmount === null
+          ? null
+          : normalizeMoney(input.creditLimitAmount),
+    blacklisted: input.blacklisted ?? false,
+    blacklistReason: input.blacklistReason,
     individual,
     corporate,
     normalizedEmail: normalizeEmail(input.email),
@@ -289,6 +313,14 @@ export async function changeCustomer(
     licenseIssuedOn: input.licenseIssuedOn,
     licenseExpiresOn: input.licenseExpiresOn,
     vatNumber: input.vatNumber,
+    creditLimitAmount:
+      input.creditLimitAmount === undefined
+        ? undefined
+        : input.creditLimitAmount === null
+          ? null
+          : normalizeMoney(input.creditLimitAmount),
+    blacklisted: input.blacklisted,
+    blacklistReason: input.blacklistReason,
     individual: isIndividual
       ? input.individual ?? (existing.type !== type ? {} : undefined)
       : null,
@@ -305,6 +337,15 @@ export async function changeCustomer(
         : existing.type !== type
           ? { legalName: input.displayName ?? existing.displayName }
           : undefined,
+  }
+  if (input.blacklisted === true && !existing.blacklisted) {
+    update.blacklistedAt = new Date()
+    update.blacklistedBy = ctx.userId
+  }
+  if (input.blacklisted === false && existing.blacklisted) {
+    update.blacklistedAt = null
+    update.blacklistedBy = null
+    update.blacklistReason = null
   }
   if (input.email !== undefined) update.normalizedEmail = normalizeEmail(input.email) ?? null
   if (input.phone !== undefined) update.normalizedPhone = normalizePhone(input.phone) ?? null

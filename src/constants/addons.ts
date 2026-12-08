@@ -16,6 +16,18 @@ export const ADDON_CHARGE_TYPES = {
 
 export type AddonChargeType = (typeof ADDON_CHARGE_TYPES)[keyof typeof ADDON_CHARGE_TYPES]
 
+/**
+ * D035 — waiver fees are never treated as refundable security deposits.
+ * SECURITY_DEPOSIT may be refundable via D038; WAIVER is earned fee liability only.
+ */
+export const ADDON_LIABILITY_KINDS = {
+  NONE: 'NONE',
+  WAIVER: 'WAIVER',
+  SECURITY_DEPOSIT: 'SECURITY_DEPOSIT',
+} as const
+
+export type AddonLiabilityKind = (typeof ADDON_LIABILITY_KINDS)[keyof typeof ADDON_LIABILITY_KINDS]
+
 export const SYSTEM_ADDON_CODES = {
   DELIVER: 'DELIVER',
   BABY_SEATS: 'BABY_SEATS',
@@ -24,6 +36,7 @@ export const SYSTEM_ADDON_CODES = {
   WC: 'WC',
   RSN: 'RSN',
   PAI: 'PAI',
+  CDW: 'CDW',
   SCDW: 'SCDW',
   COMPLETE: 'COMPLETE',
 } as const
@@ -34,6 +47,7 @@ export type SystemAddonSeed = {
   nameAr: string
   category: AddonCategory
   chargeType: AddonChargeType
+  liabilityKind: AddonLiabilityKind
   includesProtection: boolean
   showOnContract: boolean
   sortOrder: number
@@ -48,6 +62,7 @@ export const DEFAULT_ADDON_SEEDS: readonly SystemAddonSeed[] = [
     nameAr: 'توصيل',
     category: ADDON_CATEGORIES.EXTRA,
     chargeType: ADDON_CHARGE_TYPES.ADDRESS_FEE,
+    liabilityKind: ADDON_LIABILITY_KINDS.NONE,
     includesProtection: false,
     showOnContract: true,
     sortOrder: 10,
@@ -59,6 +74,7 @@ export const DEFAULT_ADDON_SEEDS: readonly SystemAddonSeed[] = [
     nameAr: 'مقاعد أطفال',
     category: ADDON_CATEGORIES.EXTRA,
     chargeType: ADDON_CHARGE_TYPES.PER_UNIT,
+    liabilityKind: ADDON_LIABILITY_KINDS.NONE,
     includesProtection: false,
     showOnContract: true,
     sortOrder: 20,
@@ -70,6 +86,7 @@ export const DEFAULT_ADDON_SEEDS: readonly SystemAddonSeed[] = [
     nameAr: 'تأمين',
     category: ADDON_CATEGORIES.EXTRA,
     chargeType: ADDON_CHARGE_TYPES.FIXED,
+    liabilityKind: ADDON_LIABILITY_KINDS.WAIVER,
     includesProtection: true,
     showOnContract: true,
     sortOrder: 30,
@@ -81,6 +98,7 @@ export const DEFAULT_ADDON_SEEDS: readonly SystemAddonSeed[] = [
     nameAr: 'TC',
     category: ADDON_CATEGORIES.PROTECTION,
     chargeType: ADDON_CHARGE_TYPES.NONE,
+    liabilityKind: ADDON_LIABILITY_KINDS.WAIVER,
     includesProtection: false,
     showOnContract: true,
     sortOrder: 100,
@@ -92,6 +110,7 @@ export const DEFAULT_ADDON_SEEDS: readonly SystemAddonSeed[] = [
     nameAr: 'WC',
     category: ADDON_CATEGORIES.PROTECTION,
     chargeType: ADDON_CHARGE_TYPES.NONE,
+    liabilityKind: ADDON_LIABILITY_KINDS.WAIVER,
     includesProtection: false,
     showOnContract: true,
     sortOrder: 110,
@@ -103,6 +122,7 @@ export const DEFAULT_ADDON_SEEDS: readonly SystemAddonSeed[] = [
     nameAr: 'RSN',
     category: ADDON_CATEGORIES.PROTECTION,
     chargeType: ADDON_CHARGE_TYPES.NONE,
+    liabilityKind: ADDON_LIABILITY_KINDS.WAIVER,
     includesProtection: false,
     showOnContract: true,
     sortOrder: 120,
@@ -114,9 +134,22 @@ export const DEFAULT_ADDON_SEEDS: readonly SystemAddonSeed[] = [
     nameAr: 'PAI',
     category: ADDON_CATEGORIES.PROTECTION,
     chargeType: ADDON_CHARGE_TYPES.NONE,
+    liabilityKind: ADDON_LIABILITY_KINDS.WAIVER,
     includesProtection: false,
     showOnContract: true,
     sortOrder: 130,
+    isSystem: true,
+  },
+  {
+    code: SYSTEM_ADDON_CODES.CDW,
+    name: 'CDW',
+    nameAr: 'CDW',
+    category: ADDON_CATEGORIES.PROTECTION,
+    chargeType: ADDON_CHARGE_TYPES.FIXED,
+    liabilityKind: ADDON_LIABILITY_KINDS.WAIVER,
+    includesProtection: false,
+    showOnContract: true,
+    sortOrder: 135,
     isSystem: true,
   },
   {
@@ -124,7 +157,8 @@ export const DEFAULT_ADDON_SEEDS: readonly SystemAddonSeed[] = [
     name: 'SCDW',
     nameAr: 'SCDW',
     category: ADDON_CATEGORIES.PROTECTION,
-    chargeType: ADDON_CHARGE_TYPES.NONE,
+    chargeType: ADDON_CHARGE_TYPES.FIXED,
+    liabilityKind: ADDON_LIABILITY_KINDS.WAIVER,
     includesProtection: false,
     showOnContract: true,
     sortOrder: 140,
@@ -135,7 +169,8 @@ export const DEFAULT_ADDON_SEEDS: readonly SystemAddonSeed[] = [
     name: 'Complete Protection',
     nameAr: 'حماية كاملة',
     category: ADDON_CATEGORIES.PROTECTION,
-    chargeType: ADDON_CHARGE_TYPES.NONE,
+    chargeType: ADDON_CHARGE_TYPES.FIXED,
+    liabilityKind: ADDON_LIABILITY_KINDS.WAIVER,
     includesProtection: false,
     showOnContract: true,
     sortOrder: 150,

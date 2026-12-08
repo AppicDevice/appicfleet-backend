@@ -1,7 +1,9 @@
 import { Schema, model } from 'mongoose'
 import {
   COMPLIANCE_STATES,
+  FINANCIAL_STATUSES,
   OWNERSHIP_TYPES,
+  PHYSICAL_STATUSES,
   VEHICLE_FUEL_TYPES,
   VEHICLE_STATUSES,
   VEHICLE_TRANSMISSIONS,
@@ -43,6 +45,20 @@ const complianceSchema = new Schema(
   { _id: false },
 )
 
+const acquisitionSchema = new Schema(
+  {
+    purchaseOrderId: { type: String, trim: true, maxlength: 64 },
+    goodsReceiptId: { type: String, trim: true, maxlength: 64 },
+    vendorInvoiceId: { type: String, trim: true, maxlength: 64 },
+    landedCost: { type: String, trim: true, match: MONEY_REGEX },
+    landedCostCurrency: { type: String, uppercase: true, trim: true, match: /^[A-Z]{3}$/ },
+    financingId: { type: String, trim: true, maxlength: 64 },
+    investorId: { type: String, trim: true, maxlength: 64 },
+    assetRecognized: { type: Boolean, default: false },
+  },
+  { _id: false },
+)
+
 const vehicleSchema = new Schema<IVehicle>(
   {
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
@@ -77,6 +93,17 @@ const vehicleSchema = new Schema<IVehicle>(
       enum: Object.values(VEHICLE_STATUSES),
       default: VEHICLE_STATUSES.AVAILABLE,
     },
+    physicalStatus: {
+      type: String,
+      enum: Object.values(PHYSICAL_STATUSES),
+      default: PHYSICAL_STATUSES.READY,
+    },
+    financialStatus: {
+      type: String,
+      enum: Object.values(FINANCIAL_STATUSES),
+      default: FINANCIAL_STATUSES.CLEAR,
+    },
+    preparationRequired: { type: Boolean, default: false },
     compliance: { type: complianceSchema },
     complianceState: {
       type: String,
@@ -84,6 +111,8 @@ const vehicleSchema = new Schema<IVehicle>(
       enum: Object.values(COMPLIANCE_STATES),
       default: COMPLIANCE_STATES.MISSING,
     },
+    acquisition: { type: acquisitionSchema },
+    gpsUpdatedAt: { type: Date },
     photoStorageKey: { type: String, trim: true, maxlength: 300 },
     photoMimeType: { type: String, trim: true, maxlength: 40 },
     /** Soft delete — never hard-remove vehicle documents. */

@@ -1,5 +1,5 @@
 import type { Types } from 'mongoose'
-import type { AddonCategory, AddonChargeType } from '../constants/addons.js'
+import type { AddonCategory, AddonChargeType, AddonLiabilityKind } from '../constants/addons.js'
 import type { EntityStatus } from '../constants/roles.js'
 
 export interface IContractAddon {
@@ -9,6 +9,8 @@ export interface IContractAddon {
   nameAr?: string
   category: AddonCategory
   chargeType: AddonChargeType
+  /** D035 — WAIVER is never refundable as a security deposit. */
+  liabilityKind: AddonLiabilityKind
   /** When true, enabling this extra also shows the protection plan picker. */
   includesProtection: boolean
   defaultFee?: number

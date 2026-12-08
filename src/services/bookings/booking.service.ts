@@ -52,6 +52,7 @@ import type {
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertBranchAccess, assertPermission } from '../authorization/authorization.service.js'
 import { canAccessCustomer } from '../customers/customer-access.js'
+import { assertCreditAllowsCommitment } from '../customers/credit-exposure.service.js'
 import { decideAssignment } from '../vehicles/availability-rules.js'
 import { isNonOperationalStatus } from '../vehicles/status-rules.js'
 import { loadAccessibleVehicle } from '../vehicles/vehicle-access.js'
@@ -73,6 +74,10 @@ async function requireCustomer(ctx: AccessContext, customerId: string, organizat
   }
   if (customer.status !== CUSTOMER_STATUSES.ACTIVE) {
     throw invalidField('customerId', 'The customer is not active')
+  }
+  // D031 — org-scoped blacklist only (customer already loaded within organizationId).
+  if (customer.blacklisted) {
+    throw invalidField('customerId', 'Customer is blacklisted in this organization')
   }
   return customer
 }
@@ -449,10 +454,50 @@ export async function confirmBooking(
         `A booking cannot move from ${toPublicEnum(current.status)} to confirmed`,
       )
     }
+    // D033 — late / expired hold cannot confirm; must place a new hold (revalidation).
     if (!holdIsOpen(current.status, current.holdExpiresAt, new Date())) {
       await expireHoldLocked(current, ctx.userId, meta)
-      throw conflict('The hold has expired. Place a new hold.')
+      throw conflict('The hold has expired. Place a new hold so availability can be revalidated.')
     }
+    if (!current.vehicleId) throw invalidField('vehicleId', 'Choose a vehicle before confirming')
+
+    const vehicle = await findVehicleById(current.vehicleId)
+    if (!vehicle || vehicle.organizationId !== current.organizationId) {
+      throw notFound('Vehicle was not found.')
+    }
+    if (isNonOperationalStatus(vehicle.status)) {
+      throw conflict(
+        `Vehicle is ${toPublicEnum(vehicle.status)} and is no longer available. Place a new hold on another vehicle or time.`,
+      )
+    }
+
+    // D033 — confirm-time availability revalidation (exclude this booking's own hold assignment).
+    const overlapping = await findActiveAssignmentsOverlapping(
+      vehicle.id,
+      vehicle.organizationId,
+      current.startsAt,
+      current.endsAt,
+    )
+    const foreign = overlapping.filter((row) => row.id !== current.assignmentId)
+    const decision = decideAssignment(foreign, {
+      startsAt: current.startsAt,
+      endsAt: current.endsAt,
+    })
+    if (!decision.accepted) {
+      throw conflict(
+        'That vehicle is no longer available for this period. Place a new hold on another vehicle or time.',
+      )
+    }
+
+    const customer = await findCustomerById(current.customerId)
+    if (customer && customer.status !== CUSTOMER_STATUSES.ACTIVE) {
+      throw conflict('Customer is not active. Resolve customer status before confirming.')
+    }
+    if (customer) {
+      // D031 — confirm revalidates blacklist + credit (exposure includes commitments).
+      await assertCreditAllowsCommitment(customer, current.pricing?.totalAmount ?? '0.00')
+    }
+
     const updated = await transitionBooking(
       current.id,
       current.organizationId,
@@ -472,7 +517,7 @@ export async function confirmBooking(
       actorUserId: ctx.userId,
       organizationId: confirmed.booking.organizationId,
       branchId: confirmed.booking.branchId,
-      metadata: { bookingNumber: confirmed.booking.bookingNumber },
+      metadata: { bookingNumber: confirmed.booking.bookingNumber, availabilityRevalidated: true },
       meta,
     })
   }

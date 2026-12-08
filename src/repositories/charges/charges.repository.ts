@@ -548,6 +548,45 @@ export async function transitionRefund(id: string, from: RefundStatus, to: Refun
   return doc ? toRefund(doc as Lean) : null
 }
 
+/** Open refunds that still reserve deposit liability (not completed/rejected/cancelled/failed). */
+const OPEN_REFUND_STATUSES = [
+  'DRAFT',
+  'REQUESTED',
+  'UNDER_REVIEW',
+  'APPROVED',
+  'PROCESSING',
+] as const
+
+/** D038 — sum amounts already reserved against a deposit so refunds cannot overdraw liability. */
+export async function sumOpenDepositRefundAmount(
+  organizationId: string,
+  depositId: string,
+  excludeRefundId?: string,
+): Promise<string> {
+  const orgId = toObjectId(organizationId)
+  const depId = toObjectId(depositId)
+  if (!orgId || !depId) return '0.00'
+  const match: FilterQuery<unknown> = {
+    organizationId: orgId,
+    depositId: depId,
+    sourceKind: 'DEPOSIT',
+    status: { $in: [...OPEN_REFUND_STATUSES] },
+  }
+  if (excludeRefundId) {
+    const exclude = toObjectId(excludeRefundId)
+    if (exclude) match._id = { $ne: exclude }
+  }
+  const rows = await Refund.aggregate<{ amount: unknown }>([
+    { $match: match },
+    { $group: { _id: null, amount: { $sum: { $toDecimal: '$amount' } } } },
+  ])
+  const raw = rows[0]?.amount
+  if (raw == null) return '0.00'
+  const asString = String(raw)
+  const [whole = '0', frac = ''] = asString.split('.')
+  return `${whole.replace(/^0+(?=\d)/, '') || '0'}.${(frac + '00').slice(0, 2)}`
+}
+
 export async function listRefunds(input: {
   organizationId: string
   branchIds?: string[]

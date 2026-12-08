@@ -33,10 +33,23 @@ export const DEPOSIT_STATUSES = {
 } as const
 export type DepositStatus = (typeof DEPOSIT_STATUSES)[keyof typeof DEPOSIT_STATUSES]
 
+/**
+ * D035/D038 — security deposits are refundable liability; waiver fees are not.
+ * Never create a refundable deposit row for a WAIVER liability.
+ */
+export const DEPOSIT_LIABILITY_KINDS = {
+  SECURITY: 'SECURITY',
+  WAIVER: 'WAIVER',
+} as const
+export type DepositLiabilityKind =
+  (typeof DEPOSIT_LIABILITY_KINDS)[keyof typeof DEPOSIT_LIABILITY_KINDS]
+
 export const DEPOSIT_EVENT_KINDS = {
   CREATED: 'CREATED',
   APPLIED: 'APPLIED',
   RELEASED: 'RELEASED',
+  REFUNDED: 'REFUNDED',
+  DEDUCTED: 'DEDUCTED',
 } as const
 
 export const INVOICE_LINE_SOURCES = {

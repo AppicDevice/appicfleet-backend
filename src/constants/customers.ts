@@ -33,6 +33,12 @@ export const CUSTOMER_STATUSES = {
 } as const
 export type CustomerStatus = (typeof CUSTOMER_STATUSES)[keyof typeof CUSTOMER_STATUSES]
 
+/**
+ * D031 — credit / blacklist live on the customer document (already tenant-scoped by organizationId).
+ * Never query blacklist without organizationId.
+ */
+export const CUSTOMER_CREDIT_DEFAULT_CURRENCY = 'AED'
+
 /** Denormalized on the customer; recomputed whenever documents or OCR outcomes change. */
 export const CUSTOMER_DOCUMENT_STATUSES = {
   NONE: 'NONE',

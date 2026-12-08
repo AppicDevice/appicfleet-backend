@@ -19,6 +19,27 @@ import {
   uploadVehiclePhoto,
 } from '../../services/vehicles/vehicle-photo.service.js'
 import {
+  addFuelLog,
+  applyBulkPriceRule,
+  bulkImportVehicles,
+  clearPreparation,
+  completeVehicleTransfer,
+  createVehicleClaim,
+  createVehicleInspection,
+  disableBulkPriceRule,
+  getFleetCalendar,
+  getVehicle360,
+  listFuelLogs,
+  listPlateHistory,
+  listPriceRules,
+  listVehicleClaims,
+  listVehicleInspections,
+  listVehicleTransfers,
+  requestVehicleTransfer,
+  updateAcquisition,
+  updateVehicleGps,
+} from '../../services/vehicles/fleet-ops.service.js'
+import {
   addVehicle,
   changeVehicle,
   changeVehicleStatus,
@@ -33,16 +54,25 @@ import {
 import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
 import type {
+  AcquisitionBody,
+  BulkImportVehiclesBody,
+  BulkPriceRuleBody,
   ChangeVehicleStatusBody,
   CheckAvailabilityBody,
+  ClaimBody,
+  CreateInspectionBody,
   CreateVehicleAssignmentBody,
   CreateVehicleBody,
   CreateVehicleDocumentBody,
   CreateVehicleRateBody,
+  FleetCalendarQuery,
+  FuelLogBody,
+  GpsBody,
   ListVehicleAssignmentsQuery,
   ListVehicleDocumentsQuery,
   ListVehicleRatesQuery,
   ListVehiclesQuery,
+  TransferBody,
   UpdateVehicleBody,
   UploadVehiclePhotoBody,
   VehicleAssignmentParams,
@@ -216,4 +246,174 @@ export const releaseVehicleAssignmentHandler = asyncHandler(async (req, res) => 
     getRequestMeta(req),
   )
   sendSuccess(res, 'Vehicle assignment released successfully.', assignment)
+})
+
+export const bulkImportVehiclesHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<BulkImportVehiclesBody>>(req)
+  sendSuccess(
+    res,
+    'Vehicle bulk import completed.',
+    await bulkImportVehicles(requireAccess(req), body.rows, getRequestMeta(req)),
+    201,
+  )
+})
+
+export const fleetCalendarHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, FleetCalendarQuery>>(req)
+  sendSuccess(
+    res,
+    'Fleet calendar loaded.',
+    await getFleetCalendar(requireAccess(req), {
+      from: query.from.toISOString(),
+      to: query.to.toISOString(),
+      organizationId: query.organizationId,
+      branchId: query.branchId,
+    }),
+  )
+})
+
+export const listPriceRulesHandler = asyncHandler(async (req, res) => {
+  const organizationId =
+    typeof req.query.organizationId === 'string' ? req.query.organizationId : undefined
+  sendSuccess(res, 'Price rules loaded.', await listPriceRules(requireAccess(req), organizationId))
+})
+
+export const applyPriceRuleHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<BulkPriceRuleBody>>(req)
+  sendSuccess(
+    res,
+    'Bulk price rule applied.',
+    await applyBulkPriceRule(requireAccess(req), body, getRequestMeta(req)),
+    201,
+  )
+})
+
+export const disablePriceRuleHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string }>>(req)
+  sendSuccess(
+    res,
+    'Bulk price rule disabled and rates restored.',
+    await disableBulkPriceRule(requireAccess(req), params.id, getRequestMeta(req)),
+  )
+})
+
+export const listPlateHistoryHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, VehicleIdParams>>(req)
+  sendSuccess(res, 'Plate history loaded.', await listPlateHistory(requireAccess(req), params.id))
+})
+
+export const getVehicle360Handler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, VehicleIdParams>>(req)
+  sendSuccess(res, 'Vehicle 360 loaded.', await getVehicle360(requireAccess(req), params.id))
+})
+
+export const clearPreparationHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, VehicleIdParams>>(req)
+  sendSuccess(
+    res,
+    'Preparation cleared.',
+    await clearPreparation(requireAccess(req), params.id, getRequestMeta(req)),
+  )
+})
+
+export const listInspectionsHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, VehicleIdParams>>(req)
+  sendSuccess(res, 'Inspections loaded.', await listVehicleInspections(requireAccess(req), params.id))
+})
+
+export const createInspectionHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<CreateInspectionBody, unknown, VehicleIdParams>>(req)
+  sendSuccess(
+    res,
+    'Inspection recorded.',
+    await createVehicleInspection(requireAccess(req), params.id, {
+      ...body,
+      occurredAt: body.occurredAt.toISOString(),
+    }, getRequestMeta(req)),
+    201,
+  )
+})
+
+export const listTransfersHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, VehicleIdParams>>(req)
+  sendSuccess(res, 'Transfers loaded.', await listVehicleTransfers(requireAccess(req), params.id))
+})
+
+export const requestTransferHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<TransferBody, unknown, VehicleIdParams>>(req)
+  sendSuccess(
+    res,
+    'Transfer requested.',
+    await requestVehicleTransfer(requireAccess(req), params.id, body, getRequestMeta(req)),
+    201,
+  )
+})
+
+export const completeTransferHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<
+    ValidatedRequest<unknown, unknown, { id: string; transferId: string }>
+  >(req)
+  sendSuccess(
+    res,
+    'Transfer completed.',
+    await completeVehicleTransfer(requireAccess(req), params.id, params.transferId, getRequestMeta(req)),
+  )
+})
+
+export const updateGpsHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<GpsBody, unknown, VehicleIdParams>>(req)
+  sendSuccess(
+    res,
+    'GPS updated.',
+    await updateVehicleGps(requireAccess(req), params.id, body, getRequestMeta(req)),
+  )
+})
+
+export const listFuelLogsHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, VehicleIdParams>>(req)
+  sendSuccess(res, 'Fuel logs loaded.', await listFuelLogs(requireAccess(req), params.id))
+})
+
+export const addFuelLogHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<FuelLogBody, unknown, VehicleIdParams>>(req)
+  sendSuccess(
+    res,
+    'Fuel log added.',
+    await addFuelLog(
+      requireAccess(req),
+      params.id,
+      { ...body, occurredAt: body.occurredAt.toISOString() },
+      getRequestMeta(req),
+    ),
+    201,
+  )
+})
+
+export const listClaimsHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, VehicleIdParams>>(req)
+  sendSuccess(res, 'Claims loaded.', await listVehicleClaims(requireAccess(req), params.id))
+})
+
+export const createClaimHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<ClaimBody, unknown, VehicleIdParams>>(req)
+  sendSuccess(
+    res,
+    'Claim created.',
+    await createVehicleClaim(
+      requireAccess(req),
+      params.id,
+      { ...body, occurredAt: body.occurredAt.toISOString() },
+      getRequestMeta(req),
+    ),
+    201,
+  )
+})
+
+export const updateAcquisitionHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<AcquisitionBody, unknown, VehicleIdParams>>(req)
+  sendSuccess(
+    res,
+    'Acquisition updated.',
+    await updateAcquisition(requireAccess(req), params.id, body, getRequestMeta(req)),
+  )
 })
