@@ -6,7 +6,6 @@ import {
 import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   allocateProcurementNumber,
-  emitAccountingSourceEvent,
   ensureDefaultExpenseCategories,
   insertExpense,
   listExpenseCategories,
@@ -21,6 +20,7 @@ import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { addMoney, normalizeMoney, percentOfMoney } from '../../utils/money.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
+import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
 import {
@@ -115,37 +115,38 @@ function toDetail(expense: ExpenseRecord) {
   return toExpenseResource(expense)
 }
 
-async function emitSavedAccountingEvents(expense: ExpenseRecord) {
-  const documentNumber = expense.documentNumber
-  await emitAccountingSourceEvent({
-    organizationId: expense.organizationId,
-    eventType: 'expense.approved',
-    entityType: 'expense',
-    entityId: expense.id,
-    idempotencyKey: `expense.approved:${expense.id}`,
-    payload: {
-      expenseId: expense.id,
-      documentNumber,
-      categoryCode: expense.categoryCode,
-      totalAmount: expense.totalAmount,
+async function emitSavedAccountingEvents(
+  ctx: AccessContext,
+  expense: ExpenseRecord,
+  meta: RequestMeta,
+) {
+  await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: expense.organizationId,
+      legalEntityId: expense.legalEntityId,
+      branchId: expense.branchId,
+      sourceModule: 'procurement',
+      sourceType: 'EXPENSE',
+      sourceId: expense.id,
+      eventType: 'expense.posted',
+      entityType: 'expense',
+      amount: expense.totalAmount,
       currency: expense.currency,
-      vehicleId: expense.vehicleId,
+      description: `Expense ${expense.documentNumber ?? expense.id} (${expense.categoryCode})`,
+      accountingDate: expense.expenseDate ?? expense.postedAt ?? new Date(),
+      idempotencyKey: `expense.posted:${expense.id}`,
+      vendorId: expense.vendorId,
       contractId: expense.contractId,
+      useBank: String(expense.paymentType ?? '').toUpperCase() !== 'CASH',
+      extraPayload: {
+        documentNumber: expense.documentNumber,
+        categoryCode: expense.categoryCode,
+        vehicleId: expense.vehicleId,
+      },
     },
-  })
-  await emitAccountingSourceEvent({
-    organizationId: expense.organizationId,
-    eventType: 'expense.posted',
-    entityType: 'expense',
-    entityId: expense.id,
-    idempotencyKey: `expense.posted:${expense.id}`,
-    payload: {
-      expenseId: expense.id,
-      documentNumber,
-      totalAmount: expense.totalAmount,
-      currency: expense.currency,
-    },
-  })
+    meta,
+  )
 }
 
 export async function listExpenseCategoryDirectory(ctx: AccessContext, organizationId?: string) {
@@ -280,7 +281,7 @@ export async function createExpenseDraft(ctx: AccessContext, body: CreateExpense
     postedBy: ctx.userId,
     postedAt: now,
   })
-  await emitSavedAccountingEvents(expense)
+  await emitSavedAccountingEvents(ctx, expense, meta)
   await recordAuditEvent({
     action: AUDIT_ACTIONS.EXPENSE_CREATE,
     entityType: AUDIT_ENTITY_TYPES.EXPENSE,

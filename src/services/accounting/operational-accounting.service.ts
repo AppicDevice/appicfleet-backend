@@ -1,0 +1,97 @@
+import { PAYMENT_METHODS } from '../../constants/finance.js'
+import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
+import type { AccessContext, RequestMeta } from '../../types/access.js'
+import {
+  postFromOperationalSource,
+  type OperationalSourceModule,
+  type SourcePostBody,
+} from './source-posting.service.js'
+
+export type LinkAccountingInput = {
+  organizationId: string
+  legalEntityId: string
+  branchId: string
+  sourceModule: OperationalSourceModule
+  sourceType: string
+  sourceId: string
+  eventType: string
+  entityType: string
+  amount: string
+  currency: string
+  description: string
+  accountingDate: Date
+  idempotencyKey: string
+  customerId?: string
+  vendorId?: string
+  invoiceId?: string
+  paymentId?: string
+  contractId?: string
+  useBank?: boolean
+  extraPayload?: Record<string, unknown>
+}
+
+export function paymentMethodUsesBank(method?: string): boolean {
+  const value = String(method ?? '').toUpperCase()
+  return (
+    value === PAYMENT_METHODS.BANK_TRANSFER ||
+    value === PAYMENT_METHODS.CARD ||
+    value === PAYMENT_METHODS.ONLINE ||
+    value === PAYMENT_METHODS.CHEQUE
+  )
+}
+
+/**
+ * Posts an operational document into the double-entry ledger and records the
+ * accounting source event with the resulting journal id (idempotent).
+ */
+export async function linkOperationalDocumentToAccounting(
+  ctx: AccessContext,
+  input: LinkAccountingInput,
+  meta: RequestMeta,
+): Promise<{ journalId: string; journalNumber?: string; status: string }> {
+  const body: SourcePostBody = {
+    organizationId: input.organizationId,
+    legalEntityId: input.legalEntityId,
+    branchId: input.branchId,
+    sourceModule: input.sourceModule,
+    sourceType: input.sourceType,
+    sourceId: input.sourceId,
+    accountingDate: input.accountingDate,
+    amount: input.amount,
+    currency: input.currency,
+    description: input.description,
+    customerId: input.customerId,
+    vendorId: input.vendorId,
+    invoiceId: input.invoiceId,
+    paymentId: input.paymentId,
+    contractId: input.contractId,
+    useBank: input.useBank,
+    idempotencyKey: input.idempotencyKey,
+  }
+
+  const journal = await postFromOperationalSource(ctx, body, meta, { trustOperationalCaller: true })
+
+  await emitAccountingSourceEvent({
+    organizationId: input.organizationId,
+    eventType: input.eventType,
+    entityType: input.entityType,
+    entityId: input.sourceId,
+    idempotencyKey: input.idempotencyKey,
+    payload: {
+      ...(input.extraPayload ?? {}),
+      accountingJournalId: journal.id,
+      journalNumber: journal.journalNumber,
+      journalStatus: journal.status,
+      amount: input.amount,
+      currency: input.currency,
+      legalEntityId: input.legalEntityId,
+      branchId: input.branchId,
+    },
+  })
+
+  return {
+    journalId: journal.id,
+    journalNumber: journal.journalNumber,
+    status: String(journal.status),
+  }
+}

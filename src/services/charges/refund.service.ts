@@ -18,7 +18,6 @@ import {
   type RefundRecord,
 } from '../../repositories/charges/charges.repository.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
-import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
 import {
   findDepositById,
   insertDepositEvent,
@@ -26,6 +25,8 @@ import {
 } from '../../repositories/finance/finance.repository.js'
 import { DEPOSIT_EVENT_KINDS, DEPOSIT_LIABILITY_KINDS, DEPOSIT_STATUSES } from '../../constants/finance.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
+import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
+import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
 import { addMoney, compareMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { computeCustomerCreditExposure } from '../customers/credit-exposure.service.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
@@ -433,20 +434,31 @@ export async function executeRefund(ctx: AccessContext, id: string, meta: Reques
     reason: 'executed',
     actorUserId: ctx.userId,
   })
-  await emitAccountingSourceEvent({
-    organizationId: completed.organizationId,
-    eventType: 'refund.executed',
-    entityType: 'refund',
-    entityId: completed.id,
-    idempotencyKey: `refund.executed:${completed.id}`,
-    payload: {
-      refundId: completed.id,
+  const isDepositRefund = completed.sourceKind === REFUND_SOURCES.DEPOSIT
+  await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: completed.organizationId,
+      legalEntityId: completed.legalEntityId,
+      branchId: completed.branchId,
+      sourceModule: 'charges',
+      sourceType: isDepositRefund ? 'DEPOSIT_REFUND' : 'REFUND',
+      sourceId: completed.id,
+      eventType: 'refund.executed',
+      entityType: 'refund',
       amount: completed.amount,
       currency: completed.currency,
-      depositId: completed.depositId,
-      externalReference: completed.externalReference,
+      description: `Refund ${completed.documentNumber ?? completed.id}`,
+      accountingDate: completed.executedAt ?? new Date(),
+      idempotencyKey: `refund.executed:${completed.id}`,
+      customerId: completed.customerId,
+      extraPayload: {
+        depositId: completed.depositId,
+        externalReference: completed.externalReference,
+      },
     },
-  })
+    meta,
+  )
   await recordAuditEvent({
     action: AUDIT_ACTIONS.REFUND_EXECUTE,
     entityType: AUDIT_ENTITY_TYPES.REFUND,

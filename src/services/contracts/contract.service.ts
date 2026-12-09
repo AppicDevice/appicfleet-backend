@@ -1023,24 +1023,59 @@ async function autoActivateContract(
       automatic: true,
     })
 
-    // D034 — signature/approval reserves the window; actual handover activates rental.
-    const prepared = await transitionContract(approved.id, approved.organizationId, approved.status, approved.status, {
-      originalEndsAt: approved.endsAt,
-      currentPlate: assignment.vehiclePlate ?? vehicle.plateNumber,
-      currentVehicleName: vehicleDisplayName(vehicle),
-      currentVin: vehicle.vin,
-      currentVehicleId: vehicle.id,
-    })
-    const ready = prepared ?? approved
+    assertMove(approved.status, CONTRACT_STATUSES.ACTIVE)
+    const activatedRow = await transitionContract(
+      approved.id,
+      approved.organizationId,
+      approved.status,
+      CONTRACT_STATUSES.ACTIVE,
+      {
+        activatedAt: new Date(),
+        originalEndsAt: approved.endsAt,
+        currentPlate: assignment.vehiclePlate ?? vehicle.plateNumber,
+        currentVehicleName: vehicleDisplayName(vehicle),
+        currentVin: vehicle.vin,
+        currentVehicleId: vehicle.id,
+      },
+    )
+    if (!activatedRow) throw conflict('Contract changed in the meantime. Reload and retry.')
     activated = true
-    await writeHistory(ready, approved.status, CONTRACT_STATUSES.APPROVED, 'prepared for handover on save', ctx.userId)
-    await audit(AUDIT_ACTIONS.CONTRACT_ACTIVATE, ready, ctx.userId, meta, {
-      contractNumber: ready.contractNumber,
+    await writeHistory(activatedRow, approved.status, CONTRACT_STATUSES.ACTIVE, 'activated on save', ctx.userId)
+    await audit(AUDIT_ACTIONS.CONTRACT_ACTIVATE, activatedRow, ctx.userId, meta, {
+      contractNumber: activatedRow.contractNumber,
       assignmentId: assignment.id,
       automatic: true,
-      preparedForHandover: true,
+      activatedOnSave: true,
     })
-    return detail(ready)
+
+    const liveVehicle = await findVehicleById(assignment.vehicleId)
+    if (
+      liveVehicle &&
+      liveVehicle.status !== VEHICLE_STATUSES.RENTED &&
+      (liveVehicle.status === VEHICLE_STATUSES.AVAILABLE || liveVehicle.status === VEHICLE_STATUSES.RESERVED)
+    ) {
+      const moved = await transitionVehicleStatus(
+        liveVehicle.id,
+        liveVehicle.organizationId,
+        liveVehicle.status,
+        VEHICLE_STATUSES.RENTED,
+      )
+      if (!moved) {
+        await updateVehicle(liveVehicle.id, liveVehicle.organizationId, { status: VEHICLE_STATUSES.RENTED })
+      }
+    }
+
+    const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
+    await syncContractProtectionCharges(activatedRow, ctx.userId)
+
+    try {
+      const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
+      await ensureInvoiceOnContractActivation(ctx, activatedRow, meta)
+    } catch {
+      // Activation must succeed even if invoicing fails.
+    }
+
+    return detail(activatedRow)
   } catch (error) {
     if (!activated && !existingAssignment) {
       await releaseVehicleAssignment(assignment.vehicleId, assignment.organizationId, assignment.id)
@@ -1050,43 +1085,71 @@ async function autoActivateContract(
 }
 
 /**
- * D034 — prepare dispatch only. Reserves the assignment window and keeps status APPROVED.
- * Actual rental activation happens on handover (`recordHandover`).
+ * Activate an approved contract (manual path for rows that never went through save auto-activate).
  */
 export async function activateContract(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_ACTIVATE)
   const contract = await loadAccessibleContract(ctx, id)
   if (contract.status === CONTRACT_STATUSES.ACTIVE) return detail(contract)
   if (contract.status !== CONTRACT_STATUSES.APPROVED) {
-    throw invalidField('status', 'Only an approved contract can be prepared for handover.')
+    throw invalidField('status', 'Only an approved contract can be activated.')
   }
   if (!contract.acceptedTermsVersionId) throw invalidField('terms', 'Approve the contract terms first.')
   const signed = await findSignedTerms(contract.id, contract.acceptedTermsVersionId)
-  if (!signed) throw invalidField('signature', 'The accepted terms must be signed before handover preparation.')
+  if (!signed) throw invalidField('signature', 'The accepted terms must be signed before activation.')
   if (!contract.currentVehicleId) throw invalidField('vehicleId', 'Choose a vehicle before activation.')
   const vehicle = await requireVehicle(ctx, contract.currentVehicleId, contract.organizationId, contract.type)
   const assignment = await ensureWindow(contract, vehicle, ctx.userId)
+  assertMove(CONTRACT_STATUSES.APPROVED, CONTRACT_STATUSES.ACTIVE)
   const saved = await transitionContract(
     contract.id,
     contract.organizationId,
     CONTRACT_STATUSES.APPROVED,
-    CONTRACT_STATUSES.APPROVED,
+    CONTRACT_STATUSES.ACTIVE,
     {
-      originalEndsAt: contract.endsAt,
+      activatedAt: new Date(),
+      originalEndsAt: contract.originalEndsAt ?? contract.endsAt,
       currentPlate: assignment.vehiclePlate ?? vehicle.plateNumber,
       currentVehicleName: vehicleDisplayName(vehicle),
       currentVin: vehicle.vin,
       currentVehicleId: vehicle.id,
     },
   )
-  const ready = saved ?? contract
-  await writeHistory(ready, CONTRACT_STATUSES.APPROVED, CONTRACT_STATUSES.APPROVED, 'prepared for handover', ctx.userId)
-  await audit(AUDIT_ACTIONS.CONTRACT_ACTIVATE, ready, ctx.userId, meta, {
-    contractNumber: ready.contractNumber,
+  if (!saved) throw conflict('Contract changed in the meantime. Reload and retry.')
+  await writeHistory(saved, CONTRACT_STATUSES.APPROVED, CONTRACT_STATUSES.ACTIVE, 'activated', ctx.userId)
+  await audit(AUDIT_ACTIONS.CONTRACT_ACTIVATE, saved, ctx.userId, meta, {
+    contractNumber: saved.contractNumber,
     assignmentId: assignment.id,
-    preparedForHandover: true,
   })
-  return detail(ready)
+
+  const liveVehicle = await findVehicleById(assignment.vehicleId)
+  if (
+    liveVehicle &&
+    liveVehicle.status !== VEHICLE_STATUSES.RENTED &&
+    (liveVehicle.status === VEHICLE_STATUSES.AVAILABLE || liveVehicle.status === VEHICLE_STATUSES.RESERVED)
+  ) {
+    const moved = await transitionVehicleStatus(
+      liveVehicle.id,
+      liveVehicle.organizationId,
+      liveVehicle.status,
+      VEHICLE_STATUSES.RENTED,
+    )
+    if (!moved) {
+      await updateVehicle(liveVehicle.id, liveVehicle.organizationId, { status: VEHICLE_STATUSES.RENTED })
+    }
+  }
+
+  const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
+  await syncContractProtectionCharges(saved, ctx.userId)
+
+  try {
+    const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
+    await ensureInvoiceOnContractActivation(ctx, saved, meta)
+  } catch {
+    // Activation must succeed even if invoicing fails.
+  }
+
+  return detail(saved)
 }
 
 export async function suspendContract(ctx: AccessContext, id: string, meta: RequestMeta) {
@@ -1563,6 +1626,14 @@ async function activateFromHandover(
   // D035 — materialize protection/addon charges at custody start (idempotent / no duplicates).
   const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
   await syncContractProtectionCharges(current, ctx.userId)
+
+  // Option A — ensure linked invoice exists (idempotent if already created on save).
+  try {
+    const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
+    await ensureInvoiceOnContractActivation(ctx, current, meta)
+  } catch {
+    // Handover must succeed even if invoicing fails; failures are audited in the invoice service.
+  }
 
   return detail(current)
 }

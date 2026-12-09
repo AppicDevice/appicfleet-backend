@@ -309,17 +309,33 @@ export async function assignCompensation(
   }
 
   if (!lines.some((l) => l.category === SALARY_COMPONENT_CATEGORIES.BASIC)) {
-    // Ensure basic is present as a line for snapshot reproducibility
+    // Prefer an explicit BASIC component from the organization catalog.
+    const catalog = await listSalaryComponents({
+      organizationId: employee.organizationId,
+      category: SALARY_COMPONENT_CATEGORIES.BASIC,
+      status: ENTITY_ACTIVE_STATUSES.ACTIVE,
+      limit: 20,
+      skip: 0,
+    })
+    const basicComponent =
+      catalog.items.find((item) => item.code.toUpperCase() === 'BASIC') ?? catalog.items[0]
+    if (!basicComponent) {
+      throw invalidField(
+        'lines',
+        'Create an active Basic salary component before assigning compensation.',
+      )
+    }
     lines = [
       {
-        salaryComponentId: lines[0]?.salaryComponentId ?? employee.id,
-        componentType: SALARY_COMPONENT_TYPES.EARNING,
-        category: SALARY_COMPONENT_CATEGORIES.BASIC,
-        code: 'BASIC',
-        name: 'Basic salary',
-        calculationMethod: CALCULATION_METHODS.FIXED,
+        salaryComponentId: basicComponent.id,
+        componentType: basicComponent.componentType,
+        category: basicComponent.category,
+        code: basicComponent.code,
+        name: basicComponent.name,
+        calculationMethod: basicComponent.calculationMethod,
         fixedAmount: basicSalary,
-        taxable: true,
+        percentage: basicComponent.percentage,
+        taxable: basicComponent.taxable,
       },
       ...lines,
     ]

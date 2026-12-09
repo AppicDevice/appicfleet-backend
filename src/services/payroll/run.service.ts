@@ -11,6 +11,7 @@ import { EMPLOYMENT_STATUSES } from '../../constants/hr.js'
 import { listEmployees } from '../../repositories/hr/hr.repository.js'
 import {
   deleteCalculationsForRun,
+  applyAdvancePayrollRepayment,
   findActivePrimaryAssignment,
   findPayrollPeriodById,
   findPayrollRunById,
@@ -208,6 +209,7 @@ export async function calculatePayrollRun(
 
   const asOf = period.endDate
   let grossTotal = '0.00'
+  let reimbursementTotal = '0.00'
   let deductionTotal = '0.00'
   let netTotal = '0.00'
   let employerCostTotal = '0.00'
@@ -244,9 +246,11 @@ export async function calculatePayrollRun(
       calculationVersion: result.calculationVersion,
       currency: result.currency,
       earnings: result.earnings,
+      reimbursements: result.reimbursements,
       deductions: result.deductions,
       employerContributions: result.employerContributions,
       grossPay: result.grossPay,
+      reimbursementTotal: result.reimbursementTotal,
       totalDeductions: result.totalDeductions,
       netPay: result.netPay,
       employerCost: result.employerCost,
@@ -259,6 +263,7 @@ export async function calculatePayrollRun(
 
     if (!result.hasExceptions) {
       grossTotal = addMoney(grossTotal, result.grossPay)
+      reimbursementTotal = addMoney(reimbursementTotal, result.reimbursementTotal)
       deductionTotal = addMoney(deductionTotal, result.totalDeductions)
       netTotal = addMoney(netTotal, result.netPay)
       employerCostTotal = addMoney(employerCostTotal, result.employerCost)
@@ -272,6 +277,7 @@ export async function calculatePayrollRun(
     employeeCount: employees.items.length,
     exceptionCount,
     grossTotal,
+    reimbursementTotal,
     deductionTotal,
     netTotal,
     employerCostTotal,
@@ -376,28 +382,54 @@ export async function submitPayrollRun(ctx: AccessContext, id: string, meta: Req
   return mapRun(updated, hasPermission(ctx, PERMISSIONS.PAYROLL_SENSITIVE_VIEW))
 }
 
+/** Org Admin / Branch Manager may complete payroll in their own tenant (including self-approve). */
+function canBypassPayrollSeparationOfDuties(ctx: AccessContext): boolean {
+  if (ctx.accessAllOrganizations) return true
+  const codes = new Set(ctx.roleCodes.map((code) => code.toUpperCase()))
+  return (
+    codes.has('ORG_ADMIN') ||
+    codes.has('ADMIN') ||
+    codes.has('BRANCH_MANAGER') ||
+    codes.has('MANAGER')
+  )
+}
+
 export async function approvePayrollRun(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.PAYROLL_APPROVE)
   const run = await loadAccessibleRun(ctx, id)
 
-  // Separation of duties: calculator/submitter cannot approve their own run
-  if (run.submittedBy && run.submittedBy === ctx.userId && !ctx.accessAllOrganizations) {
-    throw forbiddenError('You cannot approve a payroll run you submitted.')
-  }
-  if (run.calculatedBy && run.calculatedBy === ctx.userId && !ctx.accessAllOrganizations) {
-    throw forbiddenError('You cannot approve a payroll run you calculated.')
+  // Separation of duties: keep for limited roles; org admin/manager may approve their own run.
+  if (!canBypassPayrollSeparationOfDuties(ctx)) {
+    if (run.submittedBy && run.submittedBy === ctx.userId) {
+      throw forbiddenError('You cannot approve a payroll run you submitted.')
+    }
+    if (run.calculatedBy && run.calculatedBy === ctx.userId) {
+      throw forbiddenError('You cannot approve a payroll run you calculated.')
+    }
   }
 
   const period = await findPayrollPeriodById(run.payrollPeriodId)
   if (!period) throw notFound('Payroll period was not found.')
 
-  const updated = await transitionPayrollRun(run.id, PAYROLL_RUN_STATUSES.PENDING_APPROVAL, {
-    status: PAYROLL_RUN_STATUSES.APPROVED,
-    approvedAt: new Date(),
-    approvedBy: ctx.userId,
-    updatedBy: ctx.userId,
-  })
-  if (!updated) throw conflict('Payroll run cannot be approved in its current status.')
+  const alreadyApproved = run.status === PAYROLL_RUN_STATUSES.APPROVED
+  if (!alreadyApproved) {
+    if (run.status !== PAYROLL_RUN_STATUSES.PENDING_APPROVAL) {
+      throw conflict('Payroll run cannot be approved in its current status.')
+    }
+    const updated = await transitionPayrollRun(run.id, PAYROLL_RUN_STATUSES.PENDING_APPROVAL, {
+      status: PAYROLL_RUN_STATUSES.APPROVED,
+      approvedAt: new Date(),
+      approvedBy: ctx.userId,
+      updatedBy: ctx.userId,
+    })
+    if (!updated) throw conflict('Payroll run cannot be approved in its current status.')
+    await insertPayrollApproval({
+      organizationId: run.organizationId,
+      payrollRunId: run.id,
+      action: 'APPROVE',
+      actorUserId: ctx.userId,
+    })
+  }
 
   const calculations = await listCalculationsForRun(run.id)
   for (const calc of calculations) {
@@ -419,9 +451,11 @@ export async function approvePayrollRun(ctx: AccessContext, id: string, meta: Re
         currency: calc.currency,
         payDate: period.payDate,
         earnings: calc.earnings,
+        reimbursements: calc.reimbursements,
         deductions: calc.deductions,
         employerContributions: calc.employerContributions,
         grossSalary: calc.grossPay,
+        reimbursementTotal: calc.reimbursementTotal,
         totalDeductions: calc.totalDeductions,
         netSalary: calc.netPay,
         employerCost: calc.employerCost,
@@ -433,6 +467,8 @@ export async function approvePayrollRun(ctx: AccessContext, id: string, meta: Re
           payDate: period.payDate.toISOString(),
           periodName: period.name,
           earnings: calc.earnings,
+          reimbursements: calc.reimbursements,
+          reimbursementTotal: calc.reimbursementTotal,
           deductions: calc.deductions,
           grossSalary: calc.grossPay,
           netSalary: calc.netPay,
@@ -455,29 +491,33 @@ export async function approvePayrollRun(ctx: AccessContext, id: string, meta: Re
   }
 
   // Post accrual journal through accounting module (idempotent)
-  let journalId: string | undefined
+  let journalId: string | undefined = run.accountingJournalId
   try {
-    const branchId = run.branchId ?? calculations[0]?.branchId
-    if (!branchId) throw invalidField('branchId', 'Branch is required for accounting posting.')
-    const journal = await postPayrollAccrual(
-      ctx,
-      {
-        organizationId: run.organizationId,
-        legalEntityId: run.legalEntityId,
-        branchId,
-        payrollRunId: run.id,
-        accountingDate: period.payDate,
-        grossTotal: run.grossTotal,
-        employerCostTotal: run.employerCostTotal,
-        currency: run.currency,
-        description: `Payroll accrual ${run.runNumber}`,
-      },
-      meta,
-    )
-    journalId = journal.id
-    await updatePayrollRun(run.id, { accountingJournalId: journalId, updatedBy: ctx.userId })
+    if (!journalId) {
+      const branchId = run.branchId ?? calculations[0]?.branchId
+      if (!branchId) throw invalidField('branchId', 'Branch is required for accounting posting.')
+      const journal = await postPayrollAccrual(
+        ctx,
+        {
+          organizationId: run.organizationId,
+          legalEntityId: run.legalEntityId,
+          branchId,
+          payrollRunId: run.id,
+          accountingDate: period.payDate,
+          grossTotal: run.grossTotal,
+          reimbursementTotal: run.reimbursementTotal,
+          deductionTotal: run.deductionTotal,
+          netTotal: run.netTotal,
+          employerCostTotal: run.employerCostTotal,
+          currency: run.currency,
+          description: `Payroll accrual ${run.runNumber}`,
+        },
+        meta,
+      )
+      journalId = journal.id
+      await updatePayrollRun(run.id, { accountingJournalId: journalId, updatedBy: ctx.userId })
+    }
   } catch (error) {
-    // Keep approval; accounting mapping may be pending — surface in response
     await recordAuditEvent({
       action: AUDIT_ACTIONS.PAYROLL_RUN_APPROVED,
       entityType: AUDIT_ENTITY_TYPES.PAYROLL_RUN,
@@ -490,18 +530,12 @@ export async function approvePayrollRun(ctx: AccessContext, id: string, meta: Re
       },
       meta,
     })
+    throw error
   }
 
   await updatePayrollPeriod(period.id, {
     status: PAYROLL_PERIOD_STATUSES.APPROVED,
     updatedBy: ctx.userId,
-  })
-
-  await insertPayrollApproval({
-    organizationId: run.organizationId,
-    payrollRunId: run.id,
-    action: 'APPROVE',
-    actorUserId: ctx.userId,
   })
 
   await recordAuditEvent({
@@ -665,6 +699,22 @@ export async function payPayrollRun(
   }
 
   const payments = await listPaymentsForRun(run.id)
+  for (const payment of payments) {
+    if (payment.status !== PAYROLL_PAYMENT_STATUSES.PAID) continue
+    const calculation = calculations.find((row) => row.employeeId === payment.employeeId)
+    if (!calculation) continue
+    for (const deduction of calculation.deductions) {
+      if (deduction.source !== 'advance' || !deduction.sourceId) continue
+      const updatedAdvance = await applyAdvancePayrollRepayment(
+        deduction.sourceId,
+        deduction.amount,
+        `payroll-advance:${run.id}:${deduction.sourceId}`,
+      )
+      if (!updatedAdvance) {
+        throw conflict('Paid payroll advance repayment could not be reconciled; review the advance balance.')
+      }
+    }
+  }
   const allPaid = payments.every((p) => p.status === PAYROLL_PAYMENT_STATUSES.PAID)
 
   if (allPaid && run.status === PAYROLL_RUN_STATUSES.APPROVED) {

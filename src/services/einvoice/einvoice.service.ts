@@ -22,6 +22,8 @@ import {
 } from '../../repositories/tax/tax.repository.js'
 import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
 import { listInvoiceLines } from '../../repositories/finance/finance.repository.js'
+import { findLegalEntityById } from '../../repositories/legal-entities/legal-entity.repository.js'
+import { findOrganizationById } from '../../repositories/organizations/organization.repository.js'
 import type { AccessContext } from '../../types/access.js'
 import type { RequestMeta } from '../../types/http.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
@@ -35,6 +37,26 @@ import { toEInvoiceResource, toEInvoiceSubmissionResource } from '../tax/tax.map
 import { calculateTaxDocument } from '../tax/tax-calc.js'
 import { getEInvoiceProvider, type InternalEInvoiceModel } from './einvoice-provider.js'
 import { validateInternalEInvoice } from './einvoice-validation.js'
+
+async function resolveSupplierParty(organizationId: string, legalEntityId: string) {
+  const [config, legalEntity, organization] = await Promise.all([
+    findTaxConfiguration(organizationId, legalEntityId),
+    findLegalEntityById(legalEntityId),
+    findOrganizationById(organizationId),
+  ])
+  const name =
+    (config?.registeredName ? String(config.registeredName).trim() : '') ||
+    legalEntity?.legalName?.trim() ||
+    legalEntity?.displayName?.trim() ||
+    organization?.name?.trim() ||
+    ''
+  const vatNumber =
+    (config?.vatRegistrationNumber ? String(config.vatRegistrationNumber).trim() : '') ||
+    legalEntity?.taxIdentifier?.trim() ||
+    undefined
+  const address = config?.registeredAddress ? String(config.registeredAddress).trim() : undefined
+  return { config, supplier: { name, vatNumber: vatNumber || undefined, address: address || undefined } }
+}
 
 export async function listEInvoiceDirectory(ctx: AccessContext, query: Record<string, unknown>) {
   assertPermission(ctx, PERMISSIONS.EINVOICE_VIEW)
@@ -54,7 +76,8 @@ export async function listEInvoiceDirectory(ctx: AccessContext, query: Record<st
 }
 
 export async function getEInvoiceDetail(ctx: AccessContext, id: string) {
-  const doc = await loadAccessibleEInvoice(ctx, id)
+  let doc = await loadAccessibleEInvoice(ctx, id)
+  doc = (await healEInvoiceSupplierIfNeeded(doc)) ?? doc
   const [submissions, history] = await Promise.all([
     listEInvoiceSubmissions(id),
     listTaxStatusEvents('einvoice', id),
@@ -70,6 +93,49 @@ export async function getEInvoiceDetail(ctx: AccessContext, id: string) {
       createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt,
     })),
   }
+}
+
+async function healEInvoiceSupplierIfNeeded(doc: {
+  id: string
+  organizationId: string
+  legalEntityId: string
+  status: string
+  snapshot?: unknown
+  payload?: unknown
+}) {
+  const model = (doc.snapshot ?? doc.payload) as InternalEInvoiceModel | undefined
+  if (!model || model.supplier?.name?.trim()) return null
+
+  const { config, supplier } = await resolveSupplierParty(String(doc.organizationId), String(doc.legalEntityId))
+  if (!supplier.name) return null
+
+  const healed: InternalEInvoiceModel = {
+    ...model,
+    supplier: {
+      ...model.supplier,
+      name: supplier.name,
+      vatNumber: model.supplier?.vatNumber || supplier.vatNumber,
+      address: model.supplier?.address || supplier.address,
+    },
+  }
+  const issues = validateInternalEInvoice(healed, {
+    vatRegistrationStatus: config ? String(config.vatRegistrationStatus) : undefined,
+    vatRegistrationNumber: config?.vatRegistrationNumber ? String(config.vatRegistrationNumber) : undefined,
+    invoiceStatus: 'POSTED',
+  })
+  const nextStatus = issues.length
+    ? EINVOICE_STATUSES.NOT_READY
+    : String(doc.status) === EINVOICE_STATUSES.NOT_READY
+      ? EINVOICE_STATUSES.GENERATED
+      : String(doc.status)
+
+  return transitionEInvoice(doc.id, [String(doc.status)], nextStatus, {
+    snapshot: healed,
+    payload: healed,
+    validationErrors: issues,
+    failureClass: issues.length ? EINVOICE_FAILURE_CLASSES.VALIDATION : null,
+    failureReason: issues.length ? issues.map((item) => item.message).join('; ') : null,
+  })
 }
 
 async function buildInternalModel(invoice: {
@@ -97,16 +163,12 @@ async function buildInternalModel(invoice: {
       pricingMode: line.pricingMode as never,
     })),
   )
-  const config = await findTaxConfiguration(invoice.organizationId, invoice.legalEntityId)
+  const { config, supplier } = await resolveSupplierParty(invoice.organizationId, invoice.legalEntityId)
   const model: InternalEInvoiceModel = {
     documentNumber: invoice.documentNumber ?? '',
     issueDate: invoice.documentDate.toISOString(),
     currency: invoice.currency,
-    supplier: {
-      name: config?.registeredName ? String(config.registeredName) : '',
-      vatNumber: config?.vatRegistrationNumber ? String(config.vatRegistrationNumber) : undefined,
-      address: config?.registeredAddress ? String(config.registeredAddress) : undefined,
-    },
+    supplier,
     customer: {
       name: invoice.customerDisplayName,
     },
@@ -142,7 +204,10 @@ export async function generateEInvoiceFromInvoice(ctx: AccessContext, invoiceId:
     throw invalidField('status', 'Only posted invoices can generate e-invoices.')
   }
   const existing = await findEInvoiceBySource(invoice.organizationId, TAX_SOURCE_TYPES.INVOICE, invoice.id)
-  if (existing && ![EINVOICE_STATUSES.CANCELLED].includes(String(existing.status) as never)) {
+  if (
+    existing &&
+    ![EINVOICE_STATUSES.CANCELLED, EINVOICE_STATUSES.NOT_READY].includes(String(existing.status) as never)
+  ) {
     return toEInvoiceResource(existing)
   }
 
@@ -153,6 +218,34 @@ export async function generateEInvoiceFromInvoice(ctx: AccessContext, invoiceId:
     invoiceStatus: invoice.status,
   })
   const status = issues.length ? EINVOICE_STATUSES.NOT_READY : EINVOICE_STATUSES.GENERATED
+
+  if (existing && String(existing.status) === EINVOICE_STATUSES.NOT_READY) {
+    const rebuilt = await transitionEInvoice(existing.id, [EINVOICE_STATUSES.NOT_READY], status, {
+      snapshot: model,
+      payload: model,
+      validationErrors: issues,
+      failureClass: issues.length ? EINVOICE_FAILURE_CLASSES.VALIDATION : null,
+      failureReason: issues.length ? issues.map((item) => item.message).join('; ') : null,
+      documentNumber: invoice.documentNumber,
+      taxableAmount: invoice.taxableAmount,
+      taxAmount: invoice.taxAmount,
+      totalAmount: invoice.totalAmount,
+    })
+    if (rebuilt) {
+      await recordTaxStatusEvent({
+        entityType: 'einvoice',
+        entityId: rebuilt.id,
+        organizationId: invoice.organizationId,
+        branchId: invoice.branchId,
+        fromStatus: EINVOICE_STATUSES.NOT_READY,
+        toStatus: status,
+        reason: 'regenerated',
+        actorUserId: ctx.userId,
+      })
+      return toEInvoiceResource(rebuilt)
+    }
+  }
+
   const version = existing ? Number(existing.documentVersion) + 1 : 1
   const submissionIdempotencyKey = `einvoice:${invoice.organizationId}:INVOICE:${invoice.id}:v${version}`
   const created = await insertEInvoiceDocument({
@@ -229,8 +322,19 @@ export async function submitEInvoice(ctx: AccessContext, id: string, meta: Reque
   )
   if (!validating) throw conflict('E-invoice is already being processed.')
 
-  const model = (doc.snapshot ?? doc.payload) as InternalEInvoiceModel
-  const config = await findTaxConfiguration(String(doc.organizationId), String(doc.legalEntityId))
+  let model = (doc.snapshot ?? doc.payload) as InternalEInvoiceModel
+  const { config, supplier } = await resolveSupplierParty(String(doc.organizationId), String(doc.legalEntityId))
+  if (!model.supplier?.name?.trim() && supplier.name) {
+    model = {
+      ...model,
+      supplier: {
+        ...model.supplier,
+        name: supplier.name,
+        vatNumber: model.supplier?.vatNumber || supplier.vatNumber,
+        address: model.supplier?.address || supplier.address,
+      },
+    }
+  }
   const issues = validateInternalEInvoice(model, {
     vatRegistrationStatus: config ? String(config.vatRegistrationStatus) : undefined,
     vatRegistrationNumber: config?.vatRegistrationNumber ? String(config.vatRegistrationNumber) : undefined,
@@ -238,11 +342,24 @@ export async function submitEInvoice(ctx: AccessContext, id: string, meta: Reque
   })
   if (issues.length) {
     const failed = await transitionEInvoice(id, [EINVOICE_STATUSES.VALIDATING], EINVOICE_STATUSES.NOT_READY, {
+      snapshot: model,
+      payload: model,
       validationErrors: issues,
       failureClass: EINVOICE_FAILURE_CLASSES.VALIDATION,
       failureReason: issues.map((i) => i.message).join('; '),
     })
     return toEInvoiceResource(failed!)
+  }
+
+  // Persist supplier enrichment so later retries/details keep the healed snapshot.
+  if (!((doc.snapshot ?? doc.payload) as InternalEInvoiceModel | undefined)?.supplier?.name?.trim() && model.supplier?.name) {
+    await transitionEInvoice(id, [EINVOICE_STATUSES.VALIDATING], EINVOICE_STATUSES.VALIDATING, {
+      snapshot: model,
+      payload: model,
+      validationErrors: [],
+      failureClass: null,
+      failureReason: null,
+    })
   }
 
   const environment = String(doc.environment ?? EINVOICE_ENVIRONMENTS.SANDBOX).toUpperCase() as EInvoiceEnvironment

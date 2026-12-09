@@ -237,6 +237,8 @@ function mapLeaveBalance(doc: LeanDoc) {
     pendingDays: sid(doc.pendingDays),
     adjustedDays: sid(doc.adjustedDays),
     availableDays: sid(doc.availableDays),
+    processedAccrualKeys: (doc.processedAccrualKeys as string[]) ?? [],
+    processedCarryForwardKeys: (doc.processedCarryForwardKeys as string[]) ?? [],
     version: Number(doc.version ?? 1),
   }
 }
@@ -818,6 +820,48 @@ export async function updateLeaveBalanceOptimistic(
   const doc = await EmployeeLeaveBalanceModel.findOneAndUpdate(
     { _id: oid(id), version: expectedVersion },
     { $set: { ...patch, version: expectedVersion + 1 } },
+    { new: true },
+  ).lean()
+  return doc ? mapLeaveBalance(doc as LeanDoc) : null
+}
+
+export async function applyLeaveAccrual(
+  id: string,
+  expectedVersion: number,
+  operationKey: string,
+  patch: Record<string, unknown>,
+) {
+  const doc = await EmployeeLeaveBalanceModel.findOneAndUpdate(
+    {
+      _id: oid(id),
+      version: expectedVersion,
+      processedAccrualKeys: { $ne: operationKey },
+    },
+    {
+      $set: { ...patch, version: expectedVersion + 1 },
+      $addToSet: { processedAccrualKeys: operationKey },
+    },
+    { new: true },
+  ).lean()
+  return doc ? mapLeaveBalance(doc as LeanDoc) : null
+}
+
+export async function applyLeaveCarryForward(
+  id: string,
+  expectedVersion: number,
+  operationKey: string,
+  patch: Record<string, unknown>,
+) {
+  const doc = await EmployeeLeaveBalanceModel.findOneAndUpdate(
+    {
+      _id: oid(id),
+      version: expectedVersion,
+      processedCarryForwardKeys: { $ne: operationKey },
+    },
+    {
+      $set: { ...patch, version: expectedVersion + 1 },
+      $addToSet: { processedCarryForwardKeys: operationKey },
+    },
     { new: true },
   ).lean()
   return doc ? mapLeaveBalance(doc as LeanDoc) : null

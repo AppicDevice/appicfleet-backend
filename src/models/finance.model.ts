@@ -33,11 +33,21 @@ const invoiceSchema = new Schema(
     creditedAmount: { ...optionalMoney, default: '0.00' },
     outstandingAmount: money,
     notes: { type: String, trim: true, maxlength: 2000 },
+    /** Snapshot fields when invoice is auto-created from contract handover. */
+    contractNumber: { type: String, trim: true, maxlength: 32 },
+    vehiclePlate: { type: String, trim: true, maxlength: 32 },
+    vehicleName: { type: String, trim: true, maxlength: 200 },
+    rentalStartsAt: { type: Date },
+    rentalEndsAt: { type: Date },
+    rentalDays: { type: Number, min: 0 },
+    finesTotal: optionalMoney,
+    source: { type: String, trim: true, uppercase: true, maxlength: 32 },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     postedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     postedAt: { type: Date },
     voidedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     voidedAt: { type: Date },
+    accountingJournalId: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
   },
   { timestamps: true, collection: 'invoices' },
 )
@@ -107,6 +117,7 @@ const paymentSchema = new Schema(
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     completedAt: { type: Date },
     reversedAt: { type: Date },
+    accountingJournalId: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
   },
   { timestamps: true, collection: 'payments' },
 )
@@ -290,6 +301,7 @@ const depositSchema = new Schema(
     releasedAt: { type: Date },
     notes: { type: String, trim: true, maxlength: 2000 },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    accountingJournalId: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
   },
   { timestamps: true, collection: 'deposits' },
 )

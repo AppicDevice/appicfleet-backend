@@ -46,6 +46,15 @@ export function toInvoiceResource(invoice: InvoiceRecord) {
     notes: invoice.notes,
     postedAt: iso(invoice.postedAt),
     voidedAt: iso(invoice.voidedAt),
+    accountingJournalId: invoice.accountingJournalId,
+    contractNumber: invoice.contractNumber,
+    vehiclePlate: invoice.vehiclePlate,
+    vehicleName: invoice.vehicleName,
+    rentalStartsAt: iso(invoice.rentalStartsAt),
+    rentalEndsAt: iso(invoice.rentalEndsAt),
+    rentalDays: invoice.rentalDays,
+    finesTotal: invoice.finesTotal,
+    source: invoice.source ? toPublicEnum(invoice.source) : undefined,
     createdAt: invoice.createdAt.toISOString(),
     updatedAt: invoice.updatedAt.toISOString(),
   }
@@ -146,6 +155,7 @@ export function toPaymentResource(payment: PaymentRecord) {
     notes: payment.notes,
     completedAt: iso(payment.completedAt),
     reversedAt: iso(payment.reversedAt),
+    accountingJournalId: payment.accountingJournalId,
     createdAt: payment.createdAt.toISOString(),
     updatedAt: payment.updatedAt.toISOString(),
   }
@@ -316,6 +326,7 @@ export function toDepositResource(deposit: DepositRecord) {
     heldAt: deposit.heldAt.toISOString(),
     releasedAt: iso(deposit.releasedAt),
     notes: deposit.notes,
+    accountingJournalId: deposit.accountingJournalId,
     createdAt: deposit.createdAt.toISOString(),
     updatedAt: deposit.updatedAt.toISOString(),
   }

@@ -190,6 +190,27 @@ export const leaveBalanceAdjustBodySchema = z.object({
   note: optionalText(500),
 })
 
+export const leaveAccrualBodySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  employeeId: objectIdSchema,
+  leavePolicyId: objectIdSchema,
+  periodYear: z.number().int().min(2000).max(2100),
+  monthKey: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+})
+
+export const leaveCarryForwardBodySchema = z
+  .object({
+    organizationId: objectIdSchema.optional(),
+    employeeId: objectIdSchema,
+    leavePolicyId: objectIdSchema,
+    fromYear: z.number().int().min(2000).max(2100),
+    toYear: z.number().int().min(2001).max(2100),
+  })
+  .refine((value) => value.toYear === value.fromYear + 1, {
+    path: ['toYear'],
+    message: 'Carry-forward must target the immediately following year.',
+  })
+
 export const createHolidayBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema.optional(),

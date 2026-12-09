@@ -155,12 +155,24 @@ async function resolveLines(organizationId: string, branchId: string, lines: Jou
   return resolved
 }
 
-export async function createJournalDraft(ctx: AccessContext, body: CreateJournalBody, meta: RequestMeta) {
+export type JournalWriteOptions = {
+  /** Domain modules posting system journals after their own authorization. */
+  trustOperationalCaller?: boolean
+}
+
+export async function createJournalDraft(
+  ctx: AccessContext,
+  body: CreateJournalBody,
+  meta: RequestMeta,
+  options?: JournalWriteOptions,
+) {
   const journalType = body.journalType.toUpperCase() as JournalType
-  if (journalType === JOURNAL_TYPES.ADJUSTMENT || journalType === JOURNAL_TYPES.OPENING_BALANCE) {
-    assertPermission(ctx, PERMISSIONS.ACCOUNTING_ADJUST)
-  } else {
-    assertPermission(ctx, PERMISSIONS.ACCOUNTING_CREATE)
+  if (!options?.trustOperationalCaller) {
+    if (journalType === JOURNAL_TYPES.ADJUSTMENT || journalType === JOURNAL_TYPES.OPENING_BALANCE) {
+      assertPermission(ctx, PERMISSIONS.ACCOUNTING_ADJUST)
+    } else {
+      assertPermission(ctx, PERMISSIONS.ACCOUNTING_CREATE)
+    }
   }
   const organizationId = resolveAccountingOrganization(ctx, body.organizationId)
   if (!hasBranchAccess(ctx, body.branchId, organizationId)) throw notFound('Branch was not found.')
@@ -282,12 +294,14 @@ export async function postJournal(
   ctx: AccessContext,
   id: string,
   meta: RequestMeta,
-  options?: { bypassSensitivityGate?: boolean },
+  options?: { bypassSensitivityGate?: boolean; trustOperationalCaller?: boolean },
 ) {
-  if (options?.bypassSensitivityGate) {
-    assertPermission(ctx, PERMISSIONS.ACCOUNTING_APPROVE)
-  } else {
-    assertPermission(ctx, PERMISSIONS.ACCOUNTING_POST)
+  if (!options?.trustOperationalCaller) {
+    if (options?.bypassSensitivityGate) {
+      assertPermission(ctx, PERMISSIONS.ACCOUNTING_APPROVE)
+    } else {
+      assertPermission(ctx, PERMISSIONS.ACCOUNTING_POST)
+    }
   }
   const existing = await loadAccessibleJournal(ctx, id)
   if (existing.status === JOURNAL_STATUSES.POSTED) return detail(existing)

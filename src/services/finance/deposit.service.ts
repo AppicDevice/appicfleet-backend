@@ -18,10 +18,10 @@ import {
   insertDepositEvent,
   listDepositEvents,
   listDeposits,
+  setDepositAccountingJournal,
   updateDepositAmounts,
   type DepositRecord,
 } from '../../repositories/finance/finance.repository.js'
-import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { addMoney, compareMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
@@ -36,6 +36,7 @@ import {
   loadAccessibleInvoice,
   resolveFinanceOrganization,
 } from './finance-access.js'
+import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
 import { canApplyDeposit, canReleaseDeposit } from './finance-rules.js'
 import { toDepositDetail, toDepositResource } from './finance.mapper.js'
 
@@ -185,24 +186,30 @@ export async function createDeposit(ctx: AccessContext, body: CreateDepositBody,
     metadata: { depositNumber, amount },
     meta,
   })
-  await emitAccountingSourceEvent({
-    organizationId,
-    eventType: 'deposit.created',
-    entityType: 'deposit',
-    entityId: deposit.id,
-    idempotencyKey: `deposit.created:${deposit.id}`,
-    payload: {
-      depositId: deposit.id,
+  const depositJournal = await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId,
       legalEntityId: deposit.legalEntityId,
       branchId: deposit.branchId,
-      customerId: deposit.customerId,
-      contractId: deposit.contractId,
+      sourceModule: 'finance',
+      sourceType: 'DEPOSIT',
+      sourceId: deposit.id,
+      eventType: 'deposit.created',
+      entityType: 'deposit',
       amount,
       currency: deposit.currency,
-      accountingDate: deposit.heldAt.toISOString(),
+      description: `Security deposit ${deposit.depositNumber}`,
+      accountingDate: deposit.heldAt,
+      idempotencyKey: `deposit.created:${deposit.id}`,
+      customerId: deposit.customerId,
+      contractId: deposit.contractId,
+      extraPayload: { depositNumber: deposit.depositNumber },
     },
-  })
-  return detail(deposit)
+    meta,
+  )
+  const withJournal = await setDepositAccountingJournal(deposit.id, depositJournal.journalId)
+  return detail(withJournal ?? deposit)
 }
 
 export async function applyDeposit(
@@ -266,6 +273,29 @@ export async function applyDeposit(
     metadata: { amount, invoiceId: invoice.id, status: toPublicEnum(status) },
     meta,
   })
+  await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: deposit.organizationId,
+      legalEntityId: deposit.legalEntityId,
+      branchId: deposit.branchId,
+      sourceModule: 'finance',
+      sourceType: 'DEPOSIT_APPLY',
+      sourceId: deposit.id,
+      eventType: 'deposit.applied',
+      entityType: 'deposit',
+      amount,
+      currency: deposit.currency,
+      description: `Deposit ${deposit.depositNumber} applied to invoice`,
+      accountingDate: new Date(),
+      idempotencyKey: `deposit.applied:${deposit.id}:${invoice.id}:${amount}`,
+      customerId: deposit.customerId,
+      contractId: deposit.contractId,
+      invoiceId: invoice.id,
+      extraPayload: { depositId: deposit.id, invoiceId: invoice.id },
+    },
+    meta,
+  )
   return detail(updated)
 }
 
@@ -313,5 +343,27 @@ export async function releaseDeposit(
     metadata: { amount, status: toPublicEnum(status) },
     meta,
   })
+  await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: deposit.organizationId,
+      legalEntityId: deposit.legalEntityId,
+      branchId: deposit.branchId,
+      sourceModule: 'finance',
+      sourceType: 'DEPOSIT_RELEASE',
+      sourceId: deposit.id,
+      eventType: 'deposit.released',
+      entityType: 'deposit',
+      amount,
+      currency: deposit.currency,
+      description: `Deposit ${deposit.depositNumber} released`,
+      accountingDate: new Date(),
+      idempotencyKey: `deposit.released:${deposit.id}:${updated.releasedAmount}`,
+      customerId: deposit.customerId,
+      contractId: deposit.contractId,
+      extraPayload: { depositId: deposit.id },
+    },
+    meta,
+  )
   return detail(updated)
 }

@@ -1,3 +1,4 @@
+import { normalizeEmployeeModuleAccess } from '../../constants/employee-access-modules.js'
 import {
   EMPLOYEE_CATEGORIES,
   EMPLOYMENT_STATUSES,
@@ -5,6 +6,7 @@ import {
   HR_HISTORY_KINDS,
 } from '../../constants/hr.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
+import { USER_STATUSES } from '../../constants/roles.js'
 import {
   findUserById,
   updatePasswordHash,
@@ -33,6 +35,12 @@ import {
 } from '../authorization/authorization.service.js'
 import { assertDepartmentAssignable } from './department.service.js'
 import {
+  assertEmployeeCategoryAssignable,
+  loginRoleForEmployeeCategory,
+  parseEmployeeCategory,
+  syncEmployeeLoginAccess,
+} from './employee-access.service.js'
+import {
   assertBranchInOrg,
   assertLegalEntityInOrg,
   branchScopeForList,
@@ -48,6 +56,12 @@ import {
   removeUser,
   rollbackEmployeeLoginAccount,
 } from '../users/user.service.js'
+
+const EMPLOYMENT_END_STATUSES = new Set<string>([
+  EMPLOYMENT_STATUSES.TERMINATED,
+  EMPLOYMENT_STATUSES.RESIGNED,
+  EMPLOYMENT_STATUSES.RETIRED,
+])
 
 function canViewSensitive(ctx: AccessContext) {
   return hasPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_VIEW)
@@ -197,6 +211,7 @@ export async function createEmployee(
     dateOfExpiry?: Date
     createLoginAccount?: boolean
     password?: string
+    moduleAccess?: string[]
     employmentType?: string
     jobTitle?: string
     departmentId?: string
@@ -230,6 +245,16 @@ export async function createEmployee(
     assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE)
   }
 
+  const employeeCategory = parseEmployeeCategory(
+    body.employeeCategory,
+    EMPLOYEE_CATEGORIES.STAFF,
+  )
+  assertEmployeeCategoryAssignable(ctx, employeeCategory)
+  const moduleAccess =
+    employeeCategory === EMPLOYEE_CATEGORIES.ADMIN
+      ? []
+      : normalizeEmployeeModuleAccess(body.moduleAccess)
+
   if (body.createLoginAccount) assertPermission(ctx, PERMISSIONS.USERS_CREATE)
   if (body.createLoginAccount && (!body.workEmail?.trim() || !body.password)) {
     throw invalidField('workEmail', 'Email and password are required to create a login account.')
@@ -249,8 +274,8 @@ export async function createEmployee(
     workEmail: body.workEmail?.trim().toLowerCase(),
     personalPhone: body.personalPhone?.trim(),
     workPhone: body.workPhone?.trim(),
-    employeeCategory:
-      (body.employeeCategory?.toUpperCase() as never) ?? EMPLOYEE_CATEGORIES.STAFF,
+    employeeCategory,
+    moduleAccess,
     address: body.address?.trim(),
     drivingLicenseNumber: body.drivingLicenseNumber?.trim(),
     emiratesId: body.emiratesId?.trim(),
@@ -293,10 +318,18 @@ export async function createEmployee(
           phone: employee.personalPhone,
           password,
           employeeId: employee.id,
+          role: loginRoleForEmployeeCategory(employeeCategory),
         },
         meta,
       )
       linkedUserId = account.id
+      await syncEmployeeLoginAccess(ctx, {
+        organizationId,
+        employeeId: employee.id,
+        userId: account.id,
+        category: employeeCategory,
+        moduleAccess,
+      })
       const linked = await updateEmployee(employee.id, { userId: account.id, updatedBy: ctx.userId })
       if (!linked) throw notFound('Employee was not found.')
       employee = linked
@@ -445,6 +478,20 @@ export async function updateEmployeeProfile(
     employeeId: existing.id,
   })
 
+  const nextCategory = body.employeeCategory
+    ? parseEmployeeCategory(String(body.employeeCategory), existing.employeeCategory)
+    : existing.employeeCategory
+  assertEmployeeCategoryAssignable(ctx, nextCategory, existing.employeeCategory)
+
+  const nextModuleAccess =
+    body.moduleAccess !== undefined
+      ? nextCategory === EMPLOYEE_CATEGORIES.ADMIN
+        ? []
+        : normalizeEmployeeModuleAccess(body.moduleAccess as string[])
+      : nextCategory === EMPLOYEE_CATEGORIES.ADMIN
+        ? []
+        : normalizeEmployeeModuleAccess(existing.moduleAccess)
+
   const previousManager = existing.managerEmployeeId
   const updated = await updateEmployee(existing.id, {
     firstName: body.firstName as string | undefined,
@@ -459,9 +506,11 @@ export async function updateEmployeeProfile(
     workEmail: body.workEmail as string | null | undefined,
     personalPhone: body.personalPhone as string | null | undefined,
     workPhone: body.workPhone as string | null | undefined,
-    employeeCategory: body.employeeCategory
-      ? (String(body.employeeCategory).toUpperCase() as never)
-      : undefined,
+    employeeCategory: body.employeeCategory ? nextCategory : undefined,
+    moduleAccess:
+      body.moduleAccess !== undefined || nextCategory === EMPLOYEE_CATEGORIES.ADMIN
+        ? nextModuleAccess
+        : undefined,
     address: body.address as string | null | undefined,
     drivingLicenseNumber: body.drivingLicenseNumber as string | null | undefined,
     emiratesId: body.emiratesId as string | null | undefined,
@@ -486,6 +535,21 @@ export async function updateEmployeeProfile(
     emergencyContacts: body.emergencyContacts as never,
     updatedBy: ctx.userId,
   })
+
+  if (
+    existing.userId &&
+    (body.moduleAccess !== undefined ||
+      body.employeeCategory !== undefined ||
+      nextCategory !== existing.employeeCategory)
+  ) {
+    await syncEmployeeLoginAccess(ctx, {
+      organizationId: existing.organizationId,
+      employeeId: existing.id,
+      userId: existing.userId,
+      category: nextCategory,
+      moduleAccess: nextModuleAccess,
+    })
+  }
 
   if (
     body.managerEmployeeId !== undefined &&
@@ -561,16 +625,24 @@ export async function changeEmployeeStatus(
   if (!Object.values(EMPLOYMENT_STATUSES).includes(next as never)) {
     throw invalidField('status', 'Invalid employment status.')
   }
+
+  if (EMPLOYMENT_END_STATUSES.has(next) && existing.userId) {
+    const linkedUser = await findUserById(existing.userId)
+    if (linkedUser && linkedUser.organizationId !== existing.organizationId) {
+      throw conflict('Linked login account belongs to another organization.')
+    }
+    if (linkedUser && linkedUser.status !== USER_STATUSES.INACTIVE) {
+      await changeUser(ctx, linkedUser.id, { status: USER_STATUSES.INACTIVE }, meta)
+    } else if (linkedUser) {
+      await revokeAllRefreshTokens(linkedUser.id)
+    }
+  }
+
   if (existing.status === next) return toEmployeeResource(existing, canViewSensitive(ctx))
 
   const updated = await updateEmployee(existing.id, {
     status: next as never,
-    employmentEndsAt:
-      next === EMPLOYMENT_STATUSES.TERMINATED ||
-      next === EMPLOYMENT_STATUSES.RESIGNED ||
-      next === EMPLOYMENT_STATUSES.RETIRED
-        ? body.effectiveAt ?? new Date()
-        : undefined,
+    employmentEndsAt: EMPLOYMENT_END_STATUSES.has(next) ? body.effectiveAt ?? new Date() : undefined,
     updatedBy: ctx.userId,
   })
   await insertHistory({

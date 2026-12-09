@@ -21,11 +21,11 @@ import {
   listInvoices,
   recordFinanceStatusEvent,
   replaceInvoiceLines,
+  setInvoiceAccountingJournal,
   transitionInvoice,
   updateInvoiceDraft as persistInvoiceDraft,
   type InvoiceRecord,
 } from '../../repositories/finance/finance.repository.js'
-import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
@@ -39,6 +39,7 @@ import {
   loadAccessibleInvoice,
   resolveFinanceOrganization,
 } from './finance-access.js'
+import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
 import { assertDraftMutable, canTransitionDoc } from './finance-rules.js'
 import { calculateInvoice, type InvoiceLineInput } from './invoice-calc.js'
 import { toInvoiceDetail, toInvoiceResource } from './finance.mapper.js'
@@ -62,8 +63,16 @@ type CreateInvoiceBody = {
   documentDate: Date
   dueDate: Date
   notes?: string
-  lines: LineBody[]
+  lines?: LineBody[]
   chargeIds?: string[]
+  contractNumber?: string
+  vehiclePlate?: string
+  vehicleName?: string
+  rentalStartsAt?: Date
+  rentalEndsAt?: Date
+  rentalDays?: number
+  finesTotal?: string
+  source?: string
 }
 
 type UpdateInvoiceBody = {
@@ -303,6 +312,14 @@ export async function createInvoiceDraft(ctx: AccessContext, body: CreateInvoice
     creditedAmount: '0.00',
     outstandingAmount: totals.totalAmount,
     notes: body.notes,
+    contractNumber: body.contractNumber,
+    vehiclePlate: body.vehiclePlate,
+    vehicleName: body.vehicleName,
+    rentalStartsAt: body.rentalStartsAt,
+    rentalEndsAt: body.rentalEndsAt,
+    rentalDays: body.rentalDays,
+    finesTotal: body.finesTotal,
+    source: body.source?.toUpperCase(),
     createdBy: ctx.userId,
   })
   await replaceInvoiceLines(
@@ -488,24 +505,30 @@ export async function postInvoice(ctx: AccessContext, id: string, meta: RequestM
     documentNumber,
     totalAmount: posted.totalAmount,
   })
-  await emitAccountingSourceEvent({
-    organizationId: posted.organizationId,
-    eventType: 'invoice.posted',
-    entityType: 'invoice',
-    entityId: posted.id,
-    idempotencyKey: `invoice.posted:${posted.id}`,
-    payload: {
-      invoiceId: posted.id,
-      documentNumber: posted.documentNumber,
+  const postedJournal = await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: posted.organizationId,
       legalEntityId: posted.legalEntityId,
       branchId: posted.branchId,
-      customerId: posted.customerId,
-      contractId: posted.contractId,
+      sourceModule: 'finance',
+      sourceType: 'INVOICE',
+      sourceId: posted.id,
+      eventType: 'invoice.posted',
+      entityType: 'invoice',
       amount: posted.totalAmount,
       currency: posted.currency,
-      accountingDate: posted.postedAt?.toISOString?.() ?? new Date().toISOString(),
+      description: `Invoice ${posted.documentNumber ?? posted.id}`,
+      accountingDate: posted.postedAt ?? new Date(),
+      idempotencyKey: `invoice.posted:${posted.id}`,
+      customerId: posted.customerId,
+      invoiceId: posted.id,
+      contractId: posted.contractId,
+      extraPayload: { documentNumber: posted.documentNumber },
     },
-  })
+    meta,
+  )
+  const withJournal = await setInvoiceAccountingJournal(posted.id, postedJournal.journalId)
   const { recordInvoiceTaxSnapshots } = await import('../tax/tax-transaction.service.js')
   await recordInvoiceTaxSnapshots({
     id: posted.id,
@@ -529,7 +552,7 @@ export async function postInvoice(ctx: AccessContext, id: string, meta: RequestM
       pricingMode: line.pricingMode,
     })),
   })
-  return detail(posted)
+  return detail(withJournal ?? posted)
 }
 
 export async function voidInvoice(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {

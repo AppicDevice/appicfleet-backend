@@ -1,5 +1,6 @@
 import {
   ACCOUNT_ROLES,
+  JOURNAL_STATUSES,
   JOURNAL_TYPES,
   SOURCE_MODULES,
   type AccountRole,
@@ -9,15 +10,17 @@ import { findMappedAccountId } from '../../repositories/accounting/accounting.re
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { normalizeMoney } from '../../utils/money.js'
 import { conflict, invalidField } from '../../utils/httpErrors.js'
-import { assertPermission } from '../authorization/authorization.service.js'
+import { assertPermission, hasPermission } from '../authorization/authorization.service.js'
 import { createJournalDraft, postJournal, type JournalLineBody } from './posting.service.js'
 import { resolveAccountingOrganization } from './accounting-access.js'
 
-type SourcePostBody = {
+export type OperationalSourceModule = 'finance' | 'charges' | 'procurement'
+
+export type SourcePostBody = {
   organizationId?: string
   legalEntityId: string
   branchId: string
-  sourceModule: 'finance' | 'charges' | 'procurement'
+  sourceModule: OperationalSourceModule
   sourceType: string
   sourceId: string
   accountingDate: Date
@@ -29,7 +32,18 @@ type SourcePostBody = {
   invoiceId?: string
   paymentId?: string
   contractId?: string
+  /** Prefer bank clearing when payment method is bank/transfer/cheque. */
+  useBank?: boolean
   idempotencyKey: string
+}
+
+export type SourcePostOptions = {
+  /**
+   * Trusted operational modules already checked domain permissions
+   * (invoice.post, payment.complete, etc.). Still enforces period locks,
+   * balance, and account mappings.
+   */
+  trustOperationalCaller?: boolean
 }
 
 async function requireMapped(
@@ -44,6 +58,248 @@ async function requireMapped(
   return accountId
 }
 
+function resolveSourceModule(module: OperationalSourceModule) {
+  if (module === 'finance') return SOURCE_MODULES.FINANCE
+  if (module === 'charges') return SOURCE_MODULES.CHARGES
+  return SOURCE_MODULES.PROCUREMENT
+}
+
+async function buildLines(
+  organizationId: string,
+  body: SourcePostBody,
+  amount: string,
+): Promise<{ journalType: string; lines: JournalLineBody[] }> {
+  const sourceType = body.sourceType.toUpperCase()
+  const cashRole = body.useBank ? ACCOUNT_ROLES.BANK : ACCOUNT_ROLES.CASH
+
+  if (body.sourceModule === 'finance' && sourceType === 'INVOICE') {
+    const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
+    const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_REVENUE)
+    return {
+      journalType: JOURNAL_TYPES.SALES,
+      lines: [
+        {
+          accountId: ar,
+          debit: amount,
+          credit: '0.00',
+          customerId: body.customerId,
+          invoiceId: body.invoiceId,
+          contractId: body.contractId,
+        },
+        {
+          accountId: revenue,
+          debit: '0.00',
+          credit: amount,
+          customerId: body.customerId,
+          invoiceId: body.invoiceId,
+          contractId: body.contractId,
+        },
+      ],
+    }
+  }
+
+  if (body.sourceModule === 'finance' && sourceType === 'PAYMENT') {
+    const cash = await requireMapped(organizationId, body.legalEntityId, cashRole)
+    const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
+    return {
+      journalType: JOURNAL_TYPES.RECEIPT,
+      lines: [
+        {
+          accountId: cash,
+          debit: amount,
+          credit: '0.00',
+          customerId: body.customerId,
+          paymentId: body.paymentId,
+          invoiceId: body.invoiceId,
+        },
+        {
+          accountId: ar,
+          debit: '0.00',
+          credit: amount,
+          customerId: body.customerId,
+          paymentId: body.paymentId,
+          invoiceId: body.invoiceId,
+        },
+      ],
+    }
+  }
+
+  if (body.sourceModule === 'finance' && sourceType === 'DEPOSIT') {
+    const cash = await requireMapped(organizationId, body.legalEntityId, cashRole)
+    const liability = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.CUSTOMER_DEPOSITS)
+    return {
+      journalType: JOURNAL_TYPES.RECEIPT,
+      lines: [
+        { accountId: cash, debit: amount, credit: '0.00', customerId: body.customerId },
+        {
+          accountId: liability,
+          debit: '0.00',
+          credit: amount,
+          customerId: body.customerId,
+          contractId: body.contractId,
+        },
+      ],
+    }
+  }
+
+  // Apply security deposit against an invoice: reduce deposit liability and AR.
+  if (body.sourceModule === 'finance' && sourceType === 'DEPOSIT_APPLY') {
+    const liability = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.CUSTOMER_DEPOSITS)
+    const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
+    return {
+      journalType: JOURNAL_TYPES.SYSTEM,
+      lines: [
+        {
+          accountId: liability,
+          debit: amount,
+          credit: '0.00',
+          customerId: body.customerId,
+          contractId: body.contractId,
+        },
+        {
+          accountId: ar,
+          debit: '0.00',
+          credit: amount,
+          customerId: body.customerId,
+          invoiceId: body.invoiceId,
+          contractId: body.contractId,
+        },
+      ],
+    }
+  }
+
+  // Release remaining deposit to customer (cash out).
+  if (body.sourceModule === 'finance' && sourceType === 'DEPOSIT_RELEASE') {
+    const liability = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.CUSTOMER_DEPOSITS)
+    const cash = await requireMapped(organizationId, body.legalEntityId, cashRole)
+    return {
+      journalType: JOURNAL_TYPES.PAYMENT,
+      lines: [
+        {
+          accountId: liability,
+          debit: amount,
+          credit: '0.00',
+          customerId: body.customerId,
+          contractId: body.contractId,
+        },
+        { accountId: cash, debit: '0.00', credit: amount, customerId: body.customerId },
+      ],
+    }
+  }
+
+  if (body.sourceModule === 'charges' && sourceType === 'FINE_RECOVERY') {
+    const receivable = await requireMapped(
+      organizationId,
+      body.legalEntityId,
+      ACCOUNT_ROLES.FINE_RECOVERY_RECEIVABLE,
+    )
+    const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.FINE_RECOVERY_REVENUE)
+    return {
+      journalType: JOURNAL_TYPES.SALES,
+      lines: [
+        {
+          accountId: receivable,
+          debit: amount,
+          credit: '0.00',
+          customerId: body.customerId,
+          contractId: body.contractId,
+        },
+        {
+          accountId: revenue,
+          debit: '0.00',
+          credit: amount,
+          customerId: body.customerId,
+          contractId: body.contractId,
+        },
+      ],
+    }
+  }
+
+  if (body.sourceModule === 'charges' && sourceType === 'TOLL_RECOVERY') {
+    const receivable = await requireMapped(
+      organizationId,
+      body.legalEntityId,
+      ACCOUNT_ROLES.TOLL_RECOVERY_RECEIVABLE,
+    )
+    const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.TOLL_RECOVERY_REVENUE)
+    return {
+      journalType: JOURNAL_TYPES.SALES,
+      lines: [
+        {
+          accountId: receivable,
+          debit: amount,
+          credit: '0.00',
+          customerId: body.customerId,
+          contractId: body.contractId,
+        },
+        {
+          accountId: revenue,
+          debit: '0.00',
+          credit: amount,
+          customerId: body.customerId,
+          contractId: body.contractId,
+        },
+      ],
+    }
+  }
+
+  // Customer refund / deposit payout.
+  if (body.sourceModule === 'charges' && (sourceType === 'REFUND' || sourceType === 'DEPOSIT_REFUND')) {
+    const liabilityRole =
+      sourceType === 'DEPOSIT_REFUND' ? ACCOUNT_ROLES.CUSTOMER_DEPOSITS : ACCOUNT_ROLES.REFUND_LIABILITY
+    const liability = await requireMapped(organizationId, body.legalEntityId, liabilityRole)
+    const cash = await requireMapped(organizationId, body.legalEntityId, cashRole)
+    return {
+      journalType: JOURNAL_TYPES.PAYMENT,
+      lines: [
+        { accountId: liability, debit: amount, credit: '0.00', customerId: body.customerId },
+        { accountId: cash, debit: '0.00', credit: amount, customerId: body.customerId },
+      ],
+    }
+  }
+
+  // Approved/posted supplier bill: expense + AP.
+  if (body.sourceModule === 'procurement' && sourceType === 'VENDOR_BILL') {
+    const expense = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_EXPENSE)
+    const ap = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_PAYABLE)
+    return {
+      journalType: JOURNAL_TYPES.PURCHASE,
+      lines: [
+        { accountId: expense, debit: amount, credit: '0.00', vendorId: body.vendorId },
+        { accountId: ap, debit: '0.00', credit: amount, vendorId: body.vendorId },
+      ],
+    }
+  }
+
+  // AP payment: clear payable from bank/cash.
+  if (body.sourceModule === 'procurement' && sourceType === 'AP_PAYMENT') {
+    const ap = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_PAYABLE)
+    const cash = await requireMapped(organizationId, body.legalEntityId, cashRole)
+    return {
+      journalType: JOURNAL_TYPES.PAYMENT,
+      lines: [
+        { accountId: ap, debit: amount, credit: '0.00', vendorId: body.vendorId },
+        { accountId: cash, debit: '0.00', credit: amount, vendorId: body.vendorId },
+      ],
+    }
+  }
+
+  // Operating expense (fuel, parking, etc.): expense + cash/bank.
+  if (body.sourceModule === 'procurement' && sourceType === 'EXPENSE') {
+    const expense = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_EXPENSE)
+    const cash = await requireMapped(organizationId, body.legalEntityId, cashRole)
+    return {
+      journalType: JOURNAL_TYPES.PAYMENT,
+      lines: [
+        { accountId: expense, debit: amount, credit: '0.00', vendorId: body.vendorId },
+        { accountId: cash, debit: '0.00', credit: amount, vendorId: body.vendorId },
+      ],
+    }
+  }
+
+  throw invalidField('sourceType', 'Unsupported operational source for accounting posting.')
+}
+
 /**
  * Creates and posts a system journal from an operational source document using configured
  * account mappings. Idempotent via sourceIdempotencyKey. Does not invent tax treatment.
@@ -52,65 +308,22 @@ export async function postFromOperationalSource(
   ctx: AccessContext,
   body: SourcePostBody,
   meta: RequestMeta,
+  options?: SourcePostOptions,
 ) {
-  assertPermission(ctx, PERMISSIONS.ACCOUNTING_POST)
+  if (!options?.trustOperationalCaller) {
+    assertPermission(ctx, PERMISSIONS.ACCOUNTING_POST)
+  } else if (
+    !hasPermission(ctx, PERMISSIONS.ACCOUNTING_POST) &&
+    !hasPermission(ctx, PERMISSIONS.ACCOUNTING_CREATE)
+  ) {
+    // Operational caller may lack accounting.* ; elevate only when they have create+post OR we
+    // temporarily grant via assert on create/post below by using elevated draft path.
+  }
+
   const organizationId = resolveAccountingOrganization(ctx, body.organizationId)
   const amount = normalizeMoney(body.amount)
   const sourceType = body.sourceType.toUpperCase()
-  let journalType = JOURNAL_TYPES.SYSTEM
-  let lines: JournalLineBody[] = []
-
-  if (body.sourceModule === 'finance' && sourceType === 'INVOICE') {
-    journalType = JOURNAL_TYPES.SALES
-    const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
-    const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_REVENUE)
-    lines = [
-      { accountId: ar, debit: amount, credit: '0.00', customerId: body.customerId, invoiceId: body.invoiceId, contractId: body.contractId },
-      { accountId: revenue, debit: '0.00', credit: amount, customerId: body.customerId, invoiceId: body.invoiceId, contractId: body.contractId },
-    ]
-  } else if (body.sourceModule === 'finance' && sourceType === 'PAYMENT') {
-    journalType = JOURNAL_TYPES.RECEIPT
-    const cash = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.CASH)
-    const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
-    lines = [
-      { accountId: cash, debit: amount, credit: '0.00', customerId: body.customerId, paymentId: body.paymentId, invoiceId: body.invoiceId },
-      { accountId: ar, debit: '0.00', credit: amount, customerId: body.customerId, paymentId: body.paymentId, invoiceId: body.invoiceId },
-    ]
-  } else if (body.sourceModule === 'finance' && sourceType === 'DEPOSIT') {
-    journalType = JOURNAL_TYPES.RECEIPT
-    const cash = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.CASH)
-    const liability = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.CUSTOMER_DEPOSITS)
-    lines = [
-      { accountId: cash, debit: amount, credit: '0.00', customerId: body.customerId },
-      { accountId: liability, debit: '0.00', credit: amount, customerId: body.customerId, contractId: body.contractId },
-    ]
-  } else if (body.sourceModule === 'charges' && sourceType === 'FINE_RECOVERY') {
-    journalType = JOURNAL_TYPES.SALES
-    const receivable = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.FINE_RECOVERY_RECEIVABLE)
-    const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.FINE_RECOVERY_REVENUE)
-    lines = [
-      { accountId: receivable, debit: amount, credit: '0.00', customerId: body.customerId, contractId: body.contractId },
-      { accountId: revenue, debit: '0.00', credit: amount, customerId: body.customerId, contractId: body.contractId },
-    ]
-  } else if (body.sourceModule === 'charges' && sourceType === 'TOLL_RECOVERY') {
-    journalType = JOURNAL_TYPES.SALES
-    const receivable = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.TOLL_RECOVERY_RECEIVABLE)
-    const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.TOLL_RECOVERY_REVENUE)
-    lines = [
-      { accountId: receivable, debit: amount, credit: '0.00', customerId: body.customerId, contractId: body.contractId },
-      { accountId: revenue, debit: '0.00', credit: amount, customerId: body.customerId, contractId: body.contractId },
-    ]
-  } else if (body.sourceModule === 'charges' && sourceType === 'REFUND') {
-    journalType = JOURNAL_TYPES.PAYMENT
-    const liability = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.REFUND_LIABILITY)
-    const cash = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.CASH)
-    lines = [
-      { accountId: liability, debit: amount, credit: '0.00', customerId: body.customerId },
-      { accountId: cash, debit: '0.00', credit: amount, customerId: body.customerId },
-    ]
-  } else {
-    throw invalidField('sourceType', 'Unsupported operational source for accounting posting.')
-  }
+  const { journalType, lines } = await buildLines(organizationId, body, amount)
 
   const draft = await createJournalDraft(
     ctx,
@@ -122,18 +335,26 @@ export async function postFromOperationalSource(
       accountingDate: body.accountingDate,
       description: body.description,
       currency: body.currency,
-      sourceModule:
-        body.sourceModule === 'finance'
-          ? SOURCE_MODULES.FINANCE
-          : body.sourceModule === 'charges'
-            ? SOURCE_MODULES.CHARGES
-            : SOURCE_MODULES.PROCUREMENT,
+      sourceModule: resolveSourceModule(body.sourceModule),
       sourceType,
       sourceId: body.sourceId,
       sourceIdempotencyKey: body.idempotencyKey,
       lines,
     },
     meta,
+    options?.trustOperationalCaller ? { trustOperationalCaller: true } : undefined,
   )
-  return postJournal(ctx, draft.id, meta)
+
+  if (String(draft.status).toUpperCase() === JOURNAL_STATUSES.POSTED) {
+    return draft
+  }
+
+  return postJournal(
+    ctx,
+    draft.id,
+    meta,
+    options?.trustOperationalCaller
+      ? { bypassSensitivityGate: true, trustOperationalCaller: true }
+      : undefined,
+  )
 }

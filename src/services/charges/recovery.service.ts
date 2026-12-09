@@ -17,6 +17,7 @@ import { insertCharge } from '../../repositories/contracts/contract.repository.j
 import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict } from '../../utils/httpErrors.js'
+import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission } from '../authorization/authorization.service.js'
 import { loadAccessibleFine, loadAccessibleToll } from './charges-access.js'
@@ -107,19 +108,31 @@ export async function recoverFine(ctx: AccessContext, id: string, body: RecoverB
     actorUserId: ctx.userId,
   })
 
-  await emitAccountingSourceEvent({
-    organizationId: fine.organizationId,
-    eventType: 'fine.recovered',
-    entityType: 'fine',
-    entityId: fine.id,
-    idempotencyKey: `fine.recovered:${fine.id}`,
-    payload: {
-      fineId: fine.id,
-      recoveryId: String(recovery!._id),
-      contractChargeId: String(charge._id),
-      recoveryAmount: money.recoveryAmount,
+  await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: fine.organizationId,
+      legalEntityId: fine.legalEntityId,
+      branchId: fine.branchId,
+      sourceModule: 'charges',
+      sourceType: 'FINE_RECOVERY',
+      sourceId: fine.id,
+      eventType: 'fine.recovered',
+      entityType: 'fine',
+      amount: money.recoveryAmount,
+      currency: fine.currency,
+      description: `Fine recovery ${fine.id}`,
+      accountingDate: fine.eventAt ?? new Date(),
+      idempotencyKey: `fine.recovered:${fine.id}`,
+      customerId: fine.customerId,
+      contractId: fine.contractId,
+      extraPayload: {
+        recoveryId: String(recovery!._id),
+        contractChargeId: String(charge._id),
+      },
     },
-  })
+    meta,
+  )
   await recordAuditEvent({
     action: AUDIT_ACTIONS.FINE_RECOVER,
     entityType: AUDIT_ENTITY_TYPES.FINE,
@@ -204,14 +217,31 @@ export async function recoverToll(ctx: AccessContext, id: string, body: RecoverB
     recoveryId: String(recovery!._id),
     recoveryAmount: money.recoveryAmount,
   })
-  await emitAccountingSourceEvent({
-    organizationId: toll.organizationId,
-    eventType: 'toll.recovered',
-    entityType: 'toll',
-    entityId: toll.id,
-    idempotencyKey: `toll.recovered:${toll.id}`,
-    payload: { tollId: toll.id, recoveryId: String(recovery!._id), recoveryAmount: money.recoveryAmount },
-  })
+  await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: toll.organizationId,
+      legalEntityId: toll.legalEntityId,
+      branchId: toll.branchId,
+      sourceModule: 'charges',
+      sourceType: 'TOLL_RECOVERY',
+      sourceId: toll.id,
+      eventType: 'toll.recovered',
+      entityType: 'toll',
+      amount: money.recoveryAmount,
+      currency: toll.currency,
+      description: `Toll recovery ${toll.id}`,
+      accountingDate: toll.eventAt ?? new Date(),
+      idempotencyKey: `toll.recovered:${toll.id}`,
+      customerId: toll.customerId,
+      contractId: toll.contractId,
+      extraPayload: {
+        recoveryId: String(recovery!._id),
+        contractChargeId: String(charge._id),
+      },
+    },
+    meta,
+  )
   await recordAuditEvent({
     action: AUDIT_ACTIONS.TOLL_RECOVER,
     entityType: AUDIT_ENTITY_TYPES.TOLL,

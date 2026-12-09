@@ -2,7 +2,6 @@ import { DEFAULT_CURRENCY } from '../../constants/procurement.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   allocateProcurementNumber,
-  emitAccountingSourceEvent,
   findApPaymentById,
   insertApAllocation,
   insertApPayment,
@@ -12,6 +11,7 @@ import {
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { addMoney, compareMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
+import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission } from '../authorization/authorization.service.js'
 import { loadAccessibleVendorBill, resolveProcurementOrganization } from './procurement-access.js'
@@ -52,10 +52,11 @@ export async function createApPayment(ctx: AccessContext, body: CreateApPaymentB
     notes: body.notes,
     createdBy: ctx.userId,
   })
+  const paymentId = String(payment!._id)
   await recordAuditEvent({
     action: AUDIT_ACTIONS.AP_PAYMENT_CREATE,
     entityType: AUDIT_ENTITY_TYPES.AP_PAYMENT,
-    entityId: String(payment!._id),
+    entityId: paymentId,
     actorUserId: ctx.userId,
     organizationId: vendor.organizationId,
     branchId: vendor.branchId,
@@ -63,17 +64,40 @@ export async function createApPayment(ctx: AccessContext, body: CreateApPaymentB
     meta,
   })
 
+  await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: vendor.organizationId,
+      legalEntityId: vendor.legalEntityId,
+      branchId: vendor.branchId,
+      sourceModule: 'procurement',
+      sourceType: 'AP_PAYMENT',
+      sourceId: paymentId,
+      eventType: 'ap_payment.created',
+      entityType: 'ap_payment',
+      amount,
+      currency: (body.currency ?? DEFAULT_CURRENCY).toUpperCase(),
+      description: `AP payment ${documentNumber}`,
+      accountingDate: body.paymentDate,
+      idempotencyKey: `ap_payment.created:${paymentId}`,
+      vendorId: vendor.id,
+      useBank: String(body.method ?? 'BANK_TRANSFER').toUpperCase() !== 'CASH',
+      extraPayload: { documentNumber, method: body.method },
+    },
+    meta,
+  )
+
   if (body.allocations?.length) {
     return allocateApPayment(
       ctx,
-      String(payment!._id),
+      paymentId,
       { allocations: body.allocations },
       meta,
     )
   }
 
   return {
-    id: String(payment!._id),
+    id: paymentId,
     documentNumber,
     vendorId: vendor.id,
     vendorName: vendor.name,
@@ -135,14 +159,6 @@ export async function allocateApPayment(
 
   const status = compareMoney(unallocated, '0.00') === 0 ? 'ALLOCATED' : 'PARTIAL'
   await updateApPaymentTotals(paymentId, allocated, unallocated, status)
-  await emitAccountingSourceEvent({
-    organizationId: String(payment.organizationId),
-    eventType: 'ap_payment.allocated',
-    entityType: 'ap_payment',
-    entityId: paymentId,
-    idempotencyKey: `ap_payment.allocated:${paymentId}:${allocated}`,
-    payload: { apPaymentId: paymentId, allocatedAmount: allocated, unallocatedAmount: unallocated },
-  })
   await recordAuditEvent({
     action: AUDIT_ACTIONS.AP_PAYMENT_ALLOCATE,
     entityType: AUDIT_ENTITY_TYPES.AP_PAYMENT,

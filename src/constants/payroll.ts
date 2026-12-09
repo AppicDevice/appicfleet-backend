@@ -1,6 +1,6 @@
 /** Module 17 — Payroll & Compensation. Stored UPPERCASE; API uses lowercase via toPublicEnum. */
 
-export const PAYROLL_CALCULATION_VERSION = 1
+export const PAYROLL_CALCULATION_VERSION = 2
 
 export const SALARY_COMPONENT_TYPES = {
   EARNING: 'EARNING',

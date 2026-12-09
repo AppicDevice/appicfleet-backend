@@ -259,11 +259,13 @@ export async function createEmployeeLoginAccount(
     phone?: string
     password: string
     employeeId: string
+    /** Defaults to USER. ADMIN is allowed only for platform operators. */
+    role?: Role
   },
   meta: RequestMeta,
 ): Promise<UserRecord> {
   assertPermission(ctx, PERMISSIONS.USERS_CREATE)
-  const role = ROLES.USER
+  const role = input.role ?? ROLES.USER
   assertCanAssignRole(ctx, role)
 
   const organizationId = resolveOrganizationScope(ctx, input.organizationId)
@@ -274,6 +276,8 @@ export async function createEmployeeLoginAccount(
   if (!organization || organization.status !== ENTITY_STATUSES.ACTIVE) {
     throw invalidField('organizationId', 'Organization was not found or is not active')
   }
+  const accessAllBranches = role === ROLES.ADMIN
+  if (accessAllBranches) assertOrganizationWideAccess(ctx, organizationId)
   await validateAccessAssignment(
     ctx,
     organizationId,
@@ -291,6 +295,7 @@ export async function createEmployeeLoginAccount(
     status: USER_STATUSES.ACTIVE,
     branchIds: [input.branchId],
     legalEntityIds: [input.legalEntityId],
+    accessAllBranches,
   })
 
   try {
@@ -300,7 +305,12 @@ export async function createEmployeeLoginAccount(
       entityId: user.id,
       actorUserId: ctx.userId,
       organizationId,
-      metadata: { role, employeeId: input.employeeId, branchCount: 1 },
+      metadata: {
+        role,
+        employeeId: input.employeeId,
+        branchCount: 1,
+        accessAllBranches,
+      },
       meta,
     })
   } catch (error) {

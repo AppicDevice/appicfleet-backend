@@ -143,6 +143,7 @@ import {
   listPeriodsQuerySchema,
   mappingBodySchema,
   overviewQuerySchema,
+  optionalReasonBodySchema,
   reasonBodySchema,
   seedChartBodySchema,
   sourcePostBodySchema,
@@ -208,8 +209,8 @@ accountingRouter.post('/journals/:id/reverse', requirePermission(PERMISSIONS.ACC
 accountingRouter.post('/journals/:id/cancel', requirePermission(PERMISSIONS.ACCOUNTING_EDIT), validate({ params: idParamsSchema, body: reasonBodySchema }), cancelJournalHandler)
 /** D003 — journal approvals */
 accountingRouter.get('/approvals', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), listApprovalsHandler)
-accountingRouter.post('/journals/:id/submit-approval', requirePermission(PERMISSIONS.ACCOUNTING_POST), validate({ params: idParamsSchema }), submitApprovalHandler)
-accountingRouter.post('/journals/:id/approve', requirePermission(PERMISSIONS.ACCOUNTING_APPROVE), validate({ params: idParamsSchema }), approveJournalHandler)
+accountingRouter.post('/journals/:id/submit-approval', requirePermission(PERMISSIONS.ACCOUNTING_POST), validate({ params: idParamsSchema, body: optionalReasonBodySchema }), submitApprovalHandler)
+accountingRouter.post('/journals/:id/approve', requirePermission(PERMISSIONS.ACCOUNTING_APPROVE), validate({ params: idParamsSchema, body: optionalReasonBodySchema }), approveJournalHandler)
 accountingRouter.post('/journals/:id/reject', requirePermission(PERMISSIONS.ACCOUNTING_APPROVE), validate({ params: idParamsSchema, body: reasonBodySchema }), rejectJournalHandler)
 
 accountingRouter.get('/fiscal-years', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ query: listPeriodsQuerySchema }), listYearsHandler)

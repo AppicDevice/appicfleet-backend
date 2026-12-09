@@ -27,6 +27,7 @@ import {
 
 export type CalcLine = {
   salaryComponentId?: string
+  sourceId?: string
   code: string
   name: string
   componentType: string
@@ -44,9 +45,11 @@ export type EmployeeCalcResult = {
   calculationVersion: number
   currency: string
   earnings: CalcLine[]
+  reimbursements: CalcLine[]
   deductions: CalcLine[]
   employerContributions: CalcLine[]
   grossPay: string
+  reimbursementTotal: string
   totalDeductions: string
   netPay: string
   employerCost: string
@@ -84,6 +87,7 @@ function lineAmount(line: AssignmentLineRecord, basicSalary: string): string {
 export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalcResult {
   const exceptions: Array<{ code: PayrollExceptionCode; message: string }> = []
   const earnings: CalcLine[] = []
+  const reimbursements: CalcLine[] = []
   const deductions: CalcLine[] = []
   const employerContributions: CalcLine[] = []
 
@@ -97,7 +101,8 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
   if (!input.assignment) {
     exceptions.push({
       code: PAYROLL_EXCEPTION_CODES.MISSING_COMPENSATION,
-      message: 'No active primary compensation assignment for the payroll period.',
+      message:
+        'No active primary compensation assignment for the payroll period. Effective-from must be on or before the period end date.',
     })
   }
 
@@ -138,11 +143,10 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
           amount,
           source: 'compensation',
         }
-        if (
-          line.componentType === SALARY_COMPONENT_TYPES.EARNING ||
-          line.componentType === SALARY_COMPONENT_TYPES.REIMBURSEMENT
-        ) {
+        if (line.componentType === SALARY_COMPONENT_TYPES.EARNING) {
           earnings.push(base)
+        } else if (line.componentType === SALARY_COMPONENT_TYPES.REIMBURSEMENT) {
+          reimbursements.push(base)
         } else if (line.componentType === SALARY_COMPONENT_TYPES.DEDUCTION) {
           deductions.push(base)
         } else if (line.componentType === SALARY_COMPONENT_TYPES.EMPLOYER_CONTRIBUTION) {
@@ -264,18 +268,22 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
         category: SALARY_COMPONENT_CATEGORIES.ADVANCE,
         amount,
         source: 'advance',
+        sourceId: advance.id,
       })
     }
   }
 
   const grossPay = earnings.length ? addMoney(...earnings.map((e) => e.amount)) : '0.00'
+  const reimbursementTotal = reimbursements.length
+    ? addMoney(...reimbursements.map((line) => line.amount))
+    : '0.00'
   const totalDeductions = deductions.length
     ? addMoney(...deductions.map((d) => d.amount))
     : '0.00'
   const employerCost = employerContributions.length
     ? addMoney(...employerContributions.map((e) => e.amount))
     : '0.00'
-  const netPay = subtractMoney(grossPay, totalDeductions, true)
+  const netPay = subtractMoney(addMoney(grossPay, reimbursementTotal), totalDeductions, true)
 
   if (!input.allowNegativeNet && compareMoney(netPay, '0.00') < 0) {
     exceptions.push({
@@ -293,9 +301,11 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
     calculationVersion: PAYROLL_CALCULATION_VERSION,
     currency,
     earnings,
+    reimbursements,
     deductions,
     employerContributions,
     grossPay,
+    reimbursementTotal,
     totalDeductions,
     netPay,
     employerCost,
@@ -306,6 +316,7 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
       basicSalary,
       assignmentId: input.assignment?.id,
       earningCount: earnings.length,
+      reimbursementCount: reimbursements.length,
       deductionCount: deductions.length,
       employerContributionCount: employerContributions.length,
       calculatedAt: new Date().toISOString(),

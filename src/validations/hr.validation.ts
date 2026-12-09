@@ -1,5 +1,9 @@
 import { z } from 'zod'
 import {
+  EMPLOYEE_ACCESS_MODULE_KEYS,
+  isEmployeeAccessModuleKey,
+} from '../constants/employee-access-modules.js'
+import {
   EMPLOYEE_SORT_FIELDS,
   EMPLOYMENT_STATUSES,
   EMPLOYMENT_TYPES,
@@ -11,6 +15,16 @@ import {
 import { ALLOWED_UPLOAD_MIME_TYPES, MAX_UPLOAD_BASE64_LENGTH } from '../constants/customers.js'
 import { objectIdSchema, paginationQuerySchema } from './common.validation.js'
 import { clearableText, enumInput, instantSchema, optionalText } from './vehicle.validation.js'
+
+const moduleAccessSchema = z
+  .array(
+    z
+      .string()
+      .trim()
+      .refine(isEmployeeAccessModuleKey, 'Unknown module access key'),
+  )
+  .max(EMPLOYEE_ACCESS_MODULE_KEYS.length)
+  .optional()
 
 const employmentStatusInput = enumInput(Object.values(EMPLOYMENT_STATUSES))
 const employmentTypeInput = enumInput(Object.values(EMPLOYMENT_TYPES))
@@ -93,6 +107,7 @@ export const createEmployeeBodySchema = z.object({
     .regex(/[a-z]/, 'Password must include a lowercase letter')
     .regex(/[0-9]/, 'Password must include a digit')
     .optional(),
+  moduleAccess: moduleAccessSchema,
   employmentType: employmentTypeInput.optional(),
   jobTitle: optionalText(200),
   departmentId: objectIdSchema.optional(),
@@ -148,6 +163,7 @@ export const updateEmployeeBodySchema = z
       .regex(/[a-z]/, 'Password must include a lowercase letter')
       .regex(/[0-9]/, 'Password must include a digit')
       .optional(),
+    moduleAccess: moduleAccessSchema,
     employmentType: employmentTypeInput.optional(),
     jobTitle: clearableText(200),
     departmentId: objectIdSchema.nullable().optional(),

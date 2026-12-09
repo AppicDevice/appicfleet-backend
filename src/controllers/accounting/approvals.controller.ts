@@ -30,7 +30,7 @@ export const submitApprovalHandler = asyncHandler(async (req, res) => {
     await submitJournalForApproval(
       requireAccess(req),
       params.id,
-      body.reason,
+      body?.reason,
       getRequestMeta(req),
     ),
   )
@@ -43,7 +43,7 @@ export const approveJournalHandler = asyncHandler(async (req, res) => {
   sendSuccess(
     res,
     'Journal approved and posted.',
-    await approveJournal(requireAccess(req), params.id, body.reason, getRequestMeta(req)),
+    await approveJournal(requireAccess(req), params.id, body?.reason, getRequestMeta(req)),
   )
 })
 

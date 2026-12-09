@@ -43,6 +43,7 @@ import {
   SalaryComponentModel,
 } from '../../models/payroll.model.js'
 import { toObjectId } from '../object-id.js'
+import { compareMoney, subtractMoney } from '../../utils/money.js'
 
 type LeanDoc = Record<string, unknown> & { _id: { toString(): string } }
 
@@ -52,6 +53,15 @@ function sid(value: unknown): string {
 
 function oid(value?: string | null) {
   return value ? toObjectId(value) : undefined
+}
+
+function isDuplicateKey(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      (error as { code?: unknown }).code === 11000,
+  )
 }
 
 function mapBase(doc: LeanDoc) {
@@ -173,6 +183,7 @@ export type PayrollRunRecord = {
   employeeCount: number
   exceptionCount: number
   grossTotal: string
+  reimbursementTotal: string
   deductionTotal: string
   netTotal: string
   employerCostTotal: string
@@ -196,6 +207,7 @@ export type PayrollRunRecord = {
 
 export type CalculationLineRecord = {
   salaryComponentId?: string
+  sourceId?: string
   code: string
   name: string
   componentType: string
@@ -217,9 +229,11 @@ export type PayrollCalculationRecord = {
   calculationVersion: number
   currency: string
   earnings: CalculationLineRecord[]
+  reimbursements: CalculationLineRecord[]
   deductions: CalculationLineRecord[]
   employerContributions: CalculationLineRecord[]
   grossPay: string
+  reimbursementTotal: string
   totalDeductions: string
   netPay: string
   employerCost: string
@@ -246,9 +260,11 @@ export type PayslipRecord = {
   currency: string
   payDate: Date
   earnings: CalculationLineRecord[]
+  reimbursements: CalculationLineRecord[]
   deductions: CalculationLineRecord[]
   employerContributions: CalculationLineRecord[]
   grossSalary: string
+  reimbursementTotal: string
   totalDeductions: string
   netSalary: string
   employerCost: string
@@ -352,6 +368,7 @@ export type PayrollOvertimeRecord = {
   branchId: string
   employeeId: string
   payrollPeriodId?: string
+  sourceAttendanceOvertimeId?: string
   workDate: Date
   hours: string
   rate: string
@@ -375,6 +392,7 @@ export type EmployeeAdvanceRecord = {
   principalAmount: string
   installmentAmount: string
   remainingBalance: string
+  processedPayrollRepaymentKeys: string[]
   currency: string
   startDate: Date
   status: AdvanceStatus
@@ -494,6 +512,7 @@ function mapRun(doc: LeanDoc): PayrollRunRecord {
     employeeCount: Number(doc.employeeCount ?? 0),
     exceptionCount: Number(doc.exceptionCount ?? 0),
     grossTotal: String(doc.grossTotal ?? '0.00'),
+    reimbursementTotal: String(doc.reimbursementTotal ?? '0.00'),
     deductionTotal: String(doc.deductionTotal ?? '0.00'),
     netTotal: String(doc.netTotal ?? '0.00'),
     employerCostTotal: String(doc.employerCostTotal ?? '0.00'),
@@ -520,6 +539,7 @@ function mapCalcLines(value: unknown): CalculationLineRecord[] {
   if (!Array.isArray(value)) return []
   return value.map((line: Record<string, unknown>) => ({
     salaryComponentId: line.salaryComponentId ? sid(line.salaryComponentId) : undefined,
+    sourceId: line.sourceId ? sid(line.sourceId) : undefined,
     code: String(line.code),
     name: String(line.name),
     componentType: String(line.componentType),
@@ -544,9 +564,11 @@ function mapCalculation(doc: LeanDoc): PayrollCalculationRecord {
     calculationVersion: Number(doc.calculationVersion),
     currency: String(doc.currency),
     earnings: mapCalcLines(doc.earnings),
+    reimbursements: mapCalcLines(doc.reimbursements),
     deductions: mapCalcLines(doc.deductions),
     employerContributions: mapCalcLines(doc.employerContributions),
     grossPay: String(doc.grossPay),
+    reimbursementTotal: String(doc.reimbursementTotal ?? '0.00'),
     totalDeductions: String(doc.totalDeductions),
     netPay: String(doc.netPay),
     employerCost: String(doc.employerCost),
@@ -577,9 +599,11 @@ function mapPayslip(doc: LeanDoc): PayslipRecord {
     currency: String(doc.currency),
     payDate: doc.payDate as Date,
     earnings: mapCalcLines(doc.earnings),
+    reimbursements: mapCalcLines(doc.reimbursements),
     deductions: mapCalcLines(doc.deductions),
     employerContributions: mapCalcLines(doc.employerContributions),
     grossSalary: String(doc.grossSalary),
+    reimbursementTotal: String(doc.reimbursementTotal ?? '0.00'),
     totalDeductions: String(doc.totalDeductions),
     netSalary: String(doc.netSalary),
     employerCost: String(doc.employerCost),
@@ -680,6 +704,9 @@ function mapOvertime(doc: LeanDoc): PayrollOvertimeRecord {
     branchId: sid(doc.branchId),
     employeeId: sid(doc.employeeId),
     payrollPeriodId: doc.payrollPeriodId ? sid(doc.payrollPeriodId) : undefined,
+    sourceAttendanceOvertimeId: doc.sourceAttendanceOvertimeId
+      ? sid(doc.sourceAttendanceOvertimeId)
+      : undefined,
     workDate: doc.workDate as Date,
     hours: String(doc.hours),
     rate: String(doc.rate),
@@ -702,6 +729,8 @@ function mapAdvance(doc: LeanDoc): EmployeeAdvanceRecord {
     principalAmount: String(doc.principalAmount),
     installmentAmount: String(doc.installmentAmount),
     remainingBalance: String(doc.remainingBalance),
+    processedPayrollRepaymentKeys:
+      (doc.processedPayrollRepaymentKeys as string[]) ?? [],
     currency: String(doc.currency),
     startDate: doc.startDate as Date,
     status: doc.status as AdvanceStatus,
@@ -740,6 +769,7 @@ export async function listSalaryComponents(filter: {
   organizationId: string
   status?: string
   componentType?: string
+  category?: string
   q?: string
   limit: number
   skip: number
@@ -749,6 +779,7 @@ export async function listSalaryComponents(filter: {
   }
   if (filter.status) query.status = filter.status
   if (filter.componentType) query.componentType = filter.componentType
+  if (filter.category) query.category = filter.category
   if (filter.q) {
     query.$or = [
       { code: new RegExp(filter.q, 'i') },
@@ -1281,16 +1312,29 @@ export async function listAdjustments(filter: {
 }
 
 export async function insertOvertime(data: Record<string, unknown>) {
-  const doc = await PayrollOvertimeModel.create({
-    ...data,
-    organizationId: oid(String(data.organizationId)),
-    legalEntityId: oid(String(data.legalEntityId)),
-    branchId: oid(String(data.branchId)),
-    employeeId: oid(String(data.employeeId)),
-    payrollPeriodId: oid(data.payrollPeriodId as string | undefined),
-    createdBy: oid(String(data.createdBy)),
-  })
-  return mapOvertime(doc.toObject() as LeanDoc)
+  const sourceAttendanceOvertimeId =
+    typeof data.sourceAttendanceOvertimeId === 'string' ? data.sourceAttendanceOvertimeId : undefined
+  try {
+    const doc = await PayrollOvertimeModel.create({
+      ...data,
+      organizationId: oid(String(data.organizationId)),
+      legalEntityId: oid(String(data.legalEntityId)),
+      branchId: oid(String(data.branchId)),
+      employeeId: oid(String(data.employeeId)),
+      payrollPeriodId: oid(data.payrollPeriodId as string | undefined),
+      sourceAttendanceOvertimeId: oid(sourceAttendanceOvertimeId),
+      createdBy: oid(String(data.createdBy)),
+    })
+    return mapOvertime(doc.toObject() as LeanDoc)
+  } catch (error) {
+    if (sourceAttendanceOvertimeId && isDuplicateKey(error)) {
+      const existing = await PayrollOvertimeModel.findOne({
+        sourceAttendanceOvertimeId: oid(sourceAttendanceOvertimeId),
+      }).lean()
+      if (existing) return mapOvertime(existing as LeanDoc)
+    }
+    throw error
+  }
 }
 
 export async function findOvertimeById(id: string) {
@@ -1340,6 +1384,49 @@ export async function updateAdvance(id: string, patch: Record<string, unknown>) 
   if (patch.approvedBy) patch.approvedBy = oid(String(patch.approvedBy))
   const doc = await EmployeeAdvanceModel.findByIdAndUpdate(oid(id), { $set: patch }, { new: true }).lean()
   return doc ? mapAdvance(doc as LeanDoc) : null
+}
+
+export async function applyAdvancePayrollRepayment(
+  id: string,
+  amount: string,
+  operationKey: string,
+) {
+  const currentDoc = await EmployeeAdvanceModel.findById(oid(id)).lean()
+  if (!currentDoc) return null
+  const current = mapAdvance(currentDoc as LeanDoc)
+  if (current.processedPayrollRepaymentKeys.includes(operationKey)) return current
+  if (
+    ![ADVANCE_STATUSES.ACTIVE, ADVANCE_STATUSES.APPROVED].includes(
+      current.status as typeof ADVANCE_STATUSES.ACTIVE,
+    ) ||
+    compareMoney(amount, current.remainingBalance) > 0
+  ) {
+    return null
+  }
+
+  const remainingBalance = subtractMoney(current.remainingBalance, amount)
+  const updatedDoc = await EmployeeAdvanceModel.findOneAndUpdate(
+    {
+      _id: oid(id),
+      status: current.status,
+      remainingBalance: current.remainingBalance,
+      processedPayrollRepaymentKeys: { $ne: operationKey },
+    },
+    {
+      $set: {
+        remainingBalance,
+        status: remainingBalance === '0.00' ? ADVANCE_STATUSES.COMPLETED : current.status,
+      },
+      $addToSet: { processedPayrollRepaymentKeys: operationKey },
+    },
+    { new: true },
+  ).lean()
+  if (updatedDoc) return mapAdvance(updatedDoc as LeanDoc)
+
+  const refreshedDoc = await EmployeeAdvanceModel.findById(oid(id)).lean()
+  if (!refreshedDoc) return null
+  const refreshed = mapAdvance(refreshedDoc as LeanDoc)
+  return refreshed.processedPayrollRepaymentKeys.includes(operationKey) ? refreshed : null
 }
 
 export async function listActiveAdvancesForEmployees(

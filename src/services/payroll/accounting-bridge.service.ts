@@ -8,7 +8,7 @@ import { PERMISSIONS } from '../../constants/permissions.js'
 import { findMappedAccountId } from '../../repositories/accounting/accounting.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict } from '../../utils/httpErrors.js'
-import { addMoney, normalizeMoney } from '../../utils/money.js'
+import { addMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { assertPermission } from '../authorization/authorization.service.js'
 import { createJournalDraft, postJournal, type JournalLineBody } from '../accounting/posting.service.js'
 
@@ -38,6 +38,9 @@ export async function postPayrollAccrual(
     payrollRunId: string
     accountingDate: Date
     grossTotal: string
+    reimbursementTotal: string
+    deductionTotal: string
+    netTotal: string
     employerCostTotal: string
     currency: string
     description: string
@@ -56,21 +59,49 @@ export async function postPayrollAccrual(
     ACCOUNT_ROLES.PAYROLL_PAYABLE,
   )
   const gross = normalizeMoney(input.grossTotal)
+  const reimbursements = normalizeMoney(input.reimbursementTotal)
+  const deductions = normalizeMoney(input.deductionTotal)
+  const net = normalizeMoney(input.netTotal)
   const employer = normalizeMoney(input.employerCostTotal)
-  const lines: JournalLineBody[] = [
-    { accountId: salaryExpense, debit: gross, credit: '0.00' },
-  ]
-  let creditTotal = gross
+  const expectedNet = subtractMoney(addMoney(gross, reimbursements), deductions, true)
+  if (expectedNet !== net) {
+    throw conflict('Payroll payable does not reconcile to gross, deductions, and reimbursements.')
+  }
+  const lines: JournalLineBody[] = [{ accountId: salaryExpense, debit: gross, credit: '0.00' }]
+
+  if (reimbursements !== '0.00') {
+    const reimbursementExpense = await requireMapped(
+      input.organizationId,
+      input.legalEntityId,
+      ACCOUNT_ROLES.REIMBURSEMENT_EXPENSE,
+    )
+    lines.push({ accountId: reimbursementExpense, debit: reimbursements, credit: '0.00' })
+  }
+
+  if (deductions !== '0.00') {
+    const deductionsPayable = await requireMapped(
+      input.organizationId,
+      input.legalEntityId,
+      ACCOUNT_ROLES.PAYROLL_DEDUCTIONS_PAYABLE,
+    )
+    lines.push({ accountId: deductionsPayable, debit: '0.00', credit: deductions })
+  }
+
   if (employer !== '0.00') {
     const employerExpense = await requireMapped(
       input.organizationId,
       input.legalEntityId,
       ACCOUNT_ROLES.EMPLOYER_CONTRIBUTION_EXPENSE,
     )
+    const employerPayable = await requireMapped(
+      input.organizationId,
+      input.legalEntityId,
+      ACCOUNT_ROLES.EMPLOYER_CONTRIBUTION_PAYABLE,
+    )
     lines.push({ accountId: employerExpense, debit: employer, credit: '0.00' })
-    creditTotal = addMoney(gross, employer)
+    lines.push({ accountId: employerPayable, debit: '0.00', credit: employer })
   }
-  lines.push({ accountId: payable, debit: '0.00', credit: creditTotal })
+  lines.push({ accountId: payable, debit: '0.00', credit: net })
 
   const draft = await createJournalDraft(
     ctx,

@@ -55,6 +55,23 @@ export function divideLeaveDays(amount: string, divisor: number): string {
   return fromHundredths(rounded)
 }
 
+export function allocateLeaveDaysByPeriods(amount: string, periods: number, takePeriods: number): string {
+  if (!Number.isInteger(periods) || periods <= 0) {
+    throw new Error('periods must be a positive integer')
+  }
+  if (!Number.isInteger(takePeriods) || takePeriods < 0) {
+    throw new Error('takePeriods must be a non-negative integer')
+  }
+  if (takePeriods === 0) return '0.00'
+  if (takePeriods >= periods) return normalizeLeaveDays(amount)
+
+  const total = toHundredths(amount)
+  const base = total / BigInt(periods)
+  const remainder = total % BigInt(periods)
+  const extra = BigInt(Math.min(takePeriods, Number(remainder)))
+  return fromHundredths(base * BigInt(takePeriods) + extra)
+}
+
 export function minLeaveDays(a: string, b: string): string {
   return compareLeaveDays(a, b) <= 0 ? normalizeLeaveDays(a) : normalizeLeaveDays(b)
 }

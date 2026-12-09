@@ -80,6 +80,8 @@ const employeeSchema = new Schema(
     positionId: { type: Schema.Types.ObjectId, ref: 'HrPosition' },
     managerEmployeeId: { type: Schema.Types.ObjectId, ref: 'Employee' },
     userId: { type: Schema.Types.ObjectId, ref: 'User' },
+    /** Selected sidebar modules granted to the linked staff/driver login. */
+    moduleAccess: { type: [String], default: [] },
     hireDate: { type: Date },
     probationStartsAt: { type: Date },
     probationEndsAt: { type: Date },

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
 import {
   addLeaveDays,
+  allocateLeaveDaysByPeriods,
   compareLeaveDays,
   divideLeaveDays,
   minLeaveDays,
@@ -27,6 +28,16 @@ describe('leave day arithmetic', () => {
 
   it('divides annual entitlement for monthly accrual', () => {
     assert.equal(divideLeaveDays('24.00', 12), '2.00')
+  })
+
+  it('distributes monthly accrual remainders without losing entitlement', () => {
+    const monthlyAmounts = Array.from({ length: 12 }, (_, index) =>
+      subtractLeaveDays(
+        allocateLeaveDaysByPeriods('0.06', 12, index + 1),
+        allocateLeaveDaysByPeriods('0.06', 12, index),
+      ),
+    )
+    assert.equal(addLeaveDays(...monthlyAmounts), '0.06')
   })
 
   it('caps carry-forward', () => {

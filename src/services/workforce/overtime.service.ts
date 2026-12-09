@@ -91,6 +91,7 @@ export async function approveOvertimeRequest(
     legalEntityId: ot.legalEntityId,
     branchId: ot.branchId,
     employeeId: ot.employeeId,
+    sourceAttendanceOvertimeId: ot.id,
     workDate: new Date(`${ot.workDate}T00:00:00.000Z`),
     hours: ot.hours,
     rate: '0.00',

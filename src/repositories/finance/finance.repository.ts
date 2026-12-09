@@ -55,11 +55,20 @@ export type InvoiceRecord = {
   creditedAmount: string
   outstandingAmount: string
   notes?: string
+  contractNumber?: string
+  vehiclePlate?: string
+  vehicleName?: string
+  rentalStartsAt?: Date
+  rentalEndsAt?: Date
+  rentalDays?: number
+  finesTotal?: string
+  source?: string
   createdBy: string
   postedBy?: string
   postedAt?: Date
   voidedBy?: string
   voidedAt?: Date
+  accountingJournalId?: string
   createdAt: Date
   updatedAt: Date
 }
@@ -108,6 +117,7 @@ export type PaymentRecord = {
   createdBy: string
   completedAt?: Date
   reversedAt?: Date
+  accountingJournalId?: string
   createdAt: Date
   updatedAt: Date
 }
@@ -182,6 +192,7 @@ export type DepositRecord = {
   releasedAt?: Date
   notes?: string
   createdBy: string
+  accountingJournalId?: string
   createdAt: Date
   updatedAt: Date
 }
@@ -222,11 +233,20 @@ function toInvoice(doc: LeanDoc): InvoiceRecord {
     creditedAmount: String(doc.creditedAmount ?? '0.00'),
     outstandingAmount: String(doc.outstandingAmount),
     notes: doc.notes ? String(doc.notes) : undefined,
+    contractNumber: doc.contractNumber ? String(doc.contractNumber) : undefined,
+    vehiclePlate: doc.vehiclePlate ? String(doc.vehiclePlate) : undefined,
+    vehicleName: doc.vehicleName ? String(doc.vehicleName) : undefined,
+    rentalStartsAt: doc.rentalStartsAt as Date | undefined,
+    rentalEndsAt: doc.rentalEndsAt as Date | undefined,
+    rentalDays: doc.rentalDays != null ? Number(doc.rentalDays) : undefined,
+    finesTotal: doc.finesTotal != null ? String(doc.finesTotal) : undefined,
+    source: doc.source ? String(doc.source) : undefined,
     createdBy: strId(doc.createdBy),
     postedBy: doc.postedBy ? strId(doc.postedBy) : undefined,
     postedAt: doc.postedAt as Date | undefined,
     voidedBy: doc.voidedBy ? strId(doc.voidedBy) : undefined,
     voidedAt: doc.voidedAt as Date | undefined,
+    accountingJournalId: doc.accountingJournalId ? strId(doc.accountingJournalId) : undefined,
     createdAt: doc.createdAt as Date,
     updatedAt: doc.updatedAt as Date,
   }
@@ -279,6 +299,7 @@ function toPayment(doc: LeanDoc): PaymentRecord {
     createdBy: strId(doc.createdBy),
     completedAt: doc.completedAt as Date | undefined,
     reversedAt: doc.reversedAt as Date | undefined,
+    accountingJournalId: doc.accountingJournalId ? strId(doc.accountingJournalId) : undefined,
     createdAt: doc.createdAt as Date,
     updatedAt: doc.updatedAt as Date,
   }
@@ -363,9 +384,46 @@ function toDeposit(doc: LeanDoc): DepositRecord {
     releasedAt: doc.releasedAt as Date | undefined,
     notes: doc.notes ? String(doc.notes) : undefined,
     createdBy: strId(doc.createdBy),
+    accountingJournalId: doc.accountingJournalId ? strId(doc.accountingJournalId) : undefined,
     createdAt: doc.createdAt as Date,
     updatedAt: doc.updatedAt as Date,
   }
+}
+
+export async function setInvoiceAccountingJournal(id: string, accountingJournalId: string) {
+  const objectId = toObjectId(id)
+  const journalId = toObjectId(accountingJournalId)
+  if (!objectId || !journalId) return null
+  const doc = await Invoice.findByIdAndUpdate(
+    objectId,
+    { $set: { accountingJournalId: journalId } },
+    { returnDocument: 'after' },
+  ).lean()
+  return doc ? toInvoice(doc as LeanDoc) : null
+}
+
+export async function setPaymentAccountingJournal(id: string, accountingJournalId: string) {
+  const objectId = toObjectId(id)
+  const journalId = toObjectId(accountingJournalId)
+  if (!objectId || !journalId) return null
+  const doc = await Payment.findByIdAndUpdate(
+    objectId,
+    { $set: { accountingJournalId: journalId } },
+    { returnDocument: 'after' },
+  ).lean()
+  return doc ? toPayment(doc as LeanDoc) : null
+}
+
+export async function setDepositAccountingJournal(id: string, accountingJournalId: string) {
+  const objectId = toObjectId(id)
+  const journalId = toObjectId(accountingJournalId)
+  if (!objectId || !journalId) return null
+  const doc = await Deposit.findByIdAndUpdate(
+    objectId,
+    { $set: { accountingJournalId: journalId } },
+    { returnDocument: 'after' },
+  ).lean()
+  return doc ? toDeposit(doc as LeanDoc) : null
 }
 
 export function hashFinanceRequest(payload: Record<string, unknown>): string {

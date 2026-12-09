@@ -206,6 +206,7 @@ const payrollRunSchema = new Schema(
     employeeCount: { type: Number, default: 0 },
     exceptionCount: { type: Number, default: 0 },
     grossTotal: { type: String, trim: true, maxlength: 20, default: '0.00' },
+    reimbursementTotal: { type: String, trim: true, maxlength: 20, default: '0.00' },
     deductionTotal: { type: String, trim: true, maxlength: 20, default: '0.00' },
     netTotal: { type: String, trim: true, maxlength: 20, default: '0.00' },
     employerCostTotal: { type: String, trim: true, maxlength: 20, default: '0.00' },
@@ -240,6 +241,7 @@ const lineSnapshotSchema = new Schema(
     category: { type: String, required: true },
     amount: moneyString,
     source: { type: String, required: true, maxlength: 40 },
+    sourceId: { type: Schema.Types.ObjectId },
   },
   { _id: false },
 )
@@ -257,9 +259,11 @@ const payrollCalculationSchema = new Schema(
     calculationVersion: { type: Number, required: true },
     currency: { type: String, required: true, uppercase: true, maxlength: 3 },
     earnings: { type: [lineSnapshotSchema], default: [] },
+    reimbursements: { type: [lineSnapshotSchema], default: [] },
     deductions: { type: [lineSnapshotSchema], default: [] },
     employerContributions: { type: [lineSnapshotSchema], default: [] },
     grossPay: moneyString,
+    reimbursementTotal: moneyString,
     totalDeductions: moneyString,
     netPay: moneyString,
     employerCost: moneyString,
@@ -378,6 +382,7 @@ const payrollOvertimeSchema = new Schema(
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
     payrollPeriodId: { type: Schema.Types.ObjectId, ref: 'PayrollPeriod' },
+    sourceAttendanceOvertimeId: { type: Schema.Types.ObjectId },
     workDate: { type: Date, required: true },
     hours: { type: String, required: true, trim: true, maxlength: 12 },
     rate: moneyString,
@@ -398,6 +403,10 @@ const payrollOvertimeSchema = new Schema(
 )
 payrollOvertimeSchema.index({ organizationId: 1, employeeId: 1, workDate: 1 })
 payrollOvertimeSchema.index({ organizationId: 1, payrollPeriodId: 1, status: 1 })
+payrollOvertimeSchema.index(
+  { sourceAttendanceOvertimeId: 1 },
+  { unique: true, partialFilterExpression: { sourceAttendanceOvertimeId: { $type: 'objectId' } } },
+)
 
 const employeeAdvanceSchema = new Schema(
   {
@@ -408,6 +417,7 @@ const employeeAdvanceSchema = new Schema(
     principalAmount: moneyString,
     installmentAmount: moneyString,
     remainingBalance: moneyString,
+    processedPayrollRepaymentKeys: { type: [String], default: [] },
     currency: { type: String, required: true, uppercase: true, maxlength: 3 },
     startDate: { type: Date, required: true },
     status: {
@@ -443,9 +453,11 @@ const payslipSchema = new Schema(
     currency: { type: String, required: true, uppercase: true, maxlength: 3 },
     payDate: { type: Date, required: true },
     earnings: { type: [lineSnapshotSchema], default: [] },
+    reimbursements: { type: [lineSnapshotSchema], default: [] },
     deductions: { type: [lineSnapshotSchema], default: [] },
     employerContributions: { type: [lineSnapshotSchema], default: [] },
     grossSalary: moneyString,
+    reimbursementTotal: moneyString,
     totalDeductions: moneyString,
     netSalary: moneyString,
     employerCost: moneyString,

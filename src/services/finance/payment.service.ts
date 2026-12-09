@@ -24,11 +24,11 @@ import {
   listFinanceStatusEvents,
   listPayments,
   recordFinanceStatusEvent,
+  setPaymentAccountingJournal,
   transitionPayment,
   updatePaymentAllocationTotals,
   type PaymentRecord,
 } from '../../repositories/finance/finance.repository.js'
-import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { addMoney, compareMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
@@ -42,6 +42,10 @@ import {
   loadAccessiblePayment,
   resolveFinanceOrganization,
 } from './finance-access.js'
+import {
+  linkOperationalDocumentToAccounting,
+  paymentMethodUsesBank,
+} from '../accounting/operational-accounting.service.js'
 import { canTransitionPayment, decidePaymentIdempotency } from './finance-rules.js'
 import { toPaymentDetail, toPaymentResource, toReceiptResource } from './finance.mapper.js'
 
@@ -328,24 +332,31 @@ export async function completePayment(ctx: AccessContext, id: string, meta: Requ
     await audit(AUDIT_ACTIONS.RECEIPT_ISSUE, completed, ctx.userId, meta, { receiptNumber })
   }
   await audit(AUDIT_ACTIONS.PAYMENT_COMPLETE, completed, ctx.userId, meta, { paymentNumber })
-  await emitAccountingSourceEvent({
-    organizationId: completed.organizationId,
-    eventType: 'payment.completed',
-    entityType: 'payment',
-    entityId: completed.id,
-    idempotencyKey: `payment.completed:${completed.id}`,
-    payload: {
-      paymentId: completed.id,
-      paymentNumber: completed.paymentNumber,
+  const paymentJournal = await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: completed.organizationId,
       legalEntityId: completed.legalEntityId,
       branchId: completed.branchId,
-      customerId: completed.customerId,
+      sourceModule: 'finance',
+      sourceType: 'PAYMENT',
+      sourceId: completed.id,
+      eventType: 'payment.completed',
+      entityType: 'payment',
       amount: completed.amount,
       currency: completed.currency,
-      accountingDate: completed.completedAt?.toISOString?.() ?? new Date().toISOString(),
+      description: `Payment ${completed.paymentNumber ?? completed.id}`,
+      accountingDate: completed.completedAt ?? new Date(),
+      idempotencyKey: `payment.completed:${completed.id}`,
+      customerId: completed.customerId,
+      paymentId: completed.id,
+      useBank: paymentMethodUsesBank(completed.method),
+      extraPayload: { paymentNumber: completed.paymentNumber, method: completed.method },
     },
-  })
-  return detail(completed)
+    meta,
+  )
+  const withJournal = await setPaymentAccountingJournal(completed.id, paymentJournal.journalId)
+  return detail(withJournal ?? completed)
 }
 
 export async function failPayment(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {

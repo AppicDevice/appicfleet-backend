@@ -24,6 +24,7 @@ import {
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
+import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
 import { calculateInvoice } from '../finance/invoice-calc.js'
@@ -346,20 +347,27 @@ export async function postVendorBill(ctx: AccessContext, id: string, meta: Reque
     reason: 'posted',
     actorUserId: ctx.userId,
   })
-  await emitAccountingSourceEvent({
-    organizationId: posted.organizationId,
-    eventType: 'vendor_bill.posted',
-    entityType: 'vendor_bill',
-    entityId: posted.id,
-    idempotencyKey: `vendor_bill.posted:${posted.id}`,
-    payload: {
-      vendorBillId: posted.id,
-      documentNumber: posted.documentNumber,
-      vendorId: posted.vendorId,
-      totalAmount: posted.totalAmount,
+  await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: posted.organizationId,
+      legalEntityId: posted.legalEntityId,
+      branchId: posted.branchId,
+      sourceModule: 'procurement',
+      sourceType: 'VENDOR_BILL',
+      sourceId: posted.id,
+      eventType: 'vendor_bill.posted',
+      entityType: 'vendor_bill',
+      amount: posted.totalAmount,
       currency: posted.currency,
+      description: `Vendor bill ${posted.documentNumber ?? posted.id}`,
+      accountingDate: posted.postedAt ?? new Date(),
+      idempotencyKey: `vendor_bill.posted:${posted.id}`,
+      vendorId: posted.vendorId,
+      extraPayload: { documentNumber: posted.documentNumber },
     },
-  })
+    meta,
+  )
   await recordAuditEvent({
     action: AUDIT_ACTIONS.VENDOR_BILL_POST,
     entityType: AUDIT_ENTITY_TYPES.VENDOR_BILL,

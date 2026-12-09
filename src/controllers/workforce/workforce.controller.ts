@@ -20,9 +20,11 @@ import {
   updateHolidayService,
 } from '../../services/workforce/holiday.service.js'
 import {
+  accrueLeaveMonthly,
   adjustLeaveBalance,
   approveLeaveRequest,
   cancelLeaveRequest,
+  carryForwardLeave,
   createLeavePolicy,
   createLeaveType,
   getLeaveRequest,
@@ -302,6 +304,24 @@ export const adjustLeaveBalanceHandler = asyncHandler(async (req, res) => {
     res,
     'Leave balance adjusted.',
     await adjustLeaveBalance(requireAccess(req), body as never, getRequestMeta(req)),
+  )
+})
+
+export const accrueLeaveHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<Record<string, unknown>>>(req)
+  sendSuccess(
+    res,
+    'Leave accrual processed.',
+    await accrueLeaveMonthly(requireAccess(req), body as never),
+  )
+})
+
+export const carryForwardLeaveHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<Record<string, unknown>>>(req)
+  sendSuccess(
+    res,
+    'Leave balance carried forward.',
+    await carryForwardLeave(requireAccess(req), body as never),
   )
 })
 

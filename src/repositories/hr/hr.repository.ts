@@ -85,6 +85,7 @@ export type EmployeeRecord = {
   positionId?: string
   managerEmployeeId?: string
   userId?: string
+  moduleAccess: string[]
   hireDate?: Date
   probationStartsAt?: Date
   probationEndsAt?: Date
@@ -230,6 +231,9 @@ function toEmployee(doc: LeanDoc): EmployeeRecord {
     positionId: doc.positionId ? sid(doc.positionId) : undefined,
     managerEmployeeId: doc.managerEmployeeId ? sid(doc.managerEmployeeId) : undefined,
     userId: doc.userId ? sid(doc.userId) : undefined,
+    moduleAccess: Array.isArray(doc.moduleAccess)
+      ? doc.moduleAccess.map(String)
+      : [],
     hireDate: doc.hireDate as Date | undefined,
     probationStartsAt: doc.probationStartsAt as Date | undefined,
     probationEndsAt: doc.probationEndsAt as Date | undefined,
@@ -518,6 +522,7 @@ export async function updateEmployee(
     positionId: string | null
     managerEmployeeId: string | null
     userId: string | null
+    moduleAccess: string[]
     hireDate: Date | null
     probationStartsAt: Date | null
     probationEndsAt: Date | null
@@ -576,6 +581,7 @@ export async function updateEmployee(
     if (patch.userId === null) $unset.userId = 1
     else $set.userId = toObjectId(patch.userId)
   }
+  if (patch.moduleAccess !== undefined) $set.moduleAccess = patch.moduleAccess
   assign('hireDate', patch.hireDate)
   assign('probationStartsAt', patch.probationStartsAt)
   assign('probationEndsAt', patch.probationEndsAt)

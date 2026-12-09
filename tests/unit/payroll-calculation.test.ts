@@ -145,6 +145,102 @@ describe('payroll calculation engine', () => {
     assert.equal(result.hasExceptions, false)
   })
 
+  it('keeps reimbursements outside gross while including them in payable', () => {
+    const result = calculateEmployeePayroll({
+      employee: employee(),
+      assignment: assignment({
+        basicSalary: '5950.00',
+        lines: [
+          {
+            salaryComponentId: 'salary',
+            componentType: SALARY_COMPONENT_TYPES.EARNING,
+            category: SALARY_COMPONENT_CATEGORIES.BASIC,
+            code: 'BASIC',
+            name: 'Basic',
+            calculationMethod: CALCULATION_METHODS.FIXED,
+            fixedAmount: '5950.00',
+            taxable: true,
+          },
+          {
+            salaryComponentId: 'reimbursement',
+            componentType: SALARY_COMPONENT_TYPES.REIMBURSEMENT,
+            category: SALARY_COMPONENT_CATEGORIES.REIMBURSEMENT,
+            code: 'TRAVEL_REIMBURSEMENT',
+            name: 'Travel reimbursement',
+            calculationMethod: CALCULATION_METHODS.FIXED,
+            fixedAmount: '250.00',
+            taxable: false,
+          },
+        ],
+      }),
+      duplicateAssignment: false,
+      currency: 'AED',
+      bonuses: [],
+      deductions: [
+        {
+          id: 'd1',
+          organizationId: '64a000000000000000000010',
+          legalEntityId: '64a000000000000000000011',
+          branchId: '64a000000000000000000012',
+          employeeId: '64a000000000000000000001',
+          deductionType: 'OTHER',
+          amount: '1125.00',
+          currency: 'AED',
+          effectiveDate: new Date(),
+          status: 'APPROVED',
+          createdBy: 'u',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+      adjustments: [],
+      overtime: [],
+      advances: [],
+    })
+
+    assert.equal(result.grossPay, '5950.00')
+    assert.equal(result.reimbursementTotal, '250.00')
+    assert.equal(result.totalDeductions, '1125.00')
+    assert.equal(result.netPay, '5075.00')
+  })
+
+  it('links the capped advance repayment to its source advance for settlement', () => {
+    const advanceId = '64a000000000000000000041'
+    const result = calculateEmployeePayroll({
+      employee: employee(),
+      assignment: assignment(),
+      duplicateAssignment: false,
+      currency: 'AED',
+      bonuses: [],
+      deductions: [],
+      adjustments: [],
+      overtime: [],
+      advances: [
+        {
+          id: advanceId,
+          organizationId: '64a000000000000000000010',
+          legalEntityId: '64a000000000000000000011',
+          branchId: '64a000000000000000000012',
+          employeeId: '64a000000000000000000001',
+          principalAmount: '500.00',
+          installmentAmount: '200.00',
+          remainingBalance: '150.00',
+          processedPayrollRepaymentKeys: [],
+          currency: 'AED',
+          startDate: new Date('2026-01-01'),
+          status: 'ACTIVE',
+          createdBy: 'u',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+    })
+
+    const repayment = result.deductions.find((line) => line.source === 'advance')
+    assert.equal(repayment?.sourceId, advanceId)
+    assert.equal(repayment?.amount, '150.00')
+  })
+
   it('flags missing compensation instead of skipping silently', () => {
     const result = calculateEmployeePayroll({
       employee: employee(),

@@ -322,6 +322,8 @@ const employeeLeaveBalanceSchema = new Schema(
     pendingDays: { type: String, required: true, trim: true, maxlength: 12, default: '0.00' },
     adjustedDays: { type: String, required: true, trim: true, maxlength: 12, default: '0.00' },
     availableDays: { type: String, required: true, trim: true, maxlength: 12, default: '0.00' },
+    processedAccrualKeys: { type: [String], default: [] },
+    processedCarryForwardKeys: { type: [String], default: [] },
     version: { type: Number, required: true, default: 1 },
   },
   { timestamps: true, collection: 'employee_leave_balances' },

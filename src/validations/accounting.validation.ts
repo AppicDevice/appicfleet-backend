@@ -112,6 +112,13 @@ export const reasonBodySchema = z.object({
   reason: z.string().trim().min(1).max(500),
 })
 
+/** Approve may omit a reason; reject still requires reasonBodySchema. */
+export const optionalReasonBodySchema = z
+  .object({
+    reason: z.string().trim().max(500).optional(),
+  })
+  .default({})
+
 export const createFiscalYearBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema,

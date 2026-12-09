@@ -54,6 +54,20 @@ export async function findRoleById(id: string): Promise<RoleRecord | null> {
   return doc ? toRecord(doc) : null
 }
 
+export async function findRoleByOrganizationAndCode(
+  organizationId: string,
+  code: string,
+): Promise<RoleRecord | null> {
+  const objectId = toObjectId(organizationId)
+  if (!objectId) return null
+  const doc = await Role.findOne({
+    organizationId: objectId,
+    code: code.trim().toUpperCase(),
+    isSystem: false,
+  }).lean()
+  return doc ? toRecord(doc) : null
+}
+
 export async function findRolesByIds(ids: readonly string[]): Promise<RoleRecord[]> {
   const objectIds = toObjectIds(ids)
   if (objectIds.length === 0) return []

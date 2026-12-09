@@ -1,11 +1,13 @@
 import { Router } from 'express'
 import { PERMISSIONS } from '../constants/permissions.js'
 import {
+  accrueLeaveHandler,
   adjustLeaveBalanceHandler,
   approveLeaveHandler,
   approveOvertimeHandler,
   assignScheduleHandler,
   cancelLeaveHandler,
+  carryForwardLeaveHandler,
   clockInHandler,
   clockOutHandler,
   createHolidayHandler,
@@ -46,6 +48,7 @@ import { authenticate, requirePermission } from '../middlewares/auth.middleware.
 import { validate } from '../middlewares/validation.middleware.js'
 import { idParamsSchema } from '../validations/common.validation.js'
 import {
+  leaveAccrualBodySchema,
   approveOvertimeBodySchema,
   assignScheduleBodySchema,
   clockBodySchema,
@@ -58,6 +61,7 @@ import {
   createShiftBodySchema,
   importAttendanceBodySchema,
   leaveBalanceAdjustBodySchema,
+  leaveCarryForwardBodySchema,
   leaveRequestBodySchema,
   leaveReviewBodySchema,
   listWorkforceQuerySchema,
@@ -241,6 +245,18 @@ workforceRouter.post(
   requirePermission(PERMISSIONS.LEAVE_BALANCE_MANAGE),
   validate({ body: leaveBalanceAdjustBodySchema }),
   adjustLeaveBalanceHandler,
+)
+workforceRouter.post(
+  '/leave/balances/accrual',
+  requirePermission(PERMISSIONS.LEAVE_BALANCE_MANAGE),
+  validate({ body: leaveAccrualBodySchema }),
+  accrueLeaveHandler,
+)
+workforceRouter.post(
+  '/leave/balances/carry-forward',
+  requirePermission(PERMISSIONS.LEAVE_BALANCE_MANAGE),
+  validate({ body: leaveCarryForwardBodySchema }),
+  carryForwardLeaveHandler,
 )
 
 workforceRouter.get(

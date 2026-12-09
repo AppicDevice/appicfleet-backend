@@ -1,6 +1,7 @@
 import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   ENTITY_ACTIVE_STATUSES,
+  LEAVE_ACCRUAL_METHODS,
   LEAVE_BALANCE_TX_TYPES,
   LEAVE_DAY_PARTS,
   LEAVE_REQUEST_STATUSES,
@@ -10,6 +11,8 @@ import {
   findLeavePolicyById,
   findLeaveRequestById,
   findLeaveTypeById,
+  applyLeaveAccrual,
+  applyLeaveCarryForward,
   insertLeaveApproval,
   insertLeaveBalance,
   insertLeaveBalanceTx,
@@ -27,9 +30,9 @@ import {
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, forbiddenError, invalidField, notFound } from '../../utils/httpErrors.js'
 import {
+  allocateLeaveDaysByPeriods,
   addLeaveDays,
   compareLeaveDays,
-  divideLeaveDays,
   minLeaveDays,
   normalizeLeaveDays,
   subtractLeaveDays,
@@ -327,11 +330,60 @@ export async function accrueLeaveMonthly(
   },
 ) {
   const employee = await loadAccessibleEmployee(ctx, body.employeeId, body.organizationId)
+  assertEmployeeActive(employee)
   const policy = await findLeavePolicyById(body.leavePolicyId)
-  if (!policy || policy.organizationId !== employee.organizationId) {
+  if (
+    !policy ||
+    policy.organizationId !== employee.organizationId ||
+    (policy.legalEntityId && policy.legalEntityId !== employee.legalEntityId) ||
+    policy.status !== ENTITY_ACTIVE_STATUSES.ACTIVE
+  ) {
     throw invalidField('leavePolicyId', 'Leave policy was not found.')
   }
-  const monthly = divideLeaveDays(policy.annualEntitlementDays, 12)
+  const [yearText, monthText] = body.monthKey.split('-')
+  const year = Number(yearText)
+  const month = Number(monthText)
+  if (
+    !/^\d{4}-(0[1-9]|1[0-2])$/.test(body.monthKey) ||
+    year !== body.periodYear
+  ) {
+    throw invalidField('monthKey', 'Month must be YYYY-MM and match periodYear.')
+  }
+  const monthStart = new Date(Date.UTC(year, month - 1, 1))
+  const monthEnd = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999))
+  if (
+    monthEnd < policy.effectiveFrom ||
+    (policy.effectiveTo && monthStart > policy.effectiveTo)
+  ) {
+    throw invalidField('monthKey', 'The leave policy is not effective during this month.')
+  }
+
+  let accrualDays = '0.00'
+  if (policy.accrualMethod === LEAVE_ACCRUAL_METHODS.MONTHLY) {
+    const policyStartMonth = policy.effectiveFrom.getUTCMonth() + 1
+    const accrualPeriod = ((month - policyStartMonth + 12) % 12) + 1
+    const earnedThroughMonth = allocateLeaveDaysByPeriods(
+      policy.annualEntitlementDays,
+      12,
+      accrualPeriod,
+    )
+    const earnedBeforeMonth = allocateLeaveDaysByPeriods(
+      policy.annualEntitlementDays,
+      12,
+      accrualPeriod - 1,
+    )
+    accrualDays = subtractLeaveDays(earnedThroughMonth, earnedBeforeMonth)
+  } else if (
+    policy.accrualMethod === LEAVE_ACCRUAL_METHODS.ANNUAL &&
+    month === policy.effectiveFrom.getUTCMonth() + 1
+  ) {
+    accrualDays = normalizeLeaveDays(policy.annualEntitlementDays)
+  } else if (policy.accrualMethod !== LEAVE_ACCRUAL_METHODS.NONE &&
+    policy.accrualMethod !== LEAVE_ACCRUAL_METHODS.ANNUAL
+  ) {
+    throw invalidField('leavePolicyId', 'Leave policy has an unsupported accrual method.')
+  }
+
   const balance = await getOrCreateBalance({
     organizationId: employee.organizationId,
     legalEntityId: employee.legalEntityId,
@@ -342,21 +394,28 @@ export async function accrueLeaveMonthly(
     leavePolicyId: policy.id,
   })
   if (!balance) throw conflict('Could not load leave balance.')
+  if (accrualDays === '0.00') return balance
 
-  const tx = await insertLeaveBalanceTx({
-    organizationId: employee.organizationId,
-    employeeId: employee.id,
-    leaveTypeId: policy.leaveTypeId,
-    leaveBalanceId: balance.id,
-    type: LEAVE_BALANCE_TX_TYPES.ACCRUAL,
-    days: monthly,
-    balanceAfter: addLeaveDays(balance.availableDays, monthly),
-    idempotencyKey: `accrual:${balance.id}:${body.monthKey}`,
-    createdBy: ctx.userId,
-  })
-  if (!tx) return balance
+  const idempotencyKey = `accrual:${balance.id}:${body.monthKey}`
+  const ensureTransaction = async (balanceAfter: string) => {
+    await insertLeaveBalanceTx({
+      organizationId: employee.organizationId,
+      employeeId: employee.id,
+      leaveTypeId: policy.leaveTypeId,
+      leaveBalanceId: balance.id,
+      type: LEAVE_BALANCE_TX_TYPES.ACCRUAL,
+      days: accrualDays,
+      balanceAfter,
+      idempotencyKey,
+      createdBy: ctx.userId,
+    })
+  }
+  if (balance.processedAccrualKeys.includes(idempotencyKey)) {
+    await ensureTransaction(balance.availableDays)
+    return balance
+  }
 
-  const accruedDays = addLeaveDays(balance.accruedDays, monthly)
+  const accruedDays = addLeaveDays(balance.accruedDays, accrualDays)
   const availableDays = computeAvailable({
     openingDays: balance.openingDays,
     accruedDays,
@@ -364,11 +423,26 @@ export async function accrueLeaveMonthly(
     usedDays: balance.usedDays,
     pendingDays: balance.pendingDays,
   })
-  const updated = await updateLeaveBalanceOptimistic(balance.id, balance.version, {
-    accruedDays,
-    availableDays,
-  })
-  if (!updated) throw conflict('Leave balance was modified concurrently. Retry.')
+  const updated = await applyLeaveAccrual(
+    balance.id,
+    balance.version,
+    idempotencyKey,
+    { accruedDays, availableDays },
+  )
+  if (!updated) {
+    const current = await findLeaveBalance(
+      employee.organizationId,
+      employee.id,
+      policy.leaveTypeId,
+      body.periodYear,
+    )
+    if (current?.processedAccrualKeys.includes(idempotencyKey)) {
+      await ensureTransaction(current.availableDays)
+      return current
+    }
+    throw conflict('Leave balance was modified concurrently. Retry.')
+  }
+  await ensureTransaction(updated.availableDays)
   return updated
 }
 
@@ -383,9 +457,18 @@ export async function carryForwardLeave(
   },
 ) {
   const employee = await loadAccessibleEmployee(ctx, body.employeeId, body.organizationId)
+  assertEmployeeActive(employee)
   const policy = await findLeavePolicyById(body.leavePolicyId)
-  if (!policy || !policy.carryForwardAllowed) {
+  if (
+    !policy ||
+    policy.organizationId !== employee.organizationId ||
+    (policy.legalEntityId && policy.legalEntityId !== employee.legalEntityId) ||
+    !policy.carryForwardAllowed
+  ) {
     throw invalidField('leavePolicyId', 'Carry-forward is not allowed for this policy.')
+  }
+  if (body.toYear !== body.fromYear + 1) {
+    throw invalidField('toYear', 'Carry-forward must target the immediately following year.')
   }
   const from = await findLeaveBalance(
     employee.organizationId,
@@ -394,9 +477,6 @@ export async function carryForwardLeave(
     body.fromYear,
   )
   if (!from) throw notFound('Source leave balance was not found.')
-  const unused = from.availableDays
-  const max = policy.maxCarryForwardDays ?? unused
-  const carry = minLeaveDays(unused, max)
 
   const to = await getOrCreateBalance({
     organizationId: employee.organizationId,
@@ -406,22 +486,122 @@ export async function carryForwardLeave(
     leaveTypeId: policy.leaveTypeId,
     periodYear: body.toYear,
     leavePolicyId: policy.id,
-    openingDays: carry,
+    openingDays: '0.00',
   })
   if (!to) throw conflict('Could not create target balance.')
+
+  const keyPrefix = `cf:${from.id}:${to.id}:`
+  let source = from
+  const priorOperationKey = source.processedCarryForwardKeys.find((key) =>
+    key.startsWith(keyPrefix),
+  )
+  let carry = priorOperationKey
+    ? priorOperationKey.slice(keyPrefix.length)
+    : minLeaveDays(source.availableDays, policy.maxCarryForwardDays ?? source.availableDays)
+  if (carry === '0.00') return to
+  let operationKey = priorOperationKey ?? `${keyPrefix}${carry}`
+  let negativeCarry = subtractLeaveDays('0.00', carry, true)
+
+  if (!priorOperationKey) {
+    const adjustedDays = addLeaveDays(source.adjustedDays, negativeCarry)
+    const availableDays = computeAvailable({
+      openingDays: source.openingDays,
+      accruedDays: source.accruedDays,
+      adjustedDays,
+      usedDays: source.usedDays,
+      pendingDays: source.pendingDays,
+    })
+    const updatedSource = await applyLeaveCarryForward(
+      source.id,
+      source.version,
+      operationKey,
+      { adjustedDays, availableDays },
+    )
+    if (updatedSource) {
+      source = updatedSource
+    } else {
+      const current = await findLeaveBalance(
+        employee.organizationId,
+        employee.id,
+        policy.leaveTypeId,
+        body.fromYear,
+      )
+      if (!current) throw notFound('Source leave balance was not found.')
+      const concurrentOperationKey = current.processedCarryForwardKeys.find((key) =>
+        key.startsWith(keyPrefix),
+      )
+      if (!concurrentOperationKey) {
+        throw conflict('Source leave balance was modified concurrently. Retry.')
+      }
+      operationKey = concurrentOperationKey
+      carry = concurrentOperationKey.slice(keyPrefix.length)
+      negativeCarry = subtractLeaveDays('0.00', carry, true)
+      source = current
+    }
+  }
+
+  let target = await findLeaveBalance(
+    employee.organizationId,
+    employee.id,
+    policy.leaveTypeId,
+    body.toYear,
+  )
+  if (!target) throw conflict('Could not load target leave balance.')
+  const targetAlreadyUpdated = target.processedCarryForwardKeys.includes(operationKey)
+  if (!targetAlreadyUpdated) {
+    const openingDays = addLeaveDays(target.openingDays, carry)
+    const availableDays = computeAvailable({
+      openingDays,
+      accruedDays: target.accruedDays,
+      adjustedDays: target.adjustedDays,
+      usedDays: target.usedDays,
+      pendingDays: target.pendingDays,
+    })
+    const updatedTarget = await applyLeaveCarryForward(
+      target.id,
+      target.version,
+      operationKey,
+      { openingDays, availableDays },
+    )
+    if (updatedTarget) {
+      target = updatedTarget
+    } else {
+      const current = await findLeaveBalance(
+        employee.organizationId,
+        employee.id,
+        policy.leaveTypeId,
+        body.toYear,
+      )
+      if (!current?.processedCarryForwardKeys.includes(operationKey)) {
+        throw conflict('Target leave balance was modified concurrently. Retry.')
+      }
+      target = current
+    }
+  }
 
   await insertLeaveBalanceTx({
     organizationId: employee.organizationId,
     employeeId: employee.id,
     leaveTypeId: policy.leaveTypeId,
-    leaveBalanceId: to.id,
+    leaveBalanceId: source.id,
     type: LEAVE_BALANCE_TX_TYPES.CARRY_FORWARD,
-    days: carry,
-    balanceAfter: to.availableDays,
-    idempotencyKey: `cf:${from.id}:${to.id}`,
+    days: negativeCarry,
+    balanceAfter: source.availableDays,
+    idempotencyKey: `cf-out:${operationKey}`,
     createdBy: ctx.userId,
   })
-  return to
+  await insertLeaveBalanceTx({
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    leaveTypeId: policy.leaveTypeId,
+    leaveBalanceId: target.id,
+    type: LEAVE_BALANCE_TX_TYPES.CARRY_FORWARD,
+    days: carry,
+    balanceAfter: target.availableDays,
+    idempotencyKey: `cf-in:${operationKey}`,
+    createdBy: ctx.userId,
+  })
+  return target
 }
 
 export async function expireLeaveBalance(

@@ -71,6 +71,7 @@ export function toEmployeeResource(row: EmployeeRecord, sensitiveAllowed: boolea
     positionId: row.positionId ?? null,
     managerEmployeeId: row.managerEmployeeId ?? null,
     userId: row.userId ?? null,
+    moduleAccess: row.moduleAccess ?? [],
     hireDate: row.hireDate?.toISOString().slice(0, 10) ?? null,
     probationStartsAt: row.probationStartsAt?.toISOString() ?? null,
     probationEndsAt: row.probationEndsAt?.toISOString() ?? null,
