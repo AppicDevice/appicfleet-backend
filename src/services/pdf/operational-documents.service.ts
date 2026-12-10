@@ -1,0 +1,634 @@
+import React from 'react'
+import { CONTRACT_DOCUMENT_TYPES } from '../../constants/contracts.js'
+import { toPublicEnum } from '../../constants/vehicles.js'
+import { insertAgreementHistory } from '../../repositories/contracts/contract-agreement-history.repository.js'
+import { listContractDamages } from '../../repositories/contracts/contract-damage.repository.js'
+import {
+  deleteContractDocument,
+  insertContractDocument,
+  listContractDocuments,
+} from '../../repositories/contracts/contract-document.repository.js'
+import {
+  findHandover,
+  findReturn,
+  listCharges,
+  type ContractRecord,
+} from '../../repositories/contracts/contract.repository.js'
+import { listCustomerDocuments } from '../../repositories/customers/customer-document.repository.js'
+import { findCustomerById } from '../../repositories/customers/customer.repository.js'
+import {
+  findInvoiceById,
+  listInvoiceLines,
+  type InvoiceRecord,
+} from '../../repositories/finance/finance.repository.js'
+import { findOrganizationById } from '../../repositories/organizations/organization.repository.js'
+import { listVehicleDocuments } from '../../repositories/vehicles/vehicle-document.repository.js'
+import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
+import type { AccessContext, RequestMeta } from '../../types/access.js'
+import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
+import { getStorage } from '../storage/index.js'
+import { ContractPdfDocument, type ContractPdfAttachment } from './contract-pdf.js'
+import { InvoicePdfDocument } from './invoice-pdf.js'
+import { resolvePdfBranding } from './pdf-branding.js'
+import { renderPdfToBuffer } from './render-pdf.js'
+
+const IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+
+async function storageToDataUri(
+  storageKey: string | undefined,
+  mimeType?: string,
+): Promise<{ src: string; mimeType: string } | undefined> {
+  if (!storageKey) return undefined
+  try {
+    const bytes = await getStorage().read(storageKey)
+    const detected = mimeType && IMAGE_MIME.has(mimeType) ? mimeType : detectImageMime(bytes)
+    if (!detected) return undefined
+    return { src: `data:${detected};base64,${bytes.toString('base64')}`, mimeType: detected }
+  } catch {
+    return undefined
+  }
+}
+
+function detectImageMime(bytes: Buffer): string | undefined {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg'
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return 'image/png'
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.toString('ascii', 0, 4) === 'RIFF' &&
+    bytes.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp'
+  }
+  if (bytes.length >= 6 && bytes.toString('ascii', 0, 3) === 'GIF') {
+    return 'image/gif'
+  }
+  return undefined
+}
+
+function pad2(value: number) {
+  return String(value).padStart(2, '0')
+}
+
+function moneyDate(value?: Date | string | null): string | undefined {
+  if (!value) return undefined
+  if (value instanceof Date) {
+    return `${value.getFullYear()}-${pad2(value.getMonth() + 1)}-${pad2(value.getDate())}`
+  }
+  const trimmed = String(value).trim()
+  if (!trimmed) return undefined
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10)
+  const parsed = new Date(trimmed)
+  if (Number.isNaN(parsed.getTime())) return trimmed
+  return `${parsed.getFullYear()}-${pad2(parsed.getMonth() + 1)}-${pad2(parsed.getDate())}`
+}
+
+function moneyTime(value?: Date | string | null): string | undefined {
+  if (!value) return undefined
+  const date = value instanceof Date ? value : new Date(String(value))
+  if (Number.isNaN(date.getTime())) return undefined
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+}
+
+function textOf(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed || undefined
+}
+
+function titleCase(value?: string): string | undefined {
+  if (!value) return undefined
+  return value
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(' ')
+}
+
+function formatAddress(address?: {
+  line1?: string
+  city?: string
+  country?: string
+}): string | undefined {
+  if (!address) return undefined
+  const parts = [address.line1, address.city, address.country].map((part) => part?.trim()).filter(Boolean)
+  return parts.length ? parts.join(', ') : undefined
+}
+
+async function replaceGeneratedDocument(input: {
+  contractId: string
+  organizationId: string
+  branchId: string
+  documentType: string
+  filename: string
+  bytes: Buffer
+  actorUserId: string
+}) {
+  const existing = (await listContractDocuments(input.contractId, input.organizationId)).filter(
+    (row) => row.documentType === input.documentType,
+  )
+  const storage = getStorage()
+  for (const row of existing) {
+    await deleteContractDocument(input.contractId, input.organizationId, row.id).catch(() => undefined)
+    await storage.remove(row.storageKey).catch(() => undefined)
+  }
+
+  const { storageKey } = await storage.put(input.bytes, { mimeType: 'application/pdf' })
+  try {
+    return await insertContractDocument({
+      contractId: input.contractId,
+      organizationId: input.organizationId,
+      branchId: input.branchId,
+      documentType: input.documentType,
+      storageKey,
+      originalFilename: input.filename,
+      byteSize: input.bytes.length,
+      mimeType: 'application/pdf',
+      uploadedBy: input.actorUserId,
+    })
+  } catch (error) {
+    await storage.remove(storageKey).catch(() => undefined)
+    throw error
+  }
+}
+
+async function collectContractAttachments(input: {
+  contract: ContractRecord
+  vehicleId?: string
+  customerId: string
+}): Promise<ContractPdfAttachment[]> {
+  const attachments: ContractPdfAttachment[] = []
+  const seen = new Set<string>()
+
+  async function push(label: string, storageKey: string | undefined, mimeType?: string) {
+    if (!storageKey || seen.has(storageKey)) return
+    const image = await storageToDataUri(storageKey, mimeType)
+    if (!image) return
+    seen.add(storageKey)
+    attachments.push({ label, imageSrc: image.src })
+  }
+
+  const [contractDocs, damages, customerDocs, vehicle, vehicleDocs] = await Promise.all([
+    listContractDocuments(input.contract.id, input.contract.organizationId),
+    listContractDamages(input.contract.id, input.contract.organizationId),
+    listCustomerDocuments({
+      customerId: input.customerId,
+      organizationId: input.contract.organizationId,
+      skip: 0,
+      take: 50,
+    }),
+    input.vehicleId
+      ? findVehicleById(input.vehicleId, { includeDeleted: true })
+      : Promise.resolve(null),
+    input.vehicleId
+      ? listVehicleDocuments({
+          vehicleId: input.vehicleId,
+          organizationId: input.contract.organizationId,
+          skip: 0,
+          take: 50,
+        })
+      : Promise.resolve({ items: [], total: 0 }),
+  ])
+
+  for (const doc of contractDocs) {
+    if (
+      doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_CONTRACT ||
+      doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_INVOICE
+    ) {
+      continue
+    }
+    if (!IMAGE_MIME.has(doc.mimeType)) continue
+    await push(
+      `Contract · ${toPublicEnum(doc.documentType).replace(/_/g, ' ')}`,
+      doc.storageKey,
+      doc.mimeType,
+    )
+  }
+
+  for (const damage of damages) {
+    await push(
+      `Damage · ${toPublicEnum(damage.partType).replace(/_/g, ' ')} (${toPublicEnum(damage.direction)})`,
+      damage.storageKey,
+      damage.mimeType,
+    )
+  }
+
+  if (vehicle?.photoStorageKey) {
+    await push('Vehicle photo', vehicle.photoStorageKey, vehicle.photoMimeType)
+  }
+
+  for (const doc of vehicleDocs.items) {
+    await push(
+      `Vehicle · ${toPublicEnum(doc.documentType).replace(/_/g, ' ')}`,
+      doc.storageKey,
+    )
+  }
+
+  for (const doc of customerDocs.items) {
+    if (!IMAGE_MIME.has(doc.mimeType)) continue
+    await push(
+      `Hirer · ${toPublicEnum(doc.documentType).replace(/_/g, ' ')}`,
+      doc.storageKey,
+      doc.mimeType,
+    )
+  }
+
+  return attachments
+}
+
+export async function generateContractPdfDocument(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  meta: RequestMeta,
+  options?: { reason?: string },
+) {
+  const organization = await findOrganizationById(contract.organizationId)
+  const branding = await resolvePdfBranding(organization?.name ?? 'Fleet', organization?.pdfBranding)
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  const dailyRate = details.dailyRate != null ? String(details.dailyRate) : undefined
+
+  const [charges, damages, customer, vehicle, handover, vehicleReturn, attachments] =
+    await Promise.all([
+      listCharges(contract.id),
+      listContractDamages(contract.id, contract.organizationId),
+      findCustomerById(contract.customerId),
+      contract.currentVehicleId
+        ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
+        : Promise.resolve(null),
+      findHandover(contract.id),
+      findReturn(contract.id),
+      collectContractAttachments({
+        contract,
+        vehicleId: contract.currentVehicleId,
+        customerId: contract.customerId,
+      }),
+    ])
+
+  const hirerName =
+    textOf(details.custName) ||
+    customer?.displayName ||
+    contract.customerSnapshot?.displayName ||
+    contract.customerId
+
+  const hirerNationality =
+    textOf(details.custNationality) || customer?.individual?.nationality
+  const hirerDob =
+    moneyDate(details.custDob as string | Date | null | undefined) ||
+    moneyDate(customer?.individual?.dateOfBirth)
+  const hirerIdNumber = textOf(details.custIdNumber) || customer?.identityNumber
+  const hirerIdExpiry =
+    moneyDate(details.custIdExpiry as string | Date | null | undefined) ||
+    moneyDate(customer?.identityExpiresOn)
+  const hirerIdIssue =
+    moneyDate(details.custIdIssueDate as string | Date | null | undefined) ||
+    moneyDate(customer?.identityIssuedOn)
+  const hirerPhone =
+    textOf(details.custMobile) || customer?.phone || contract.customerSnapshot?.phone
+
+  const driverName = contract.driverName || hirerName
+  const driverLicense =
+    textOf(details.driverLicense) ||
+    textOf(details.drivingLicense) ||
+    textOf(details.custLicenseNumber) ||
+    customer?.licenseNumber
+  const driverLicenseIssue =
+    moneyDate(details.driverLicenseIssue as string | Date | null | undefined) ||
+    moneyDate(details.custLicenseIssue as string | Date | null | undefined) ||
+    moneyDate(customer?.licenseIssuedOn)
+  const driverLicenseExpiry =
+    moneyDate(details.driverLicenseExpiry as string | Date | null | undefined) ||
+    moneyDate(details.custLicenseExpiry as string | Date | null | undefined) ||
+    moneyDate(customer?.licenseExpiresOn)
+  const driverLicensePlace =
+    textOf(details.driverLicensePlace) ||
+    textOf(details.custLicensePlace) ||
+    textOf(details.custIdIssuePlace) ||
+    customer?.identityIssuePlace
+
+  const outAt = handover?.occurredAt instanceof Date ? handover.occurredAt : contract.startsAt
+  const inAt = vehicleReturn?.occurredAt instanceof Date ? vehicleReturn.occurredAt : contract.endsAt
+  const fuelPercent =
+    handover && typeof handover.fuelPercent === 'number'
+      ? String(handover.fuelPercent)
+      : textOf(details.fuelPercent) || textOf(details.fuelLevel)
+
+  const activeCharges = charges.filter((row) => !row.supersededBy)
+  const chargeTaxTotal = activeCharges.reduce((sum, row) => {
+    const tax = Number(row.taxAmount ?? 0)
+    return Number.isFinite(tax) ? sum + tax : sum
+  }, 0)
+  const chargeNetTotal = activeCharges.reduce((sum, row) => {
+    const total = Number(row.totalAmount ?? 0)
+    const tax = Number(row.taxAmount ?? 0)
+    const net = Number.isFinite(total) ? total - (Number.isFinite(tax) ? tax : 0) : 0
+    return sum + net
+  }, 0)
+  const chargeGrandTotal = activeCharges.reduce((sum, row) => {
+    const total = Number(row.totalAmount ?? 0)
+    return Number.isFinite(total) ? sum + total : sum
+  }, 0)
+  const moneyOrFallback = (value: unknown, fallback?: string) =>
+    textOf(value) || fallback
+
+  const summaryCurrency =
+    textOf(details.currency) || contract.currency || activeCharges[0]?.currency
+  const advanceReceived =
+    moneyOrFallback(details.advancePaid) ||
+    moneyOrFallback(details.advanceAmount) ||
+    '0.00'
+  const deposit =
+    moneyOrFallback(details.depositAmount) ||
+    moneyOrFallback(details.deposit) ||
+    '0.00'
+  const taxAmount =
+    moneyOrFallback(details.vatAmount) ||
+    (chargeTaxTotal > 0 ? chargeTaxTotal.toFixed(2) : '0.00')
+  const netAmount =
+    moneyOrFallback(details.netAmount) ||
+    (chargeNetTotal > 0 ? chargeNetTotal.toFixed(2) : undefined)
+  const grandTotal =
+    moneyOrFallback(details.grandTotal) ||
+    (chargeGrandTotal > 0 ? chargeGrandTotal.toFixed(2) : undefined)
+  const paidTotal = moneyOrFallback(details.paidTotal)
+  const balanceDue =
+    moneyOrFallback(details.balanceDue) ||
+    (() => {
+      const total = Number(grandTotal ?? 0)
+      const advance = Number(advanceReceived ?? 0)
+      if (!Number.isFinite(total)) return '0.00'
+      return Math.max(0, total - (Number.isFinite(advance) ? advance : 0)).toFixed(2)
+    })()
+
+  const bytes = await renderPdfToBuffer(
+    React.createElement(ContractPdfDocument, {
+      branding,
+      data: {
+        contractNumber: contract.contractNumber,
+        status: titleCase(toPublicEnum(contract.status)) ?? toPublicEnum(contract.status),
+        type: titleCase(toPublicEnum(contract.type)) ?? toPublicEnum(contract.type),
+        startsAt: moneyDate(contract.startsAt) ?? '',
+        endsAt: moneyDate(contract.endsAt) ?? '',
+        currency: contract.currency,
+        dailyRate,
+        notes: contract.notes,
+        hirer: {
+          name: hirerName,
+          nationality: hirerNationality,
+          dateOfBirth: hirerDob,
+          identityNumber: hirerIdNumber,
+          identityExpiresOn: hirerIdExpiry,
+          identityIssuedOn: hirerIdIssue,
+          phone: hirerPhone,
+          email: customer?.email ?? contract.customerSnapshot?.email,
+          address: formatAddress(customer?.address),
+          type: customer?.type
+            ? titleCase(toPublicEnum(customer.type))
+            : contract.customerSnapshot?.type
+              ? titleCase(toPublicEnum(contract.customerSnapshot.type))
+              : undefined,
+          customerNumber: customer?.customerNumber ?? contract.customerSnapshot?.customerNumber,
+          companyName:
+            customer?.corporate?.legalName ??
+            customer?.corporate?.tradeName ??
+            contract.customerSnapshot?.companyName,
+          identityType: customer?.identityDocumentType
+            ? titleCase(toPublicEnum(customer.identityDocumentType))
+            : undefined,
+          licenseNumber: customer?.licenseNumber,
+          licenseExpiresOn: moneyDate(customer?.licenseExpiresOn),
+          vatNumber: customer?.vatNumber,
+          alternatePhone: customer?.alternatePhone,
+        },
+        driver: {
+          name: driverName,
+          nationality: hirerNationality,
+          dateOfBirth: hirerDob,
+          licenseNumber: driverLicense,
+          licenseIssuePlace: driverLicensePlace,
+          licenseIssuedOn: driverLicenseIssue,
+          licenseExpiresOn: driverLicenseExpiry,
+          phone: textOf(details.driverMobile) || textOf(details.driverPhone) || hirerPhone,
+          authorizedContactName: contract.authorizedContactName,
+          staffDriverName: textOf(details.staffDriverName),
+          additionalName: textOf(details.addDriverName),
+          additionalPhone: textOf(details.addDriverMobile),
+          additionalLicense: textOf(details.addDriverLicense),
+          additionalLicenseExpiresOn: textOf(details.addDriverLicenseExpiry),
+        },
+        vehicle: {
+          label: vehicle ? `${vehicle.make} ${vehicle.model}` : contract.currentVehicleName,
+          plate: vehicle?.plateNumber ?? contract.currentPlate,
+          vin: vehicle?.vin ?? contract.currentVin,
+          make: vehicle?.make,
+          model: vehicle?.model,
+          year: vehicle?.year != null ? String(vehicle.year) : undefined,
+          color: vehicle?.color,
+          category: vehicle?.category ? titleCase(toPublicEnum(vehicle.category)) : undefined,
+          transmission: vehicle?.transmission
+            ? titleCase(toPublicEnum(vehicle.transmission))
+            : undefined,
+          fuelType: vehicle?.fuelType ? titleCase(toPublicEnum(vehicle.fuelType)) : undefined,
+          mileageKm: vehicle?.mileageKm != null ? String(vehicle.mileageKm) : undefined,
+          mulkiyaNumber: vehicle?.mulkiyaNumber,
+          kmLimit: textOf(details.dailyKmLimit) || textOf(details.kmLimit),
+          fuelPercent,
+          outDate: moneyDate(outAt),
+          outTime: moneyTime(outAt),
+          kmOut:
+            handover && typeof handover.mileageKm === 'number'
+              ? String(handover.mileageKm)
+              : textOf(details.kmOut),
+          givenBy: textOf(details.givenBy) || textOf(details.staffDriverName) || undefined,
+          inDate: moneyDate(inAt),
+          inTime: moneyTime(inAt),
+          kmIn:
+            vehicleReturn && typeof vehicleReturn.mileageKm === 'number'
+              ? String(vehicleReturn.mileageKm)
+              : textOf(details.kmIn),
+          receivedBy: textOf(details.receivedBy) || textOf(details.recBy),
+        },
+        charges: activeCharges.map((row) => ({
+          kind: titleCase(toPublicEnum(String(row.kind))) ?? toPublicEnum(String(row.kind)),
+          unitAmount: String(row.unitAmount),
+          totalAmount: String(row.totalAmount),
+          taxAmount: row.taxAmount != null ? String(row.taxAmount) : undefined,
+          currency: String(row.currency),
+          quantityDays: Number(row.quantityDays) || undefined,
+          rateType: row.rateType
+            ? titleCase(toPublicEnum(String(row.rateType)))
+            : undefined,
+          periodStart: moneyDate(row.periodStart instanceof Date ? row.periodStart : undefined),
+          periodEnd: moneyDate(row.periodEnd instanceof Date ? row.periodEnd : undefined),
+        })),
+        chargesSummary: {
+          currency: summaryCurrency,
+          netAmount,
+          taxAmount,
+          grandTotal,
+          advanceReceived,
+          deposit,
+          paidTotal,
+          balanceDue,
+        },
+        damages: damages.map((damage) => ({
+          direction: titleCase(toPublicEnum(damage.direction)) ?? toPublicEnum(damage.direction),
+          partType:
+            titleCase(toPublicEnum(damage.partType).replace(/_/g, ' ')) ??
+            toPublicEnum(damage.partType).replace(/_/g, ' '),
+          description: damage.description,
+        })),
+        attachments,
+      },
+    }),
+  )
+
+  const filename = `${contract.contractNumber}-contract.pdf`
+  const document = await replaceGeneratedDocument({
+    contractId: contract.id,
+    organizationId: contract.organizationId,
+    branchId: contract.branchId,
+    documentType: CONTRACT_DOCUMENT_TYPES.GENERATED_CONTRACT,
+    filename,
+    bytes,
+    actorUserId: ctx.userId,
+  })
+
+  // Keep every generated agreement as an immutable history row (date/time + PDF).
+  const historyStorage = await getStorage().put(bytes, { mimeType: 'application/pdf' })
+  try {
+    await insertAgreementHistory({
+      contractId: contract.id,
+      organizationId: contract.organizationId,
+      branchId: contract.branchId,
+      storageKey: historyStorage.storageKey,
+      originalFilename: filename,
+      byteSize: bytes.length,
+      mimeType: 'application/pdf',
+      reason: options?.reason ?? 'updated',
+      createdBy: ctx.userId,
+    })
+  } catch (error) {
+    await getStorage().remove(historyStorage.storageKey).catch(() => undefined)
+    throw error
+  }
+
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.CONTRACT_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.CONTRACT,
+    entityId: contract.id,
+    actorUserId: ctx.userId,
+    organizationId: contract.organizationId,
+    branchId: contract.branchId,
+    metadata: {
+      generatedPdf: true,
+      documentType: CONTRACT_DOCUMENT_TYPES.GENERATED_CONTRACT,
+      contractDocumentId: document.id,
+      attachmentCount: attachments.length,
+      agreementHistoryReason: options?.reason ?? 'updated',
+    },
+    meta,
+  })
+
+  return document
+}
+
+export async function generateInvoicePdfDocument(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  invoice: InvoiceRecord,
+  meta: RequestMeta,
+) {
+  const organization = await findOrganizationById(contract.organizationId)
+  const branding = await resolvePdfBranding(organization?.name ?? 'Fleet', organization?.pdfBranding)
+  const lines = await listInvoiceLines(invoice.id)
+
+  const bytes = await renderPdfToBuffer(
+    React.createElement(InvoicePdfDocument, {
+      branding,
+      data: {
+        documentNumber: invoice.documentNumber,
+        status: toPublicEnum(invoice.status),
+        customerName: invoice.customerDisplayName,
+        contractNumber: invoice.contractNumber ?? contract.contractNumber,
+        vehicleLabel: invoice.vehicleName ?? contract.currentVehicleName,
+        plate: invoice.vehiclePlate ?? contract.currentPlate,
+        documentDate: moneyDate(invoice.documentDate),
+        dueDate: moneyDate(invoice.dueDate),
+        currency: invoice.currency,
+        subtotal: invoice.subtotal,
+        taxAmount: invoice.taxAmount,
+        totalAmount: invoice.totalAmount,
+        lines: lines.map((line) => ({
+          description: line.description,
+          quantity: line.quantity,
+          unitPrice: line.unitPrice,
+          lineTotal: line.lineTotal,
+        })),
+      },
+    }),
+  )
+
+  const document = await replaceGeneratedDocument({
+    contractId: contract.id,
+    organizationId: contract.organizationId,
+    branchId: contract.branchId,
+    documentType: CONTRACT_DOCUMENT_TYPES.GENERATED_INVOICE,
+    filename: `${invoice.documentNumber ?? invoice.id}-invoice.pdf`,
+    bytes,
+    actorUserId: ctx.userId,
+  })
+
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.CONTRACT_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.CONTRACT,
+    entityId: contract.id,
+    actorUserId: ctx.userId,
+    organizationId: contract.organizationId,
+    branchId: contract.branchId,
+    metadata: {
+      generatedPdf: true,
+      documentType: CONTRACT_DOCUMENT_TYPES.GENERATED_INVOICE,
+      invoiceId: invoice.id,
+      contractDocumentId: document.id,
+    },
+    meta,
+  })
+
+  return document
+}
+
+/**
+ * After activation + invoice ensure: create/replace professional PDFs using org header/footer.
+ * Soft-fails so contract activation is never blocked by PDF rendering.
+ */
+export async function generateOperationalPdfsOnActivation(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  invoiceId: string | undefined,
+  meta: RequestMeta,
+) {
+  try {
+    await generateContractPdfDocument(ctx, contract, meta, { reason: 'created' })
+  } catch {
+    // PDF generation must not block activation.
+  }
+
+  if (!invoiceId) return
+  try {
+    const invoice = await findInvoiceById(invoiceId)
+    if (!invoice) return
+    await generateInvoicePdfDocument(ctx, contract, invoice, meta)
+  } catch {
+    // PDF generation must not block activation.
+  }
+}

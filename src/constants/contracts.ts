@@ -22,6 +22,10 @@ export const CONTRACT_DOCUMENT_TYPES = {
   TRADE_LICENSE: 'TRADE_LICENSE',
   LPO: 'LPO',
   ADDITIONAL: 'ADDITIONAL',
+  /** System-generated PDF on contract save/activation. */
+  GENERATED_CONTRACT: 'GENERATED_CONTRACT',
+  /** System-generated invoice PDF attached to the contract. */
+  GENERATED_INVOICE: 'GENERATED_INVOICE',
 } as const
 export type ContractDocumentType = (typeof CONTRACT_DOCUMENT_TYPES)[keyof typeof CONTRACT_DOCUMENT_TYPES]
 
@@ -95,6 +99,42 @@ export const CHARGE_KINDS = {
   FUEL: 'FUEL',
 } as const
 export type ChargeKind = (typeof CHARGE_KINDS)[keyof typeof CHARGE_KINDS]
+
+/** Vehicle diagram damage direction relative to the rental. */
+export const DAMAGE_DIRECTIONS = {
+  IN: 'IN',
+  OUT: 'OUT',
+} as const
+export type DamageDirection = (typeof DAMAGE_DIRECTIONS)[keyof typeof DAMAGE_DIRECTIONS]
+
+/** Clickable vehicle body parts on the damage diagram. */
+export const DAMAGE_PART_TYPES = {
+  FRONT_BUMPER: 'FRONT_BUMPER',
+  REAR_BUMPER: 'REAR_BUMPER',
+  BONNET: 'BONNET',
+  BOOT: 'BOOT',
+  ROOF: 'ROOF',
+  WINDSCREEN_FRONT: 'WINDSCREEN_FRONT',
+  WINDSCREEN_REAR: 'WINDSCREEN_REAR',
+  DOOR_FL: 'DOOR_FL',
+  DOOR_FR: 'DOOR_FR',
+  DOOR_RL: 'DOOR_RL',
+  DOOR_RR: 'DOOR_RR',
+  WING_FL: 'WING_FL',
+  WING_FR: 'WING_FR',
+  WING_RL: 'WING_RL',
+  WING_RR: 'WING_RR',
+  HEADLIGHT_L: 'HEADLIGHT_L',
+  HEADLIGHT_R: 'HEADLIGHT_R',
+  TAILLIGHT_L: 'TAILLIGHT_L',
+  TAILLIGHT_R: 'TAILLIGHT_R',
+  CAP_FL: 'CAP_FL',
+  CAP_FR: 'CAP_FR',
+  CAP_RL: 'CAP_RL',
+  CAP_RR: 'CAP_RR',
+  SPARE_KIT: 'SPARE_KIT',
+} as const
+export type DamagePartType = (typeof DAMAGE_PART_TYPES)[keyof typeof DAMAGE_PART_TYPES]
 
 export const TERMS_STATUSES = {
   DRAFT: 'DRAFT',

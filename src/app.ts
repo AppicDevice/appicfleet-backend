@@ -35,10 +35,14 @@ export function isLargeJsonUpload(method: string, path: string): boolean {
     if (/\/expenses\/?$/.test(path)) return true
     // Expense receipt OCR (camera / file base64).
     if (path.endsWith('/expenses/document-ocr') || path.endsWith('/document-ocr')) return true
+    // Organization create may include PDF header/footer images (base64) + long T&Cs.
+    if (/\/organizations\/?$/.test(path)) return true
   }
   if (upper === 'PATCH') {
     if (/\/vendors\/[^/]+\/?$/.test(path)) return true
     if (/\/expenses\/[^/]+\/?$/.test(path)) return true
+    // Organization update may include PDF header/footer images (base64) + long T&Cs.
+    if (/\/organizations\/[^/]+\/?$/.test(path)) return true
   }
   return false
 }

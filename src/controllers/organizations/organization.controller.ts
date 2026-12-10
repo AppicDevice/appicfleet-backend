@@ -6,6 +6,7 @@ import {
   addOrganization,
   changeOrganization,
   getOrganization,
+  getOrganizationPdfImage,
   listOrganizationDirectory,
 } from '../../services/organizations/organization.service.js'
 import type { ValidatedRequest } from '../../types/http.js'
@@ -14,6 +15,7 @@ import type {
   CreateOrganizationBody,
   ListOrganizationsQuery,
   OrganizationIdParams,
+  OrganizationPdfImageParams,
   UpdateOrganizationBody,
 } from '../../validations/organization.validation.js'
 
@@ -45,4 +47,15 @@ export const updateOrganizationHandler = asyncHandler(async (req, res) => {
     getRequestMeta(req),
   )
   sendSuccess(res, 'Organization updated successfully.', organization)
+})
+
+export const getOrganizationPdfImageHandler = asyncHandler(async (req, res) => {
+  const { params } =
+    getValidated<ValidatedRequest<unknown, unknown, OrganizationPdfImageParams>>(req)
+  const file = await getOrganizationPdfImage(requireAccess(req), params.id, params.slot)
+  res.setHeader('Content-Type', file.mimeType)
+  res.setHeader('Content-Disposition', `inline; filename="${file.filename}"`)
+  res.setHeader('Cache-Control', 'private, max-age=60')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.send(file.bytes)
 })

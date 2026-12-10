@@ -33,6 +33,11 @@ import {
   terminateContract,
   updateDraft,
 } from '../../services/contracts/contract.service.js'
+import { downloadAgreementHistoryPdf } from '../../services/contracts/contract-agreement-history.service.js'
+import {
+  createContractDamage,
+  downloadContractDamageImage,
+} from '../../services/contracts/contract-damage.service.js'
 import {
   downloadContractDocument,
   removeContractDocument,
@@ -47,10 +52,13 @@ import { asyncHandler } from '../../utils/asyncHandler.js'
 import type { CustomerIdParams } from '../../validations/customer.validation.js'
 import type {
   AmendPricingBody,
+  ContractAgreementHistoryParams,
+  ContractDamageParams,
   ContractDocumentOcrBody,
   ContractStatsQuery,
   ContractDocumentParams,
   CreateContractBody,
+  CreateContractDamageBody,
   ExtendContractBody,
   HandoverBody,
   ListContractsQuery,
@@ -153,6 +161,42 @@ export const removeContractDocumentHandler = asyncHandler(async (req, res) => {
     getRequestMeta(req),
   )
   sendSuccess(res, 'Contract document removed successfully.', result)
+})
+
+export const createContractDamageHandler = asyncHandler(async (req, res) => {
+  const { body, params } =
+    getValidated<ValidatedRequest<CreateContractDamageBody, unknown, CustomerIdParams>>(req)
+  const damage = await createContractDamage(requireAccess(req), params.id, body, getRequestMeta(req))
+  sendSuccess(res, 'Contract damage recorded successfully.', damage, 201)
+})
+
+export const downloadContractDamageHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, ContractDamageParams>>(req)
+  const file = await downloadContractDamageImage(requireAccess(req), params.id, params.damageId)
+  res.setHeader('Content-Type', file.mimeType)
+  res.setHeader('Content-Length', String(file.bytes.length))
+  res.setHeader(
+    'Content-Disposition',
+    `inline; filename="${asciiFilename(file.filename)}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+  )
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.status(200).end(file.bytes)
+})
+
+export const downloadAgreementHistoryHandler = asyncHandler(async (req, res) => {
+  const { params } =
+    getValidated<ValidatedRequest<unknown, unknown, ContractAgreementHistoryParams>>(req)
+  const file = await downloadAgreementHistoryPdf(requireAccess(req), params.id, params.historyId)
+  res.setHeader('Content-Type', file.mimeType)
+  res.setHeader('Content-Length', String(file.bytes.length))
+  res.setHeader(
+    'Content-Disposition',
+    `inline; filename="${asciiFilename(file.filename)}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+  )
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.status(200).end(file.bytes)
 })
 
 export const convertFromBookingHandler = asyncHandler(async (req, res) => {

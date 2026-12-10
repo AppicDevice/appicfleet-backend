@@ -3,6 +3,7 @@ import { PERMISSIONS } from '../constants/permissions.js'
 import {
   createOrganizationHandler,
   getOrganizationHandler,
+  getOrganizationPdfImageHandler,
   listOrganizationsHandler,
   updateOrganizationHandler,
 } from '../controllers/organizations/organization.controller.js'
@@ -12,6 +13,7 @@ import {
   createOrganizationBodySchema,
   listOrganizationsQuerySchema,
   organizationIdParamsSchema,
+  organizationPdfImageParamsSchema,
   updateOrganizationBodySchema,
 } from '../validations/organization.validation.js'
 
@@ -29,6 +31,12 @@ organizationRouter.post(
   requirePermission(PERMISSIONS.ORGANIZATIONS_MANAGE),
   validate({ body: createOrganizationBodySchema }),
   createOrganizationHandler,
+)
+organizationRouter.get(
+  '/:id/pdf-branding/:slot',
+  requirePermission(PERMISSIONS.ORGANIZATIONS_VIEW),
+  validate({ params: organizationPdfImageParamsSchema }),
+  getOrganizationPdfImageHandler,
 )
 organizationRouter.get(
   '/:id',

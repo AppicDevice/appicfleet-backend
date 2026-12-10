@@ -7,8 +7,11 @@ import {
   cancelContractHandler,
   completeContractHandler,
   convertFromBookingHandler,
+  createContractDamageHandler,
   createContractHandler,
   documentOcrHandler,
+  downloadAgreementHistoryHandler,
+  downloadContractDamageHandler,
   mulkiyaOcrHandler,
   vatCertificateOcrHandler,
   tradeLicenseOcrHandler,
@@ -46,6 +49,9 @@ import {
   vatCertificateOcrBodySchema,
   tradeLicenseOcrBodySchema,
   createContractBodySchema,
+  createContractDamageBodySchema,
+  contractAgreementHistoryParamsSchema,
+  contractDamageParamsSchema,
   contractDocumentParamsSchema,
   contractStatsQuerySchema,
   extendContractBodySchema,
@@ -127,6 +133,23 @@ contractRouter.delete(
   '/:id/documents/:documentId',
   validate({ params: contractDocumentParamsSchema }),
   removeContractDocumentHandler,
+)
+contractRouter.post(
+  '/:id/damages',
+  validate({ params: idParamsSchema, body: createContractDamageBodySchema }),
+  createContractDamageHandler,
+)
+contractRouter.get(
+  '/:id/damages/:damageId/content',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  validate({ params: contractDamageParamsSchema }),
+  downloadContractDamageHandler,
+)
+contractRouter.get(
+  '/:id/agreement-history/:historyId/content',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  validate({ params: contractAgreementHistoryParamsSchema }),
+  downloadAgreementHistoryHandler,
 )
 contractRouter.get('/:id', requirePermission(PERMISSIONS.CONTRACT_VIEW), validate({ params: idParamsSchema }), getContractHandler)
 contractRouter.patch(

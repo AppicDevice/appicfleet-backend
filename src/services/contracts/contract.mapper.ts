@@ -116,6 +116,24 @@ export function toContractDetail(input: {
     mimeType: string
     createdAt: Date
   }[]
+  damages?: {
+    id: string
+    direction: string
+    partType: string
+    description: string
+    originalFilename: string
+    byteSize: number
+    mimeType: string
+    createdAt: Date
+  }[]
+  agreementHistory?: {
+    id: string
+    reason: string
+    originalFilename: string
+    byteSize: number
+    mimeType: string
+    createdAt: string
+  }[]
 }) {
   const charges = input.charges.map(chargeOf)
   return {
@@ -231,6 +249,17 @@ export function toContractDetail(input: {
       mimeType: document.mimeType,
       createdAt: document.createdAt.toISOString(),
     })),
+    damages: (input.damages ?? []).map((damage) => ({
+      id: damage.id,
+      direction: toPublicEnum(damage.direction),
+      partType: toPublicEnum(damage.partType),
+      description: damage.description,
+      originalFilename: damage.originalFilename,
+      byteSize: damage.byteSize,
+      mimeType: damage.mimeType,
+      createdAt: damage.createdAt.toISOString(),
+    })),
+    agreementHistory: input.agreementHistory ?? [],
   }
 }
 

@@ -8,6 +8,8 @@ import {
   CONTRACT_SORT_FIELDS,
   CONTRACT_STATUSES,
   CONTRACT_TYPES,
+  DAMAGE_DIRECTIONS,
+  DAMAGE_PART_TYPES,
   SIGNATURE_STATUSES,
 } from '../constants/contracts.js'
 import {
@@ -201,12 +203,36 @@ export const contractDocumentParamsSchema = z.object({
   documentId: objectIdSchema,
 })
 
+export const contractDamageParamsSchema = z.object({
+  id: objectIdSchema,
+  damageId: objectIdSchema,
+})
+
+export const contractAgreementHistoryParamsSchema = z.object({
+  id: objectIdSchema,
+  historyId: objectIdSchema,
+})
+
+export type ContractAgreementHistoryParams = z.infer<typeof contractAgreementHistoryParamsSchema>
+
 export const uploadContractDocumentBodySchema = z.object({
   documentType: z.enum(Object.values(CONTRACT_DOCUMENT_TYPES)),
   filename: z.string().trim().min(1).max(255),
   mimeType: z.enum(ALLOWED_UPLOAD_MIME_TYPES),
   contentBase64: z.string().min(1).max(MAX_UPLOAD_BASE64_LENGTH),
 })
+
+export const createContractDamageBodySchema = z.object({
+  direction: enumInput(Object.values(DAMAGE_DIRECTIONS)),
+  partType: enumInput(Object.values(DAMAGE_PART_TYPES)),
+  description: z.string().trim().min(1).max(2000),
+  filename: z.string().trim().min(1).max(255),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  contentBase64: z.string().min(1).max(MAX_UPLOAD_BASE64_LENGTH),
+})
+
+export type CreateContractDamageBody = z.infer<typeof createContractDamageBodySchema>
+export type ContractDamageParams = z.infer<typeof contractDamageParamsSchema>
 
 const contractOcrSideSchema = z.object({
   filename: z.string().trim().min(1).max(255),

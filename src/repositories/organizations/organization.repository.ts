@@ -5,11 +5,20 @@ import type { IOrganization } from '../../interfaces/organization.interface.js'
 import { Organization } from '../../models/organization.model.js'
 import { escapeRegex, omitUndefined, toObjectId } from '../object-id.js'
 
+export type OrganizationPdfBranding = {
+  headerImageStorageKey?: string
+  headerImageMimeType?: string
+  footerImageStorageKey?: string
+  footerImageMimeType?: string
+  termsAndConditions?: string
+}
+
 export type OrganizationRecord = {
   id: string
   name: string
   code: string
   status: EntityStatus
+  pdfBranding?: OrganizationPdfBranding
   createdAt: Date
   updatedAt: Date
 }
@@ -19,8 +28,36 @@ type PersistableOrganization = {
   name: string
   code: string
   status: string
+  pdfBranding?: {
+    headerImageStorageKey?: string | null
+    headerImageMimeType?: string | null
+    footerImageStorageKey?: string | null
+    footerImageMimeType?: string | null
+    termsAndConditions?: string | null
+  } | null
   createdAt: Date
   updatedAt: Date
+}
+
+function toPdfBranding(
+  value?: PersistableOrganization['pdfBranding'],
+): OrganizationPdfBranding | undefined {
+  if (!value) return undefined
+  const branding: OrganizationPdfBranding = {
+    headerImageStorageKey: value.headerImageStorageKey?.trim() || undefined,
+    headerImageMimeType: value.headerImageMimeType?.trim() || undefined,
+    footerImageStorageKey: value.footerImageStorageKey?.trim() || undefined,
+    footerImageMimeType: value.footerImageMimeType?.trim() || undefined,
+    termsAndConditions: value.termsAndConditions?.trim() || undefined,
+  }
+  if (
+    !branding.headerImageStorageKey &&
+    !branding.footerImageStorageKey &&
+    !branding.termsAndConditions
+  ) {
+    return undefined
+  }
+  return branding
 }
 
 function toRecord(doc: PersistableOrganization): OrganizationRecord {
@@ -29,6 +66,7 @@ function toRecord(doc: PersistableOrganization): OrganizationRecord {
     name: doc.name,
     code: doc.code,
     status: doc.status === ENTITY_STATUSES.ACTIVE ? ENTITY_STATUSES.ACTIVE : ENTITY_STATUSES.INACTIVE,
+    pdfBranding: toPdfBranding(doc.pdfBranding),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   }
@@ -38,7 +76,7 @@ export async function findOrganizationById(id: string): Promise<OrganizationReco
   const objectId = toObjectId(id)
   if (!objectId) return null
   const doc = await Organization.findById(objectId).lean()
-  return doc ? toRecord(doc) : null
+  return doc ? toRecord(doc as PersistableOrganization) : null
 }
 
 export async function listOrganizations(input: {
@@ -66,7 +104,7 @@ export async function listOrganizations(input: {
       Organization.find(filter).sort({ name: 1 }).skip(input.skip).limit(input.take).lean(),
       Organization.countDocuments(filter),
     ])
-    return { items: items.map(toRecord), total }
+    return { items: items.map((doc) => toRecord(doc as PersistableOrganization)), total }
   } catch (error) {
     rethrowDatabaseError(error, 'Organizations could not be loaded.')
   }
@@ -76,10 +114,11 @@ export async function createOrganization(input: {
   name: string
   code: string
   status: EntityStatus
+  pdfBranding?: OrganizationPdfBranding
 }): Promise<OrganizationRecord> {
   try {
     const doc = await Organization.create(input)
-    return toRecord(doc)
+    return toRecord(doc as PersistableOrganization)
   } catch (error) {
     rethrowDatabaseError(error, 'An organization with this code already exists.')
   }
@@ -87,7 +126,7 @@ export async function createOrganization(input: {
 
 export async function updateOrganization(
   id: string,
-  input: { name?: string; status?: EntityStatus },
+  input: { name?: string; status?: EntityStatus; pdfBranding?: OrganizationPdfBranding | null },
 ): Promise<OrganizationRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
@@ -97,7 +136,7 @@ export async function updateOrganization(
       { $set: omitUndefined(input) },
       { new: true, runValidators: true },
     ).lean()
-    return doc ? toRecord(doc) : null
+    return doc ? toRecord(doc as PersistableOrganization) : null
   } catch (error) {
     rethrowDatabaseError(error, 'The organization could not be updated.')
   }

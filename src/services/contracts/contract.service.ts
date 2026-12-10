@@ -64,6 +64,8 @@ import {
   type CustomerSnapshot,
 } from '../../repositories/contracts/contract.repository.js'
 import { recomputeClosureState } from './contract-closure.service.js'
+import { listAgreementHistory } from '../../repositories/contracts/contract-agreement-history.repository.js'
+import { listContractDamages } from '../../repositories/contracts/contract-damage.repository.js'
 import { listContractDocuments } from '../../repositories/contracts/contract-document.repository.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
 import {
@@ -442,7 +444,7 @@ async function assertVehicleWindowAvailable(
 }
 
 async function detail(contract: ContractRecord): Promise<ContractDetail> {
-  const [assignments, charges, terms, signatures, extensions, replacements, amendments, handover, vehicleReturn, history, documents, settlements, liveVehicle] =
+  const [assignments, charges, terms, signatures, extensions, replacements, amendments, handover, vehicleReturn, history, documents, damages, agreementHistory, settlements, liveVehicle] =
     await Promise.all([
       listAssignmentsForContract(contract.id, contract.organizationId),
       listCharges(contract.id),
@@ -455,6 +457,8 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
       findReturn(contract.id),
       listStatusEvents(contract.id),
       listContractDocuments(contract.id, contract.organizationId),
+      listContractDamages(contract.id, contract.organizationId),
+      listAgreementHistory(contract.id, contract.organizationId),
       listSettlementsForContract(contract.id),
       !contract.currentVehicleName && contract.currentVehicleId
         ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
@@ -478,6 +482,15 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
     history,
     settlements,
     documents,
+    damages,
+    agreementHistory: agreementHistory.map((row) => ({
+      id: row.id,
+      reason: row.reason,
+      originalFilename: row.originalFilename,
+      byteSize: row.byteSize,
+      mimeType: row.mimeType,
+      createdAt: row.createdAt.toISOString(),
+    })),
   })
 }
 
@@ -826,6 +839,12 @@ async function updateActive(
   })
   if (!saved) throw conflict('Contract changed in the meantime. Reload and retry.')
   await audit(AUDIT_ACTIONS.CONTRACT_UPDATE, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
+  try {
+    const { generateContractPdfDocument } = await import('../pdf/operational-documents.service.js')
+    await generateContractPdfDocument(ctx, saved, meta, { reason: 'updated' })
+  } catch {
+    // Updates must succeed even if PDF regeneration fails.
+  }
   return detail(saved)
 }
 
@@ -1068,11 +1087,20 @@ async function autoActivateContract(
     const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
     await syncContractProtectionCharges(activatedRow, ctx.userId)
 
+    let invoiceId: string | undefined
     try {
       const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
-      await ensureInvoiceOnContractActivation(ctx, activatedRow, meta)
+      const invoiceResult = await ensureInvoiceOnContractActivation(ctx, activatedRow, meta)
+      invoiceId = invoiceResult.invoiceId
     } catch {
       // Activation must succeed even if invoicing fails.
+    }
+
+    try {
+      const { generateOperationalPdfsOnActivation } = await import('../pdf/operational-documents.service.js')
+      await generateOperationalPdfsOnActivation(ctx, activatedRow, invoiceId, meta)
+    } catch {
+      // Activation must succeed even if PDF generation fails.
     }
 
     return detail(activatedRow)
@@ -1142,11 +1170,20 @@ export async function activateContract(ctx: AccessContext, id: string, meta: Req
   const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
   await syncContractProtectionCharges(saved, ctx.userId)
 
+  let invoiceId: string | undefined
   try {
     const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
-    await ensureInvoiceOnContractActivation(ctx, saved, meta)
+    const invoiceResult = await ensureInvoiceOnContractActivation(ctx, saved, meta)
+    invoiceId = invoiceResult.invoiceId
   } catch {
     // Activation must succeed even if invoicing fails.
+  }
+
+  try {
+    const { generateOperationalPdfsOnActivation } = await import('../pdf/operational-documents.service.js')
+    await generateOperationalPdfsOnActivation(ctx, saved, invoiceId, meta)
+  } catch {
+    // Activation must succeed even if PDF generation fails.
   }
 
   return detail(saved)
@@ -1435,6 +1472,9 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     throw conflict('The current assignment changed. The replacement was not applied.')
   }
 
+  // End previous assignment so the old vehicle is no longer tied to this contract window.
+  await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
+
   const replacementKind =
     String(input.replacementKind ?? 'permanent').toUpperCase() === 'TEMPORARY'
       ? ('TEMPORARY' as const)
@@ -1459,18 +1499,49 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     approvedBy: ctx.userId,
   })
 
+  // Pending amounts stay on this contract and carry forward under the replacement vehicle.
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  const chargeRows = await listCharges(contract.id)
+  const chargeTotal = chargeRows
+    .filter((row) => !row.supersededBy)
+    .reduce((sum, row) => sum + (Number(row.totalAmount) || 0), 0)
+  const advancePaid = Number(details.advancePaid ?? details.paidTotal ?? 0) || 0
+  const balanceFromDetails = Number(details.balanceDue)
+  const pendingAmount = Number.isFinite(balanceFromDetails)
+    ? Math.max(0, balanceFromDetails)
+    : Math.max(0, Math.round((chargeTotal - advancePaid) * 100) / 100)
+  const pendingMoney = pendingAmount.toFixed(2)
+  const nextDetails: Record<string, unknown> = {
+    ...details,
+    replacementPendingAmount: pendingMoney,
+    replacementPreviousVehicleId: open.vehicleId,
+    replacementPreviousPlate: open.vehiclePlate ?? contract.currentPlate ?? '',
+    // Keep balance due on the same contract after the vehicle swap.
+    balanceDue: pendingMoney,
+  }
+
   // D037 — temporary replacement holds the original vehicle (reserved) for return.
+  // Permanent replacement frees the previous vehicle for other contracts.
   const previousVehicle = await findVehicleById(open.vehicleId)
-  if (replacementKind === 'TEMPORARY' && previousVehicle) {
-    if (
-      previousVehicle.status === VEHICLE_STATUSES.RENTED ||
-      previousVehicle.status === VEHICLE_STATUSES.AVAILABLE
-    ) {
+  if (previousVehicle) {
+    if (replacementKind === 'TEMPORARY') {
+      if (
+        previousVehicle.status === VEHICLE_STATUSES.RENTED ||
+        previousVehicle.status === VEHICLE_STATUSES.AVAILABLE
+      ) {
+        await transitionVehicleStatus(
+          previousVehicle.id,
+          previousVehicle.organizationId,
+          previousVehicle.status,
+          VEHICLE_STATUSES.RESERVED,
+        )
+      }
+    } else if (previousVehicle.status === VEHICLE_STATUSES.RENTED) {
       await transitionVehicleStatus(
         previousVehicle.id,
         previousVehicle.organizationId,
         previousVehicle.status,
-        VEHICLE_STATUSES.RESERVED,
+        VEHICLE_STATUSES.AVAILABLE,
       )
     }
   }
@@ -1485,6 +1556,7 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     currentPlate: next.plateNumber,
     currentVehicleName: vehicleDisplayName(next),
     currentVin: next.vin,
+    details: nextDetails,
   })
   await audit(AUDIT_ACTIONS.CONTRACT_REPLACE, saved ?? contract, ctx.userId, meta, {
     contractNumber: contract.contractNumber,
@@ -1494,6 +1566,7 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     replacementAssignmentId: created.id,
     replacementKind,
     mileageKm: input.mileageKm ?? null,
+    pendingAmount: pendingMoney,
   })
   return detail(saved ?? contract)
 }
@@ -1627,12 +1700,20 @@ async function activateFromHandover(
   const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
   await syncContractProtectionCharges(current, ctx.userId)
 
-  // Option A — ensure linked invoice exists (idempotent if already created on save).
+  let invoiceId: string | undefined
   try {
     const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
-    await ensureInvoiceOnContractActivation(ctx, current, meta)
+    const invoiceResult = await ensureInvoiceOnContractActivation(ctx, current, meta)
+    invoiceId = invoiceResult.invoiceId
   } catch {
     // Handover must succeed even if invoicing fails; failures are audited in the invoice service.
+  }
+
+  try {
+    const { generateOperationalPdfsOnActivation } = await import('../pdf/operational-documents.service.js')
+    await generateOperationalPdfsOnActivation(ctx, current, invoiceId, meta)
+  } catch {
+    // Handover must succeed even if PDF generation fails.
   }
 
   return detail(current)
