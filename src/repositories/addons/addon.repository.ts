@@ -18,6 +18,7 @@ export type AddonRecord = {
   liabilityKind: AddonLiabilityKind
   includesProtection: boolean
   defaultFee?: number
+  vehicleTypes: string[]
   showOnContract: boolean
   sortOrder: number
   isSystem: boolean
@@ -37,12 +38,29 @@ type Persistable = {
   liabilityKind?: string | null
   includesProtection: boolean
   defaultFee?: number | null
+  vehicleTypes?: string[] | null
   showOnContract: boolean
   sortOrder: number
   isSystem: boolean
   status: string
   createdAt: Date
   updatedAt: Date
+}
+
+function normalizeVehicleTypes(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const next: string[] = []
+  for (const row of value) {
+    if (typeof row !== 'string') continue
+    const name = row.trim()
+    if (!name) continue
+    const key = name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    next.push(name)
+  }
+  return next
 }
 
 function toLiabilityKind(value: string | null | undefined, category: string): AddonLiabilityKind {
@@ -69,6 +87,7 @@ function toRecord(doc: Persistable): AddonRecord {
     liabilityKind: toLiabilityKind(doc.liabilityKind, doc.category),
     includesProtection: Boolean(doc.includesProtection),
     defaultFee: doc.defaultFee == null ? undefined : doc.defaultFee,
+    vehicleTypes: normalizeVehicleTypes(doc.vehicleTypes),
     showOnContract: Boolean(doc.showOnContract),
     sortOrder: doc.sortOrder,
     isSystem: Boolean(doc.isSystem),
@@ -137,6 +156,7 @@ export async function createAddon(input: {
   liabilityKind?: AddonLiabilityKind
   includesProtection?: boolean
   defaultFee?: number
+  vehicleTypes?: string[]
   showOnContract?: boolean
   sortOrder?: number
   isSystem?: boolean
@@ -146,6 +166,7 @@ export async function createAddon(input: {
     const liabilityKind =
       input.liabilityKind ??
       (input.category === 'PROTECTION' ? ADDON_LIABILITY_KINDS.WAIVER : ADDON_LIABILITY_KINDS.NONE)
+    const vehicleTypes = normalizeVehicleTypes(input.vehicleTypes)
     const doc = await ContractAddon.create({
       organizationId: toObjectId(input.organizationId),
       code: input.code.trim().toUpperCase(),
@@ -156,6 +177,7 @@ export async function createAddon(input: {
       liabilityKind,
       includesProtection: Boolean(input.includesProtection),
       defaultFee: input.defaultFee,
+      ...(vehicleTypes.length ? { vehicleTypes } : {}),
       showOnContract: input.showOnContract ?? true,
       sortOrder: input.sortOrder ?? 100,
       isSystem: Boolean(input.isSystem),
@@ -178,6 +200,7 @@ export async function updateAddon(
     liabilityKind?: AddonLiabilityKind
     includesProtection?: boolean
     defaultFee?: number | null
+    vehicleTypes?: string[] | null
     showOnContract?: boolean
     sortOrder?: number
     status?: EntityStatus
@@ -187,6 +210,13 @@ export async function updateAddon(
   const orgId = toObjectId(organizationId)
   if (!objectId || !orgId) return null
   try {
+    const vehicleTypes =
+      patch.vehicleTypes === undefined
+        ? undefined
+        : patch.vehicleTypes === null
+          ? []
+          : normalizeVehicleTypes(patch.vehicleTypes)
+    const unsetVehicleTypes = vehicleTypes !== undefined && vehicleTypes.length === 0
     const doc = await ContractAddon.findOneAndUpdate(
       { _id: objectId, organizationId: orgId },
       {
@@ -198,15 +228,17 @@ export async function updateAddon(
           liabilityKind: patch.liabilityKind,
           includesProtection: patch.includesProtection,
           defaultFee: patch.defaultFee === null ? undefined : patch.defaultFee,
+          vehicleTypes: unsetVehicleTypes ? undefined : vehicleTypes,
           showOnContract: patch.showOnContract,
           sortOrder: patch.sortOrder,
           status: patch.status,
         }),
-        ...(patch.nameAr === null || patch.defaultFee === null
+        ...(patch.nameAr === null || patch.defaultFee === null || unsetVehicleTypes
           ? {
               $unset: {
                 ...(patch.nameAr === null ? { nameAr: 1 } : {}),
                 ...(patch.defaultFee === null ? { defaultFee: 1 } : {}),
+                ...(unsetVehicleTypes ? { vehicleTypes: 1 } : {}),
               },
             }
           : {}),

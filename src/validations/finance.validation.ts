@@ -250,3 +250,10 @@ export type CreateDepositBody = z.infer<typeof createDepositBodySchema>
 export type ApplyDepositBody = z.infer<typeof applyDepositBodySchema>
 export type ReleaseDepositBody = z.infer<typeof releaseDepositBodySchema>
 export type ListDepositsQuery = z.infer<typeof listDepositsQuerySchema>
+
+export const invoicePdfHistoryParamsSchema = z.object({
+  id: objectIdSchema,
+  historyId: objectIdSchema,
+})
+
+export type InvoicePdfHistoryParams = z.infer<typeof invoicePdfHistoryParamsSchema>

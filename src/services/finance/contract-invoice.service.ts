@@ -7,7 +7,11 @@ import {
   listCharges,
   type ContractRecord,
 } from '../../repositories/contracts/contract.repository.js'
-import { listInvoices } from '../../repositories/finance/finance.repository.js'
+import {
+  findInvoiceById,
+  listInvoices,
+  patchInvoiceContractSnapshot,
+} from '../../repositories/finance/finance.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { addMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
@@ -125,7 +129,7 @@ export async function ensureInvoiceOnContractActivation(
       documentDate,
       dueDate,
       chargeIds,
-      notes: `Auto-created on handover for contract ${contract.contractNumber}`,
+      notes: ``,
       contractNumber: contract.contractNumber,
       vehiclePlate: contract.currentPlate ?? vehicle?.plateNumber,
       vehicleName: vehicleDisplayLabel(contract, vehicle),
@@ -162,6 +166,61 @@ export async function ensureInvoiceOnContractActivation(
     })
     return { invoiceId: draft.id, created: true, posted: false, skippedReason: 'auto_post_failed' }
   }
+}
+
+/**
+ * After a contract update: refresh the linked invoice snapshot and regenerate the invoice PDF
+ * (append-only PDF history, same pattern as rental agreement history). Soft-fails.
+ */
+export async function syncInvoiceOnContractUpdate(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  meta: RequestMeta,
+  options?: { reason?: string },
+): Promise<{ invoiceId?: string; updated: boolean }> {
+  const existing = await listInvoices({
+    organizationId: contract.organizationId,
+    contractId: contract.id,
+    skip: 0,
+    take: 1,
+    sort: 'createdAt',
+    order: 'asc',
+  })
+  const invoiceId = existing.items[0]?.id
+  if (!invoiceId) return { updated: false }
+
+  const vehicle = contract.currentVehicleId ? await findVehicleById(contract.currentVehicleId) : null
+  const days = rentalDays(contract.startsAt, contract.endsAt)
+  const charges = (await listCharges(contract.id)).filter((row) => !row.supersededBy)
+  let finesTotal = '0.00'
+  for (const charge of charges) {
+    if (String(charge.kind) === CHARGE_KINDS.FINE_RECOVERY) {
+      finesTotal = addMoney(finesTotal, String(charge.totalAmount ?? '0.00'))
+    }
+  }
+
+  const patched = await patchInvoiceContractSnapshot(invoiceId, {
+    contractNumber: contract.contractNumber,
+    vehiclePlate: contract.currentPlate ?? vehicle?.plateNumber,
+    vehicleName: vehicleDisplayLabel(contract, vehicle),
+    rentalStartsAt: contract.startsAt,
+    rentalEndsAt: contract.endsAt,
+    rentalDays: days,
+    finesTotal,
+  })
+  const invoice = patched ?? (await findInvoiceById(invoiceId))
+  if (!invoice) return { invoiceId, updated: false }
+
+  try {
+    const { generateInvoicePdfDocument } = await import('../pdf/operational-documents.service.js')
+    await generateInvoicePdfDocument(ctx, contract, invoice, meta, {
+      reason: options?.reason ?? 'updated',
+    })
+  } catch {
+    // Contract updates must succeed even if invoice PDF regeneration fails.
+  }
+
+  return { invoiceId, updated: true }
 }
 
 void DEFAULT_TAX_RATE

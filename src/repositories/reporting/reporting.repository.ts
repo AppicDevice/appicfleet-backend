@@ -1,6 +1,6 @@
 import { Types } from 'mongoose'
 import { Booking } from '../../models/booking.model.js'
-import { Contract } from '../../models/contract.model.js'
+import { Contract, ContractCharge } from '../../models/contract.model.js'
 import { Customer } from '../../models/customer.model.js'
 import { Fine, Refund, Toll } from '../../models/charges.model.js'
 import { Invoice, Payment } from '../../models/finance.model.js'
@@ -9,11 +9,14 @@ import { EInvoiceDocument } from '../../models/tax.model.js'
 import { Vehicle } from '../../models/vehicle.model.js'
 import { VehicleAssignment } from '../../models/vehicle-assignment.model.js'
 import { DOC_STATUSES, PAYMENT_STATUSES } from '../../constants/finance.js'
-import { CONTRACT_STATUSES } from '../../constants/contracts.js'
+import { CHARGE_KINDS, CONTRACT_STATUSES } from '../../constants/contracts.js'
 import { UTILIZATION_ELIGIBLE_STATUSES } from '../../constants/reporting.js'
 import { ASSIGNMENT_STATUSES, VEHICLE_STATUSES } from '../../constants/vehicles.js'
 import { toObjectId, toObjectIds } from '../object-id.js'
-import { addMoney, normalizeMoney } from '../../utils/money.js'
+import { addMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
+
+/** Same VAT portion used across contracts/invoices: amount × 5/105. */
+const VAT_PORTION = 5 / 105
 
 export type ScopeFilter = {
   organizationId: string
@@ -1471,4 +1474,471 @@ export async function countNewCustomers(scope: ScopeFilter, from: Date, toExclus
     ...buildScopeMatch(scope),
     createdAt: { $gte: from, $lt: toExclusive },
   })
+}
+
+function detailText(details: Record<string, unknown> | undefined, key: string): string | null {
+  if (!details) return null
+  const value = details[key]
+  if (value == null) return null
+  const text = String(value).trim()
+  return text || null
+}
+
+function detailMoney(details: Record<string, unknown> | undefined, ...keys: string[]): string {
+  if (!details) return '0.00'
+  for (const key of keys) {
+    const raw = details[key]
+    if (raw == null || raw === '') continue
+    const cleaned = String(raw).replace(/,/g, '').trim()
+    if (!/^\d+(\.\d+)?$/.test(cleaned)) continue
+    const amount = normalizeMoney(cleaned)
+    if (amount !== '0.00') return amount
+  }
+  return '0.00'
+}
+
+function detailFlag(details: Record<string, unknown> | undefined, key: string): boolean {
+  if (!details) return false
+  const value = details[key]
+  return value === true || value === 'true' || value === 1 || value === '1'
+}
+
+function moneyNumber(value: string): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 0
+}
+
+function roundMoneyNumber(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0.00'
+  return (Math.round(value * 100) / 100).toFixed(2)
+}
+
+function rentalDayCount(startsAt: Date, endsAt: Date): number {
+  return Math.max(1, Math.ceil((endsAt.getTime() - startsAt.getTime()) / (24 * 60 * 60 * 1000)))
+}
+
+function sumProtectionFees(details: Record<string, unknown> | undefined): string {
+  if (!details) return '0.00'
+  const fees =
+    details.protectionFees && typeof details.protectionFees === 'object'
+      ? (details.protectionFees as Record<string, unknown>)
+      : {}
+  const selected = Array.isArray(details.protection) ? details.protection.map(String) : Object.keys(fees)
+  let total = '0.00'
+  for (const code of selected) {
+    const amount = detailMoney(fees as Record<string, unknown>, code)
+    if (amount !== '0.00') total = addMoney(total, amount)
+  }
+  return total
+}
+
+function sumCustomAddonFees(details: Record<string, unknown> | undefined): string {
+  if (!details?.customAddons || typeof details.customAddons !== 'object') return '0.00'
+  const rows = details.customAddons as Record<string, { enabled?: boolean; fee?: string; qty?: string }>
+  let total = '0.00'
+  for (const row of Object.values(rows)) {
+    if (!row?.enabled) continue
+    const fee = detailMoney(row as unknown as Record<string, unknown>, 'fee')
+    if (fee === '0.00') continue
+    const qty = Math.max(1, Number.parseInt(row.qty || '1', 10) || 1)
+    total = addMoney(total, roundMoneyNumber(moneyNumber(fee) * qty))
+  }
+  return total
+}
+
+function babySeatTotal(details: Record<string, unknown> | undefined): string {
+  const direct = detailMoney(details, 'babySeatCharge')
+  if (direct !== '0.00') return direct
+  if (!detailFlag(details, 'babySeats') && detailMoney(details, 'babySeatFee') === '0.00') return '0.00'
+  const unit = detailMoney(details, 'babySeatFee')
+  const count = Math.max(1, Number(details?.babySeatCount) || 1)
+  return unit === '0.00' ? '0.00' : roundMoneyNumber(moneyNumber(unit) * count)
+}
+
+export type SalesReportRow = {
+  id: string
+  contractNumber: string
+  createdAt: Date
+  source: string | null
+  customerName: string | null
+  vehicleLabel: string | null
+  vehiclePlate: string | null
+  startsAt: Date
+  endsAt: Date
+  days: number
+  rentalType: string | null
+  rent: string
+  deliveryCharge: string
+  collectionCharge: string
+  babySeatCharge: string
+  insurance: string
+  protection: string
+  cardoo: string
+  fuelCharge: string
+  salik: string
+  parkingFee: string
+  darb: string
+  trafficFine: string
+  trafficFineAdmin: string
+  damageCharge: string
+  extraKm: string
+  otherCharges: string
+  addonTotal: string
+  amountWithoutVat: string
+  amountWithVat: string
+  invoiceAmount: string
+  paidAmount: string
+  creditAmount: string
+  salesAgent: string | null
+  staffDriver: string | null
+  currency: string
+  status: string
+}
+
+/**
+ * Rental sales rows for [from, toExclusive) by contract createdAt (sale booking date).
+ * Commercial amounts come from contract.details + posted invoice snapshot when present.
+ */
+export async function listSalesReport(
+  scope: ScopeFilter,
+  filters: {
+    from?: Date
+    toExclusive?: Date
+    status?: string
+    vehicleId?: string
+    search?: string
+    skip: number
+    take: number
+    sort: string
+    order: 'asc' | 'desc'
+  },
+): Promise<{
+  total: number
+  items: SalesReportRow[]
+  summary: {
+    totalWithVat: string
+    totalWithoutVat: string
+    currency: string | null
+    contractCount: number
+  }
+  trend: Array<{ period: string; amount: string }>
+}> {
+  const match: Record<string, unknown> = {
+    ...buildScopeMatch(scope),
+    status: { $nin: [CONTRACT_STATUSES.CANCELLED, CONTRACT_STATUSES.DRAFT] },
+  }
+  if (filters.from || filters.toExclusive) {
+    match.createdAt = {
+      ...(filters.from ? { $gte: filters.from } : {}),
+      ...(filters.toExclusive ? { $lt: filters.toExclusive } : {}),
+    }
+  }
+  if (filters.status) match.status = filters.status.toUpperCase()
+  if (filters.vehicleId) match.currentVehicleId = oid(filters.vehicleId)
+  if (filters.search?.trim()) {
+    const pattern = filters.search.trim()
+    match.$or = [
+      { contractNumber: { $regex: pattern, $options: 'i' } },
+      { 'customerSnapshot.displayName': { $regex: pattern, $options: 'i' } },
+      { currentPlate: { $regex: pattern, $options: 'i' } },
+      { 'details.salesAgentName': { $regex: pattern, $options: 'i' } },
+      { 'details.source': { $regex: pattern, $options: 'i' } },
+    ]
+  }
+
+  const sortField = ['contractNumber', 'createdAt', 'startsAt', 'endsAt', 'status'].includes(filters.sort)
+    ? filters.sort
+    : 'createdAt'
+
+  const [docs, total] = await Promise.all([
+    Contract.find(match)
+      .sort({ [sortField]: filters.order === 'asc' ? 1 : -1 })
+      .skip(filters.skip)
+      .limit(filters.take)
+      .lean(),
+    Contract.countDocuments(match),
+  ])
+
+  const contractIds = docs.map((doc) => doc._id)
+  const [invoices, charges] = await Promise.all([
+    contractIds.length === 0
+      ? Promise.resolve([])
+      : Invoice.find({
+          ...buildScopeMatch(scope),
+          contractId: { $in: contractIds },
+          status: { $in: [DOC_STATUSES.POSTED, DOC_STATUSES.DRAFT] },
+        })
+          .sort({ createdAt: 1 })
+          .lean(),
+    contractIds.length === 0
+      ? Promise.resolve([])
+      : ContractCharge.find({
+          contractId: { $in: contractIds },
+          supersededBy: { $exists: false },
+        }).lean(),
+  ])
+
+  const invoiceByContract = new Map<string, (typeof invoices)[number]>()
+  for (const invoice of invoices) {
+    const key = String(invoice.contractId)
+    const existing = invoiceByContract.get(key)
+    if (!existing || String(invoice.status) === DOC_STATUSES.POSTED) {
+      invoiceByContract.set(key, invoice)
+    }
+  }
+
+  const rentalChargeByContract = new Map<string, string>()
+  for (const charge of charges) {
+    if (String(charge.kind) !== CHARGE_KINDS.RENTAL) continue
+    rentalChargeByContract.set(String(charge.contractId), normalizeMoney(String(charge.totalAmount ?? '0')))
+  }
+
+  const items: SalesReportRow[] = docs.map((doc) => {
+    const details = (doc.details ?? {}) as Record<string, unknown>
+    const startsAt = doc.startsAt as Date
+    const endsAt = doc.endsAt as Date
+    const days =
+      typeof details.rentalDays === 'number' && details.rentalDays > 0
+        ? details.rentalDays
+        : rentalDayCount(startsAt, endsAt)
+    const dailyRate = detailMoney(details, 'dailyRate')
+    const rentFromDetails =
+      detailMoney(details, 'amountOverride', 'netAmount') ||
+      (dailyRate !== '0.00' ? roundMoneyNumber(moneyNumber(dailyRate) * days) : '0.00')
+    const rent =
+      rentFromDetails !== '0.00'
+        ? rentFromDetails
+        : rentalChargeByContract.get(doc._id.toString()) ?? '0.00'
+
+    const deliveryCharge = detailFlag(details, 'deliver')
+      ? detailMoney(details, 'deliveryFee', 'pickupCharge')
+      : detailMoney(details, 'pickupCharge', 'deliveryFee')
+    const collectionCharge = detailMoney(details, 'dropOffCharge')
+    const babySeatCharge = babySeatTotal(details)
+    const insurance = detailFlag(details, 'insurance')
+      ? detailMoney(details, 'insuranceFee', 'insurance')
+      : detailMoney(details, 'insuranceFee')
+    const protection = sumProtectionFees(details)
+    const cardoo =
+      detailFlag(details, 'cardooRent') || detailMoney(details, 'cardooAmount', 'cardooFee') !== '0.00'
+        ? detailMoney(details, 'cardooAmount', 'cardooFee')
+        : '0.00'
+    const fuelCharge = detailMoney(details, 'fuelCharges')
+    const salik = detailMoney(details, 'salik', 'sheetSalik')
+    const parkingFee = detailMoney(details, 'parkingSalik', 'sheetParkingSalik', 'parkingFee')
+    const darb = detailMoney(details, 'darb', 'sheetDarb')
+    const trafficFine = detailMoney(details, 'trafficFines', 'sheetTrafficFines')
+    const trafficFineAdmin = detailMoney(details, 'trafficFineAdminFee')
+    const damageCharge = detailMoney(details, 'damageCharges', 'damage')
+    const extraKm = detailMoney(details, 'extraKmCharges', 'extraKmCharge')
+    const otherCharges = detailMoney(details, 'otherCharges')
+    const customAddons = sumCustomAddonFees(details)
+    const addonTotal = [
+      deliveryCharge,
+      collectionCharge,
+      babySeatCharge,
+      insurance,
+      protection,
+      cardoo,
+      fuelCharge,
+      salik,
+      parkingFee,
+      darb,
+      trafficFine,
+      trafficFineAdmin,
+      damageCharge,
+      extraKm,
+      otherCharges,
+      customAddons,
+    ].reduce((sum, value) => addMoney(sum, value), '0.00')
+
+    const discount = detailMoney(details, 'discount')
+    let commercial = addMoney(rent, addonTotal)
+    if (discount !== '0.00') {
+      try {
+        commercial = subtractMoney(commercial, discount, true)
+      } catch {
+        /* keep commercial */
+      }
+    }
+    if (moneyNumber(commercial) < 0) commercial = '0.00'
+
+    const invoice = invoiceByContract.get(doc._id.toString())
+    const addVat = detailFlag(details, 'addVat')
+    const containsVat = detailFlag(details, 'amountContainsVat')
+    let amountWithVat = commercial
+    let amountWithoutVat = commercial
+    if (invoice) {
+      amountWithVat = normalizeMoney(String(invoice.totalAmount ?? commercial))
+      amountWithoutVat = normalizeMoney(
+        String(invoice.taxableAmount || invoice.subtotal || commercial),
+      )
+    } else if (containsVat) {
+      const vat = roundMoneyNumber(moneyNumber(commercial) * VAT_PORTION)
+      amountWithVat = commercial
+      try {
+        amountWithoutVat = subtractMoney(commercial, vat, true)
+      } catch {
+        amountWithoutVat = roundMoneyNumber(moneyNumber(commercial) - moneyNumber(vat))
+      }
+    } else if (addVat) {
+      const vat = roundMoneyNumber(moneyNumber(commercial) * VAT_PORTION)
+      amountWithoutVat = commercial
+      amountWithVat = addMoney(commercial, vat)
+    }
+
+    const plate = doc.currentPlate ? String(doc.currentPlate) : null
+    const vehicleName = doc.currentVehicleName ? String(doc.currentVehicleName) : null
+    const vehicleLabel = vehicleName
+      ? plate
+        ? `${vehicleName} (${plate})`
+        : vehicleName
+      : plate
+
+    return {
+      id: doc._id.toString(),
+      contractNumber: String(doc.contractNumber),
+      createdAt: doc.createdAt as Date,
+      source: detailText(details, 'source'),
+      customerName: doc.customerSnapshot?.displayName
+        ? String(doc.customerSnapshot.displayName)
+        : detailText(details, 'custName'),
+      vehicleLabel,
+      vehiclePlate: plate,
+      startsAt,
+      endsAt,
+      days,
+      rentalType: detailText(details, 'rentalPeriod') || String(doc.type || ''),
+      rent,
+      deliveryCharge,
+      collectionCharge,
+      babySeatCharge,
+      insurance,
+      protection,
+      cardoo,
+      fuelCharge,
+      salik,
+      parkingFee,
+      darb,
+      trafficFine,
+      trafficFineAdmin,
+      damageCharge,
+      extraKm,
+      otherCharges: addMoney(otherCharges, customAddons),
+      addonTotal,
+      amountWithoutVat,
+      amountWithVat,
+      invoiceAmount: invoice ? normalizeMoney(String(invoice.totalAmount ?? '0')) : amountWithVat,
+      paidAmount: invoice
+        ? normalizeMoney(String(invoice.paidAmount ?? '0'))
+        : detailMoney(details, 'paidTotal', 'advancePaid'),
+      creditAmount: invoice ? normalizeMoney(String(invoice.creditedAmount ?? '0')) : '0.00',
+      salesAgent: detailText(details, 'salesAgentName'),
+      staffDriver: detailText(details, 'staffDriverName') || detailText(details, 'driverName'),
+      currency: String(doc.currency || invoice?.currency || details.currency || 'AED'),
+      status: String(doc.status),
+    }
+  })
+
+  // Summary over the full filtered set (not only the current page).
+  const summaryAgg = await Contract.aggregate([
+    { $match: match },
+    { $project: { _id: 1, createdAt: 1, currency: 1, details: 1, startsAt: 1, endsAt: 1 } },
+  ])
+  const allIds = summaryAgg.map((row) => row._id)
+  const summaryInvoices =
+    allIds.length === 0
+      ? []
+      : await Invoice.find({
+          ...buildScopeMatch(scope),
+          contractId: { $in: allIds },
+          status: DOC_STATUSES.POSTED,
+        }).lean()
+  const postedByContract = new Map(summaryInvoices.map((row) => [String(row.contractId), row]))
+
+  let totalWithVat = '0.00'
+  let totalWithoutVat = '0.00'
+  let currency: string | null = null
+  const trendMap = new Map<string, number>()
+
+  for (const row of summaryAgg) {
+    const details = (row.details ?? {}) as Record<string, unknown>
+    const invoice = postedByContract.get(String(row._id))
+    const days =
+      typeof details.rentalDays === 'number' && details.rentalDays > 0
+        ? details.rentalDays
+        : rentalDayCount(row.startsAt as Date, row.endsAt as Date)
+    const dailyRate = detailMoney(details, 'dailyRate')
+    const rent =
+      detailMoney(details, 'amountOverride', 'netAmount') !== '0.00'
+        ? detailMoney(details, 'amountOverride', 'netAmount')
+        : dailyRate !== '0.00'
+          ? roundMoneyNumber(moneyNumber(dailyRate) * days)
+          : '0.00'
+    const addonBits = [
+      detailMoney(details, 'deliveryFee', 'pickupCharge'),
+      detailMoney(details, 'dropOffCharge'),
+      babySeatTotal(details),
+      detailMoney(details, 'insuranceFee'),
+      sumProtectionFees(details),
+      detailMoney(details, 'cardooAmount', 'cardooFee'),
+      detailMoney(details, 'fuelCharges'),
+      detailMoney(details, 'salik', 'sheetSalik'),
+      detailMoney(details, 'parkingSalik', 'sheetParkingSalik', 'parkingFee'),
+      detailMoney(details, 'darb', 'sheetDarb'),
+      detailMoney(details, 'trafficFines', 'sheetTrafficFines'),
+      detailMoney(details, 'trafficFineAdminFee'),
+      detailMoney(details, 'damageCharges', 'damage'),
+      detailMoney(details, 'extraKmCharges', 'extraKmCharge'),
+      detailMoney(details, 'otherCharges'),
+      sumCustomAddonFees(details),
+    ]
+    let commercial = addonBits.reduce((sum, value) => addMoney(sum, value), rent)
+    const discount = detailMoney(details, 'discount')
+    if (discount !== '0.00') {
+      try {
+        commercial = subtractMoney(commercial, discount, true)
+      } catch {
+        /* ignore */
+      }
+    }
+
+    let withVat = commercial
+    let withoutVat = commercial
+    if (invoice) {
+      withVat = normalizeMoney(String(invoice.totalAmount ?? commercial))
+      withoutVat = normalizeMoney(String(invoice.taxableAmount || invoice.subtotal || commercial))
+      currency = currency || (invoice.currency ? String(invoice.currency) : null)
+    } else if (detailFlag(details, 'amountContainsVat')) {
+      const vat = roundMoneyNumber(moneyNumber(commercial) * VAT_PORTION)
+      withVat = commercial
+      withoutVat = roundMoneyNumber(Math.max(0, moneyNumber(commercial) - moneyNumber(vat)))
+    } else if (detailFlag(details, 'addVat')) {
+      const vat = roundMoneyNumber(moneyNumber(commercial) * VAT_PORTION)
+      withoutVat = commercial
+      withVat = addMoney(commercial, vat)
+    }
+    currency = currency || (row.currency ? String(row.currency) : null) || 'AED'
+    totalWithVat = addMoney(totalWithVat, withVat)
+    totalWithoutVat = addMoney(totalWithoutVat, withoutVat)
+
+    const dayKey = (row.createdAt as Date).toISOString().slice(0, 10)
+    trendMap.set(dayKey, (trendMap.get(dayKey) ?? 0) + moneyNumber(withVat))
+  }
+
+  const trend = [...trendMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([period, amount]) => ({ period, amount: roundMoneyNumber(amount) }))
+
+  return {
+    total,
+    items,
+    summary: {
+      totalWithVat,
+      totalWithoutVat,
+      currency,
+      contractCount: total,
+    },
+    trend,
+  }
 }

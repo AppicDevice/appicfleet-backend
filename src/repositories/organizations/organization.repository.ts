@@ -6,11 +6,35 @@ import { Organization } from '../../models/organization.model.js'
 import { escapeRegex, omitUndefined, toObjectId } from '../object-id.js'
 
 export type OrganizationPdfBranding = {
+  letterheadImageStorageKey?: string
+  letterheadImageMimeType?: string
+  /** Legacy header — treated as letterhead when letterhead is empty. */
   headerImageStorageKey?: string
   headerImageMimeType?: string
   footerImageStorageKey?: string
   footerImageMimeType?: string
   termsAndConditions?: string
+}
+
+/** Resolved letterhead storage (letterhead first, then legacy header). */
+export function resolveLetterheadStorage(branding?: OrganizationPdfBranding | null): {
+  storageKey?: string
+  mimeType?: string
+} {
+  if (!branding) return {}
+  if (branding.letterheadImageStorageKey) {
+    return {
+      storageKey: branding.letterheadImageStorageKey,
+      mimeType: branding.letterheadImageMimeType,
+    }
+  }
+  if (branding.headerImageStorageKey) {
+    return {
+      storageKey: branding.headerImageStorageKey,
+      mimeType: branding.headerImageMimeType,
+    }
+  }
+  return {}
 }
 
 export type OrganizationRecord = {
@@ -29,6 +53,8 @@ type PersistableOrganization = {
   code: string
   status: string
   pdfBranding?: {
+    letterheadImageStorageKey?: string | null
+    letterheadImageMimeType?: string | null
     headerImageStorageKey?: string | null
     headerImageMimeType?: string | null
     footerImageStorageKey?: string | null
@@ -44,6 +70,8 @@ function toPdfBranding(
 ): OrganizationPdfBranding | undefined {
   if (!value) return undefined
   const branding: OrganizationPdfBranding = {
+    letterheadImageStorageKey: value.letterheadImageStorageKey?.trim() || undefined,
+    letterheadImageMimeType: value.letterheadImageMimeType?.trim() || undefined,
     headerImageStorageKey: value.headerImageStorageKey?.trim() || undefined,
     headerImageMimeType: value.headerImageMimeType?.trim() || undefined,
     footerImageStorageKey: value.footerImageStorageKey?.trim() || undefined,
@@ -51,6 +79,7 @@ function toPdfBranding(
     termsAndConditions: value.termsAndConditions?.trim() || undefined,
   }
   if (
+    !branding.letterheadImageStorageKey &&
     !branding.headerImageStorageKey &&
     !branding.footerImageStorageKey &&
     !branding.termsAndConditions

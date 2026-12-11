@@ -49,6 +49,7 @@ export type AddonResource = {
   liabilityKind: 'none' | 'waiver' | 'security_deposit'
   includesProtection: boolean
   defaultFee?: number
+  vehicleTypes: string[]
   showOnContract: boolean
   sortOrder: number
   isSystem: boolean
@@ -69,6 +70,7 @@ function toResource(addon: AddonRecord): AddonResource {
     liabilityKind: toPublicEnum(addon.liabilityKind) as AddonResource['liabilityKind'],
     includesProtection: addon.includesProtection,
     defaultFee: addon.defaultFee,
+    vehicleTypes: addon.vehicleTypes,
     showOnContract: addon.showOnContract,
     sortOrder: addon.sortOrder,
     isSystem: addon.isSystem,
@@ -204,6 +206,7 @@ export async function addAddon(
       includesProtection:
         category === ADDON_CATEGORIES.EXTRA ? Boolean(input.includesProtection) : false,
       defaultFee: input.defaultFee,
+      vehicleTypes: input.vehicleTypes,
       showOnContract: input.showOnContract ?? true,
       sortOrder: input.sortOrder ?? 200,
       isSystem: false,
@@ -257,6 +260,7 @@ export async function changeAddon(
     includesProtection:
       category === ADDON_CATEGORIES.EXTRA ? input.includesProtection : false,
     defaultFee: input.defaultFee,
+    vehicleTypes: input.vehicleTypes,
     showOnContract: input.showOnContract,
     sortOrder: input.sortOrder,
     status: input.status ? toEntityStatus(input.status) : undefined,

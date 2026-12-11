@@ -9,6 +9,7 @@ import {
   getMaintenanceReport,
   getPaymentReport,
   getRefundsReport,
+  getSalesReport,
   getVehicleReport,
 } from './report.service.js'
 
@@ -22,6 +23,7 @@ export type ReportExportKind =
   | 'maintenance'
   | 'fines'
   | 'refunds'
+  | 'sales'
 
 function csvEscape(value: unknown): string {
   const text = value == null ? '' : String(value)
@@ -209,6 +211,35 @@ export async function exportReportCsv(
       ]
       return {
         filename: 'refunds-report.csv',
+        contentType: 'text/csv; charset=utf-8',
+        body: toCsv(headers, data.items as Array<Record<string, unknown>>),
+      }
+    }
+    case 'sales': {
+      const data = await getSalesReport(ctx, pageQuery as never)
+      const headers = [
+        'contractNumber',
+        'createdAt',
+        'source',
+        'customerName',
+        'vehicleLabel',
+        'startsAt',
+        'endsAt',
+        'days',
+        'rent',
+        'addonTotal',
+        'amountWithoutVat',
+        'amountWithVat',
+        'invoiceAmount',
+        'paidAmount',
+        'creditAmount',
+        'salesAgent',
+        'staffDriver',
+        'currency',
+        'status',
+      ]
+      return {
+        filename: 'sales-report.csv',
         contentType: 'text/csv; charset=utf-8',
         body: toCsv(headers, data.items as Array<Record<string, unknown>>),
       }

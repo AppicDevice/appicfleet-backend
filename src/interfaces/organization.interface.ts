@@ -1,10 +1,16 @@
 import type { EntityStatus } from '../constants/roles.js'
 
-/** Per-organization PDF letterhead images + terms (optional header/footer). */
+/** Per-organization PDF letterhead + terms. */
 export interface IOrganizationPdfBranding {
+  letterheadImageStorageKey?: string
+  letterheadImageMimeType?: string
+  /** @deprecated Legacy; read as letterhead fallback until migrated. */
   headerImageStorageKey?: string
+  /** @deprecated Legacy; read as letterhead fallback until migrated. */
   headerImageMimeType?: string
+  /** @deprecated Legacy footer images are no longer used on PDFs. */
   footerImageStorageKey?: string
+  /** @deprecated Legacy footer images are no longer used on PDFs. */
   footerImageMimeType?: string
   /** Organization terms & conditions shown on the contract PDF (next page). */
   termsAndConditions?: string

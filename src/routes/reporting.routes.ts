@@ -17,6 +17,7 @@ import {
   refundsReportHandler,
   reportsOverviewHandler,
   revenueTrendHandler,
+  salesReportHandler,
   vatReportHandler,
   vehicleReportHandler,
 } from '../controllers/reporting/reporting.controller.js'
@@ -36,6 +37,7 @@ import {
   refundsReportQuerySchema,
   reportScopeQuerySchema,
   revenueTrendQuerySchema,
+  salesReportQuerySchema,
   utilizationReportQuerySchema,
   vatReportQuerySchema,
   vehicleReportQuerySchema,
@@ -91,6 +93,13 @@ reportingRouter.get(
   requirePermission(PERMISSIONS.REPORTS_OPERATIONAL),
   validate({ query: contractReportQuerySchema }),
   contractReportHandler,
+)
+
+reportingRouter.get(
+  '/reports/sales',
+  requirePermission(PERMISSIONS.REPORTS_FINANCIAL),
+  validate({ query: salesReportQuerySchema }),
+  salesReportHandler,
 )
 
 reportingRouter.get(

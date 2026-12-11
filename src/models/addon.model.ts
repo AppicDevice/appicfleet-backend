@@ -28,6 +28,18 @@ const contractAddonSchema = new Schema<IContractAddon>(
     },
     includesProtection: { type: Boolean, required: true, default: false },
     defaultFee: { type: Number, min: 0 },
+    vehicleTypes: {
+      type: [String],
+      default: undefined,
+      validate: {
+        validator(value: unknown) {
+          if (value == null) return true
+          if (!Array.isArray(value)) return false
+          return value.every((row) => typeof row === 'string' && row.trim().length > 0 && row.trim().length <= 60)
+        },
+        message: 'vehicleTypes must be an array of short type names',
+      },
+    },
     showOnContract: { type: Boolean, required: true, default: true },
     sortOrder: { type: Number, required: true, default: 100 },
     isSystem: { type: Boolean, required: true, default: false },

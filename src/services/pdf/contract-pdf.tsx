@@ -1,7 +1,31 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import React from 'react'
 import { Document, Image, Page, StyleSheet, Text, View } from '@react-pdf/renderer'
-import { PDF_CONTENT_INSET, PdfFooter, PdfHeader } from './document-shell.js'
+import {
+  normalizeDamageDirection,
+  normalizeDamagePartKey,
+  PDF_DAMAGE_HOTSPOTS,
+  PDF_DAMAGE_VIEWBOX,
+  type PdfDamagePartKey,
+} from './damage-hotspots.js'
+import {
+  PDF_CONTENT_INSET,
+  PdfFooter,
+  PdfHeader,
+  contentStyle,
+  pageStyle,
+} from './document-shell.js'
 import type { PdfBranding } from './pdf-branding.js'
+
+const carMapPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../assets/car-map.png',
+)
+const carMapSrc = fs.existsSync(carMapPath)
+  ? `data:image/png;base64,${fs.readFileSync(carMapPath).toString('base64')}`
+  : undefined
 
 const colors = {
   navy: '#0B2C5A',
@@ -14,6 +38,8 @@ const colors = {
   white: '#FFFFFF',
   fuelTrack: '#C5D8EC',
   fuelFill: '#2F6FED',
+  damageMark: 'rgba(220, 38, 38, 0.48)',
+  signatureLine: '#94A3B8',
 }
 
 const s = StyleSheet.create({
@@ -24,6 +50,7 @@ const s = StyleSheet.create({
     fontSize: 9,
     fontFamily: 'Helvetica',
     color: colors.ink,
+    backgroundColor: 'transparent',
   },
   content: {
     paddingTop: 12,
@@ -33,19 +60,19 @@ const s = StyleSheet.create({
   meta: {
     fontSize: 8,
     color: colors.muted,
-    marginBottom: 10,
+    marginBottom: 6,
   },
   twinRow: {
     flexDirection: 'row',
     gap: 10,
-    marginBottom: 10,
+    marginBottom: 8,
   },
   halfCard: {
     width: '49%',
   },
   fullCard: {
     width: '100%',
-    marginBottom: 10,
+    marginBottom: 8,
   },
   card: {
     borderWidth: 1,
@@ -75,7 +102,7 @@ const s = StyleSheet.create({
     color: colors.navy,
   },
   headerTitle: {
-    color: colors.white,
+    color: '#FFFFFF',
     fontSize: 11,
     fontFamily: 'Helvetica-Bold',
   },
@@ -205,7 +232,7 @@ const s = StyleSheet.create({
     paddingVertical: 8,
   },
   tripTabChar: {
-    color: colors.white,
+    color: '#FFFFFF',
     fontSize: 9,
     fontFamily: 'Helvetica-Bold',
     lineHeight: 1.15,
@@ -238,7 +265,7 @@ const s = StyleSheet.create({
     borderBottomColor: colors.line,
   },
   chargeHeaderText: {
-    color: colors.white,
+    color: '#FFFFFF',
     fontSize: 8,
     fontFamily: 'Helvetica-Bold',
     paddingVertical: 6,
@@ -372,6 +399,71 @@ const s = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.line,
   },
+  termsPreviewNote: {
+    fontSize: 8,
+    color: colors.muted,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    fontFamily: 'Helvetica-Oblique',
+  },
+  conditionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 8,
+    justifyContent: 'space-between',
+  },
+  conditionHalf: {
+    width: '49%',
+    alignItems: 'center',
+  },
+  conditionTitle: {
+    fontSize: 11,
+    fontFamily: 'Helvetica-Bold',
+    color: colors.navy,
+    textAlign: 'center',
+    marginBottom: 4,
+  },
+  conditionFrame: {
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 6,
+    overflow: 'hidden',
+    backgroundColor: colors.rowAlt,
+    position: 'relative',
+  },
+  conditionEmpty: {
+    padding: 16,
+    fontSize: 8,
+    color: colors.muted,
+    textAlign: 'center',
+  },
+  signatureRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 8,
+    marginBottom: 0,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+  },
+  signatureBlock: {
+    width: '32%',
+    alignItems: 'center',
+  },
+  signatureLine: {
+    width: '100%',
+    borderBottomWidth: 1,
+    borderBottomColor: colors.signatureLine,
+    borderStyle: 'dashed',
+    marginBottom: 6,
+    minHeight: 32,
+  },
+  signatureLabel: {
+    fontSize: 9,
+    fontFamily: 'Helvetica-Bold',
+    color: colors.ink,
+    textAlign: 'center',
+  },
 })
 
 export type ContractPdfCharge = {
@@ -399,7 +491,11 @@ export type ContractPdfChargesSummary = {
 
 export type ContractPdfDamage = {
   direction: string
+  /** Raw enum key: in | out */
+  directionKey?: string
   partType: string
+  /** Raw enum key: front_bumper, door_fl, … */
+  partKey?: string
   description: string
 }
 
@@ -666,9 +762,9 @@ function ContractDetailsPage({ branding, data }: { branding: PdfBranding; data: 
   const { hirer, driver, vehicle } = data
 
   return (
-    <Page size="A4" style={s.page}>
+    <Page size="A4" style={pageStyle(branding)} wrap={false}>
       <PdfHeader branding={branding} />
-      <View style={s.content}>
+      <View style={contentStyle(branding)}>
         <Text style={s.meta}>
           {data.contractNumber} · {data.status} · {data.type}
         </Text>
@@ -749,117 +845,273 @@ function ContractDetailsPage({ branding, data }: { branding: PdfBranding; data: 
           </View>
         </DetailCard>
 
-        <DetailCard title="Charges Details" mark="$" style={s.fullCard}>
-          {charges.length ? (
-            <>
-              <View style={s.chargeHeader}>
-                <Text style={[s.chargeHeaderText, s.colKind]}>Kind</Text>
-                <Text style={[s.chargeHeaderText, s.colDays]}>Days</Text>
-                <Text style={[s.chargeHeaderText, s.colUnit]}>Unit</Text>
-                <Text style={[s.chargeHeaderText, s.colTotal, s.chargeCellLast]}>Total</Text>
-              </View>
-              {charges.map((charge, index) => (
-                <View
-                  key={`charge-${index}`}
-                  style={[s.chargeRow, index % 2 === 1 ? s.chargeRowAlt : {}]}
-                >
-                  <Text style={[s.chargeCell, s.chargeCellBold, s.colKind]}>
-                    {charge.kind}
-                    {charge.rateType ? ` (${charge.rateType})` : ''}
-                  </Text>
-                  <Text style={[s.chargeCell, s.colDays]}>{String(charge.quantityDays ?? '')}</Text>
-                  <Text style={[s.chargeCell, s.colUnit]}>
-                    {charge.currency} {charge.unitAmount ?? ''}
-                  </Text>
-                  <Text style={[s.chargeCell, s.chargeCellBold, s.colTotal, s.chargeCellLast]}>
-                    {charge.currency} {charge.totalAmount}
+        <View style={s.twinRow} wrap={false}>
+          <DetailCard title="Charges Details" mark="$" style={s.halfCard}>
+            {charges.length ? (
+              <>
+                <View style={s.chargeHeader}>
+                  <Text style={[s.chargeHeaderText, { width: '55%' }]}>Kind</Text>
+                  <Text style={[s.chargeHeaderText, { width: '45%', textAlign: 'right' }]}>
+                    Total
                   </Text>
                 </View>
-              ))}
-            </>
-          ) : (
-            <Text style={s.emptyText}>No charges recorded.</Text>
-          )}
+                {charges.slice(0, 4).map((charge, index) => (
+                  <View
+                    key={`charge-${index}`}
+                    style={[s.chargeRow, index % 2 === 1 ? s.chargeRowAlt : {}]}
+                  >
+                    <Text style={[s.chargeCell, s.chargeCellBold, { width: '55%' }]}>
+                      {charge.kind}
+                      {charge.rateType ? ` (${charge.rateType})` : ''}
+                    </Text>
+                    <Text
+                      style={[
+                        s.chargeCell,
+                        s.chargeCellBold,
+                        s.chargeCellLast,
+                        { width: '45%', textAlign: 'right' },
+                      ]}
+                    >
+                      {charge.currency} {charge.totalAmount}
+                    </Text>
+                  </View>
+                ))}
+              </>
+            ) : (
+              <Text style={s.emptyText}>No charges recorded.</Text>
+            )}
 
-          {summary ? (
-            <View style={s.summaryBlock}>
-              {summary.netAmount ? (
+            {summary ? (
+              <View style={s.summaryBlock}>
+                {summary.netAmount ? (
+                  <SummaryRow
+                    label="Subtotal"
+                    value={moneyLabel(summaryCurrency, summary.netAmount)}
+                  />
+                ) : null}
                 <SummaryRow
-                  label="Subtotal"
-                  value={moneyLabel(summaryCurrency, summary.netAmount)}
+                  label="Tax / VAT"
+                  value={moneyLabel(summaryCurrency, summary.taxAmount || '0.00')}
                 />
-              ) : null}
-              <SummaryRow
-                label="Tax / VAT"
-                value={moneyLabel(summaryCurrency, summary.taxAmount || '0.00')}
-              />
-              {summary.grandTotal ? (
+                {summary.grandTotal ? (
+                  <SummaryRow
+                    label="Grand Total"
+                    value={moneyLabel(summaryCurrency, summary.grandTotal)}
+                    strong
+                  />
+                ) : null}
                 <SummaryRow
-                  label="Grand Total"
-                  value={moneyLabel(summaryCurrency, summary.grandTotal)}
+                  label="Advance Received"
+                  value={moneyLabel(summaryCurrency, summary.advanceReceived || '0.00')}
+                />
+                <SummaryRow
+                  label="Deposit"
+                  value={moneyLabel(summaryCurrency, summary.deposit || '0.00')}
+                />
+                <SummaryRow
+                  label="Balance"
+                  value={moneyLabel(summaryCurrency, summary.balanceDue || '0.00')}
                   strong
+                  last
                 />
-              ) : null}
-              <SummaryRow
-                label="Advance Received"
-                value={moneyLabel(summaryCurrency, summary.advanceReceived || '0.00')}
-              />
-              <SummaryRow
-                label="Deposit"
-                value={moneyLabel(summaryCurrency, summary.deposit || '0.00')}
-              />
-              {summary.paidTotal ? (
-                <SummaryRow
-                  label="Paid Total"
-                  value={moneyLabel(summaryCurrency, summary.paidTotal)}
-                />
-              ) : null}
-              <SummaryRow
-                label="Balance"
-                value={moneyLabel(summaryCurrency, summary.balanceDue || '0.00')}
-                strong
-                last
-              />
-            </View>
-          ) : null}
-        </DetailCard>
+              </View>
+            ) : null}
+          </DetailCard>
+
+          <TermsPreviewCard branding={branding} style={s.halfCard} />
+        </View>
+
+        <View style={s.signatureRow} wrap={false}>
+          <SignatureBlock label="Sign of Hirer" />
+          <SignatureBlock label="Sign of Driver" />
+          <SignatureBlock label="Sign of Employee" />
+        </View>
       </View>
       <PdfFooter branding={branding} />
     </Page>
   )
 }
 
-function DamageDetailsPage({
+function splitTerms(branding: PdfBranding) {
+  return (branding.termsAndConditions ?? '')
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+}
+
+function truncateTermsLine(value: string, max = 140) {
+  const trimmed = value.trim()
+  if (trimmed.length <= max) return trimmed
+  return `${trimmed.slice(0, max - 1).trimEnd()}…`
+}
+
+function TermsPreviewCard({
+  branding,
+  style,
+}: {
+  branding: PdfBranding
+  style?: object
+}) {
+  const paragraphs = splitTerms(branding)
+  const preview = paragraphs.slice(0, 3)
+  const hasMore = paragraphs.length > preview.length
+
+  return (
+    <DetailCard title="Terms and Conditions" mark="T" style={style ?? s.fullCard}>
+      <View style={s.termsBody}>
+        {preview.length ? (
+          <>
+            {preview.map((paragraph, index) => (
+              <Text key={`terms-preview-${index}`} style={s.termsParagraph}>
+                {`${index + 1}. ${truncateTermsLine(paragraph)}`}
+              </Text>
+            ))}
+            <Text style={[s.termsPreviewNote, { borderBottomWidth: 0 }]}>
+              {hasMore
+                ? 'Full terms continue on a following page.'
+                : 'Full terms are listed above.'}
+            </Text>
+          </>
+        ) : (
+          <Text style={s.emptyText}>No terms configured for this organization.</Text>
+        )}
+      </View>
+    </DetailCard>
+  )
+}
+
+function markedPartsForDirection(
+  damages: ContractPdfDamage[],
+  direction: 'in' | 'out',
+): Set<PdfDamagePartKey> {
+  const marked = new Set<PdfDamagePartKey>()
+  for (const damage of damages) {
+    const dir =
+      normalizeDamageDirection(damage.directionKey ?? '') ||
+      normalizeDamageDirection(damage.direction)
+    if (dir !== direction) continue
+    const part =
+      normalizeDamagePartKey(damage.partKey ?? '') || normalizeDamagePartKey(damage.partType)
+    if (part) marked.add(part)
+  }
+  return marked
+}
+
+/** Keep OUT/IN maps at car-map.png aspect (828×513) so hotspot pt math matches the bitmap. */
+const CONDITION_MAP_WIDTH = 248
+const CONDITION_MAP_HEIGHT = Math.round(
+  (CONDITION_MAP_WIDTH * PDF_DAMAGE_VIEWBOX.height) / PDF_DAMAGE_VIEWBOX.width,
+)
+
+function ConditionMap({
+  title,
+  marked,
+}: {
+  title: string
+  marked: Set<PdfDamagePartKey>
+}) {
+  const { width: vbW, height: vbH } = PDF_DAMAGE_VIEWBOX
+  return (
+    <View style={s.conditionHalf}>
+      <Text style={s.conditionTitle}>{title}</Text>
+      <View
+        style={[
+          s.conditionFrame,
+          { width: CONDITION_MAP_WIDTH, height: CONDITION_MAP_HEIGHT },
+        ]}
+      >
+        {carMapSrc ? (
+          <>
+            <Image
+              src={carMapSrc}
+              style={{ width: CONDITION_MAP_WIDTH, height: CONDITION_MAP_HEIGHT }}
+            />
+            {PDF_DAMAGE_HOTSPOTS.filter((spot) => marked.has(spot.partType)).map((spot) => (
+              <View
+                key={`${title}-${spot.partType}`}
+                style={{
+                  position: 'absolute',
+                  left: (spot.x / vbW) * CONDITION_MAP_WIDTH,
+                  top: (spot.y / vbH) * CONDITION_MAP_HEIGHT,
+                  width: (spot.width / vbW) * CONDITION_MAP_WIDTH,
+                  height: (spot.height / vbH) * CONDITION_MAP_HEIGHT,
+                  backgroundColor: colors.damageMark,
+                  borderRadius: spot.shape === 'circle' ? 999 : 2,
+                }}
+              />
+            ))}
+          </>
+        ) : (
+          <Text style={s.conditionEmpty}>Vehicle diagram unavailable.</Text>
+        )}
+      </View>
+    </View>
+  )
+}
+
+function SignatureBlock({ label }: { label: string }) {
+  return (
+    <View style={s.signatureBlock}>
+      <View style={s.signatureLine} />
+      <Text style={s.signatureLabel}>{label}</Text>
+    </View>
+  )
+}
+
+/** Page 2: OUT/IN condition diagrams + damage list. */
+function ConditionAndDamagePage({
   branding,
   damages,
 }: {
   branding: PdfBranding
   damages: ContractPdfDamage[]
 }) {
+  const outMarked = markedPartsForDirection(damages, 'out')
+  const inMarked = markedPartsForDirection(damages, 'in')
+
   return (
-    <Page size="A4" style={s.page}>
+    <Page size="A4" style={pageStyle(branding)} wrap={false}>
       <PdfHeader branding={branding} />
-      <View style={s.content}>
-        <DetailCard title="Damage Details" mark="X" style={s.fullCard}>
-          <View style={s.damageHeader}>
-            <Text style={[s.chargeHeaderText, s.colDirection]}>Direction</Text>
-            <Text style={[s.chargeHeaderText, s.colPart]}>Part</Text>
-            <Text style={[s.chargeHeaderText, s.colDesc, s.chargeCellLast]}>Description</Text>
-          </View>
-          {damages.map((damage, index) => (
-            <View
-              key={`damage-${index}`}
-              style={[s.damageRow, index % 2 === 1 ? s.damageRowAlt : {}]}
-            >
-              <Text style={[s.chargeCell, s.chargeCellBold, s.colDirection]}>
-                {damage.direction}
-              </Text>
-              <Text style={[s.chargeCell, s.colPart]}>{damage.partType}</Text>
-              <Text style={[s.chargeCell, s.colDesc, s.chargeCellLast]}>
-                {damage.description}
-              </Text>
+      <View style={contentStyle(branding)}>
+        <DetailCard title="Vehicle Condition (OUT / IN)" mark="C" style={s.fullCard}>
+          <View style={{ padding: 8, backgroundColor: colors.row }}>
+            <View style={s.conditionRow} wrap={false}>
+              <ConditionMap title="OUT" marked={outMarked} />
+              <ConditionMap title="IN" marked={inMarked} />
             </View>
-          ))}
+            <Text style={{ fontSize: 8, color: colors.muted, marginBottom: 2 }}>
+              Damaged parts are highlighted in red on each diagram.
+            </Text>
+          </View>
+        </DetailCard>
+
+        <DetailCard title="Damage Details" mark="X" style={s.fullCard}>
+          {damages.length ? (
+            <>
+              <View style={s.damageHeader}>
+                <Text style={[s.chargeHeaderText, s.colDirection]}>Direction</Text>
+                <Text style={[s.chargeHeaderText, s.colPart]}>Part</Text>
+                <Text style={[s.chargeHeaderText, s.colDesc, s.chargeCellLast]}>Description</Text>
+              </View>
+              {damages.map((damage, index) => (
+                <View
+                  key={`damage-${index}`}
+                  style={[s.damageRow, index % 2 === 1 ? s.damageRowAlt : {}]}
+                  wrap={false}
+                >
+                  <Text style={[s.chargeCell, s.chargeCellBold, s.colDirection]}>
+                    {damage.direction}
+                  </Text>
+                  <Text style={[s.chargeCell, s.colPart]}>{damage.partType}</Text>
+                  <Text style={[s.chargeCell, s.colDesc, s.chargeCellLast]}>
+                    {damage.description}
+                  </Text>
+                </View>
+              ))}
+            </>
+          ) : (
+            <Text style={s.emptyText}>No damage recorded.</Text>
+          )}
         </DetailCard>
       </View>
       <PdfFooter branding={branding} />
@@ -868,15 +1120,12 @@ function DamageDetailsPage({
 }
 
 function TermsAndConditionsPage({ branding }: { branding: PdfBranding }) {
-  const paragraphs = (branding.termsAndConditions ?? '')
-    .split(/\n+/)
-    .map((line) => line.trim())
-    .filter(Boolean)
+  const paragraphs = splitTerms(branding)
 
   return (
-    <Page size="A4" style={s.page}>
+    <Page size="A4" style={pageStyle(branding)}>
       <PdfHeader branding={branding} />
-      <View style={s.content}>
+      <View style={contentStyle(branding)}>
         <DetailCard title="Terms and Conditions" mark="T" style={s.fullCard}>
           <View style={s.termsBody}>
             {paragraphs.length ? (
@@ -921,9 +1170,9 @@ function AttachmentsPages({
   return (
     <>
       {pages.map((pageItems, pageIndex) => (
-        <Page key={`attachments-${pageIndex}`} size="A4" style={s.page}>
+        <Page key={`attachments-${pageIndex}`} size="A4" style={pageStyle(branding)}>
           <PdfHeader branding={branding} />
-          <View style={s.content}>
+          <View style={contentStyle(branding)}>
             <DetailCard
               title={
                 pages.length > 1
@@ -962,8 +1211,10 @@ export function ContractPdfDocument({
   const attachments = data.attachments ?? []
   return (
     <Document>
+      {/* Page 1: Hirer, Driver, Vehicle, Charges, Terms preview, signatures */}
       <ContractDetailsPage branding={branding} data={data} />
-      {damages.length ? <DamageDetailsPage branding={branding} damages={damages} /> : null}
+      {/* Page 2: OUT/IN condition maps + damage details */}
+      <ConditionAndDamagePage branding={branding} damages={damages} />
       {hasTerms ? <TermsAndConditionsPage branding={branding} /> : null}
       {attachments.length ? <AttachmentsPages branding={branding} attachments={attachments} /> : null}
     </Document>

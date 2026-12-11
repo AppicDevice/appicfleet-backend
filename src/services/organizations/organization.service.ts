@@ -5,6 +5,7 @@ import {
   createOrganization,
   findOrganizationById,
   listOrganizations,
+  resolveLetterheadStorage,
   updateOrganization,
   type OrganizationPdfBranding,
   type OrganizationRecord,
@@ -28,8 +29,7 @@ import {
 import { getStorage } from '../storage/index.js'
 
 export type OrganizationPdfBrandingResource = {
-  hasHeaderImage: boolean
-  hasFooterImage: boolean
+  hasLetterheadImage: boolean
   termsAndConditions?: string
 }
 
@@ -56,13 +56,13 @@ type BrandingImageUpload = {
 }
 
 function toPublicBranding(branding?: OrganizationPdfBranding): OrganizationPdfBrandingResource | undefined {
-  if (!branding?.headerImageStorageKey && !branding?.footerImageStorageKey && !branding?.termsAndConditions) {
+  const letterhead = resolveLetterheadStorage(branding)
+  if (!letterhead.storageKey && !branding?.termsAndConditions) {
     return undefined
   }
   return {
-    hasHeaderImage: Boolean(branding.headerImageStorageKey),
-    hasFooterImage: Boolean(branding.footerImageStorageKey),
-    termsAndConditions: branding.termsAndConditions,
+    hasLetterheadImage: Boolean(letterhead.storageKey),
+    termsAndConditions: branding?.termsAndConditions,
   }
 }
 
@@ -78,20 +78,20 @@ function toResource(organization: OrganizationRecord): OrganizationResource {
   }
 }
 
-async function storeBrandingImage(upload: BrandingImageUpload): Promise<{ storageKey: string; mimeType: string }> {
+async function storeLetterheadPdf(upload: BrandingImageUpload): Promise<{ storageKey: string; mimeType: string }> {
   const filename = sanitizeFilename(upload.filename)
   if (!filename.ok) throw invalidField('filename', filename.reason)
-  if (!isAllowedMimeType(upload.mimeType) || upload.mimeType === 'application/pdf') {
-    throw invalidField('mimeType', 'Use a JPEG, PNG or WebP image.')
+  if (upload.mimeType !== 'application/pdf' || !isAllowedMimeType(upload.mimeType)) {
+    throw invalidField('mimeType', 'Use a PDF letterhead file.')
   }
   const decoded = decodeBase64Content(upload.contentBase64)
   if (!decoded.ok) {
     const message =
       decoded.reason === 'too_large'
-        ? 'The image is too large (5 MB maximum).'
+        ? 'The PDF is too large (5 MB maximum).'
         : decoded.reason === 'empty'
-          ? 'The image is empty.'
-          : 'The image content is not valid base64.'
+          ? 'The PDF is empty.'
+          : 'The PDF content is not valid base64.'
     throw invalidField('contentBase64', message)
   }
   if (!matchesMagicBytes(upload.mimeType, decoded.bytes)) {
@@ -105,8 +105,7 @@ async function storeBrandingImage(upload: BrandingImageUpload): Promise<{ storag
 async function applyBrandingImageUpdates(
   current: OrganizationPdfBranding | undefined,
   input?: {
-    headerImage?: BrandingImageUpload | null
-    footerImage?: BrandingImageUpload | null
+    letterheadImage?: BrandingImageUpload | null
     termsAndConditions?: string | null
   },
 ): Promise<OrganizationPdfBranding | undefined> {
@@ -116,26 +115,28 @@ async function applyBrandingImageUpdates(
   const storage = getStorage()
   const staleKeys: string[] = []
 
-  if (input.headerImage === null) {
+  if (input.letterheadImage === null) {
+    if (next.letterheadImageStorageKey) staleKeys.push(next.letterheadImageStorageKey)
     if (next.headerImageStorageKey) staleKeys.push(next.headerImageStorageKey)
+    delete next.letterheadImageStorageKey
+    delete next.letterheadImageMimeType
     delete next.headerImageStorageKey
     delete next.headerImageMimeType
-  } else if (input.headerImage) {
-    const stored = await storeBrandingImage(input.headerImage)
+  } else if (input.letterheadImage) {
+    const stored = await storeLetterheadPdf(input.letterheadImage)
+    if (next.letterheadImageStorageKey) staleKeys.push(next.letterheadImageStorageKey)
     if (next.headerImageStorageKey) staleKeys.push(next.headerImageStorageKey)
-    next.headerImageStorageKey = stored.storageKey
-    next.headerImageMimeType = stored.mimeType
+    next.letterheadImageStorageKey = stored.storageKey
+    next.letterheadImageMimeType = stored.mimeType
+    delete next.headerImageStorageKey
+    delete next.headerImageMimeType
   }
 
-  if (input.footerImage === null) {
-    if (next.footerImageStorageKey) staleKeys.push(next.footerImageStorageKey)
+  // Footer images are retired; drop any leftover storage on branding updates.
+  if (next.footerImageStorageKey) {
+    staleKeys.push(next.footerImageStorageKey)
     delete next.footerImageStorageKey
     delete next.footerImageMimeType
-  } else if (input.footerImage) {
-    const stored = await storeBrandingImage(input.footerImage)
-    if (next.footerImageStorageKey) staleKeys.push(next.footerImageStorageKey)
-    next.footerImageStorageKey = stored.storageKey
-    next.footerImageMimeType = stored.mimeType
   }
 
   if (input.termsAndConditions !== undefined) {
@@ -148,7 +149,7 @@ async function applyBrandingImageUpdates(
     await storage.remove(key).catch(() => undefined)
   }
 
-  if (!next.headerImageStorageKey && !next.footerImageStorageKey && !next.termsAndConditions) {
+  if (!resolveLetterheadStorage(next).storageKey && !next.termsAndConditions) {
     return undefined
   }
   return next
@@ -181,20 +182,18 @@ export async function getOrganization(ctx: AccessContext, id: string): Promise<O
 export async function getOrganizationPdfImage(
   ctx: AccessContext,
   id: string,
-  slot: 'header' | 'footer',
+  slot: 'letterhead',
 ): Promise<OrganizationPdfImageDownload> {
   const organization = await loadAccessible(ctx, id)
-  const branding = organization.pdfBranding
-  const storageKey =
-    slot === 'header' ? branding?.headerImageStorageKey : branding?.footerImageStorageKey
-  const mimeType =
-    (slot === 'header' ? branding?.headerImageMimeType : branding?.footerImageMimeType) || 'image/png'
-  if (!storageKey) throw notFound('PDF branding image was not found.')
-  const bytes = await getStorage().read(storageKey)
+  const letterhead = resolveLetterheadStorage(organization.pdfBranding)
+  if (!letterhead.storageKey) throw notFound('PDF letterhead image was not found.')
+  const mimeType = letterhead.mimeType || 'image/png'
+  const bytes = await getStorage().read(letterhead.storageKey)
+  const extension = mimeType === 'application/pdf' ? 'pdf' : (mimeType.split('/')[1] ?? 'bin')
   return {
     bytes,
     mimeType,
-    filename: `${organization.code.toLowerCase()}-pdf-${slot}.${mimeType.split('/')[1] ?? 'png'}`,
+    filename: `${organization.code.toLowerCase()}-pdf-${slot}.${extension}`,
   }
 }
 
@@ -224,8 +223,7 @@ export async function addOrganization(
     metadata: {
       code: organization.code,
       status: organization.status,
-      hasHeaderImage: Boolean(pdfBranding?.headerImageStorageKey),
-      hasFooterImage: Boolean(pdfBranding?.footerImageStorageKey),
+      hasLetterheadImage: Boolean(resolveLetterheadStorage(pdfBranding).storageKey),
     },
     meta,
   })
@@ -271,14 +269,12 @@ export async function changeOrganization(
       before: {
         name: existing.name,
         status: existing.status,
-        hasHeaderImage: Boolean(existing.pdfBranding?.headerImageStorageKey),
-        hasFooterImage: Boolean(existing.pdfBranding?.footerImageStorageKey),
+        hasLetterheadImage: Boolean(resolveLetterheadStorage(existing.pdfBranding).storageKey),
       },
       after: {
         name: updated.name,
         status: updated.status,
-        hasHeaderImage: Boolean(updated.pdfBranding?.headerImageStorageKey),
-        hasFooterImage: Boolean(updated.pdfBranding?.footerImageStorageKey),
+        hasLetterheadImage: Boolean(resolveLetterheadStorage(updated.pdfBranding).storageKey),
       },
     },
     meta,

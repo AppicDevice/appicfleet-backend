@@ -58,6 +58,11 @@ export const contractReportQuerySchema = reportScopeQuerySchema.extend({
   upcomingWindow: upcomingInput.optional(),
 })
 
+export const salesReportQuerySchema = reportScopeQuerySchema.extend({
+  status: z.string().trim().max(32).optional(),
+  vehicleId: objectIdSchema.optional(),
+})
+
 export const paymentReportQuerySchema = reportScopeQuerySchema.extend({
   status: z.string().trim().max(32).optional(),
   method: z.string().trim().max(32).optional(),
@@ -109,6 +114,7 @@ export const exportQuerySchema = reportScopeQuerySchema.extend({
     'maintenance',
     'fines',
     'refunds',
+    'sales',
   ]),
   status: z.string().trim().max(32).optional(),
   method: z.string().trim().max(32).optional(),

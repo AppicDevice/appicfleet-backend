@@ -1,5 +1,6 @@
 import React from 'react'
 import { Document, Image, Page, Text, View, StyleSheet } from '@react-pdf/renderer'
+import { LETTERHEAD_CONTENT_BOTTOM, LETTERHEAD_CONTENT_TOP } from './apply-letterhead.js'
 import type { PdfBranding } from './pdf-branding.js'
 
 const colors = {
@@ -22,9 +23,22 @@ export const pdfStyles = StyleSheet.create({
     fontFamily: 'Helvetica',
     color: colors.ink,
   },
+  pageOnLetterhead: {
+    paddingTop: LETTERHEAD_CONTENT_TOP,
+    paddingBottom: LETTERHEAD_CONTENT_BOTTOM,
+    paddingHorizontal: 0,
+    // Required so letterhead underlay shows through; Multiply was hiding white headings.
+    backgroundColor: 'transparent',
+  },
   content: {
     paddingTop: 12,
     paddingBottom: 64,
+    paddingHorizontal: PDF_CONTENT_INSET,
+  },
+  /** Horizontal inset only — vertical letterhead margins live on the Page to avoid blank overflow pages. */
+  contentOnLetterhead: {
+    paddingTop: 0,
+    paddingBottom: 0,
     paddingHorizontal: PDF_CONTENT_INSET,
   },
   header: {
@@ -32,9 +46,10 @@ export const pdfStyles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.line,
   },
-  headerImage: {
+  letterheadImage: {
     width: '100%',
-    maxHeight: 110,
+    maxHeight: 120,
+    objectFit: 'contain',
   },
   headerFallbackWrap: {
     paddingTop: 28,
@@ -122,9 +137,12 @@ export const pdfStyles = StyleSheet.create({
     right: 0,
     bottom: 0,
   },
-  footerImage: {
-    width: '100%',
-    maxHeight: 64,
+  footerOnLetterhead: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    // Sit just above the letterhead footer band (page already has bottom padding).
+    bottom: 8,
   },
   pageNumberWrap: {
     paddingVertical: 6,
@@ -172,10 +190,13 @@ export const pdfStyles = StyleSheet.create({
 })
 
 export function PdfHeader({ branding }: { branding: PdfBranding }) {
+  // Full-page PDF letterhead already supplies header chrome.
+  if (branding.reserveLetterheadSpace) return null
+
   return (
     <View style={pdfStyles.header} fixed>
-      {branding.headerImageSrc ? (
-        <Image src={branding.headerImageSrc} style={pdfStyles.headerImage} />
+      {branding.letterheadImageSrc ? (
+        <Image src={branding.letterheadImageSrc} style={pdfStyles.letterheadImage} />
       ) : (
         <View style={pdfStyles.headerFallbackWrap}>
           <Text style={pdfStyles.headerFallback}>{branding.organizationName}</Text>
@@ -187,10 +208,10 @@ export function PdfHeader({ branding }: { branding: PdfBranding }) {
 
 export function PdfFooter({ branding }: { branding: PdfBranding }) {
   return (
-    <View style={pdfStyles.footer} fixed>
-      {branding.footerImageSrc ? (
-        <Image src={branding.footerImageSrc} style={pdfStyles.footerImage} />
-      ) : null}
+    <View
+      style={branding.reserveLetterheadSpace ? pdfStyles.footerOnLetterhead : pdfStyles.footer}
+      fixed
+    >
       <View style={pdfStyles.pageNumberWrap}>
         <Text
           style={pdfStyles.pageNumber}
@@ -199,6 +220,16 @@ export function PdfFooter({ branding }: { branding: PdfBranding }) {
       </View>
     </View>
   )
+}
+
+export function contentStyle(branding: PdfBranding) {
+  return branding.reserveLetterheadSpace ? pdfStyles.contentOnLetterhead : pdfStyles.content
+}
+
+export function pageStyle(branding: PdfBranding) {
+  return branding.reserveLetterheadSpace
+    ? [pdfStyles.page, pdfStyles.pageOnLetterhead]
+    : pdfStyles.page
 }
 
 export function PdfShell({
@@ -210,9 +241,9 @@ export function PdfShell({
 }) {
   return (
     <Document>
-      <Page size="A4" style={pdfStyles.page}>
+      <Page size="A4" style={pageStyle(branding)} wrap={false}>
         <PdfHeader branding={branding} />
-        <View style={pdfStyles.content}>{children}</View>
+        <View style={contentStyle(branding)}>{children}</View>
         <PdfFooter branding={branding} />
       </Page>
     </Document>

@@ -10,6 +10,10 @@ import {
   releaseDeposit,
 } from '../../services/finance/deposit.service.js'
 import {
+  downloadCurrentInvoicePdf,
+  downloadInvoicePdfHistoryPdf,
+} from '../../services/finance/invoice-pdf-history.service.js'
+import {
   createInvoiceDraft,
   getInvoice,
   getInvoiceStats,
@@ -54,6 +58,7 @@ import type {
   CreateDepositBody,
   CreateInvoiceBody,
   CreatePaymentBody,
+  InvoicePdfHistoryParams,
   ListDepositsQuery,
   ListInvoicesQuery,
   ListNotesQuery,
@@ -64,6 +69,10 @@ import type {
   UpdateInvoiceBody,
   UpdateNoteBody,
 } from '../../validations/finance.validation.js'
+
+function asciiFilename(filename: string): string {
+  return filename.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '') || 'document.pdf'
+}
 
 export const listInvoicesHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ListInvoicesQuery>>(req)
@@ -78,6 +87,34 @@ export const getInvoiceStatsHandler = asyncHandler(async (req, res) => {
 export const getInvoiceHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
   sendSuccess(res, 'Invoice loaded successfully.', await getInvoice(requireAccess(req), params.id))
+})
+
+export const downloadInvoicePdfHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  const file = await downloadCurrentInvoicePdf(requireAccess(req), params.id)
+  res.setHeader('Content-Type', file.mimeType)
+  res.setHeader('Content-Length', String(file.bytes.length))
+  res.setHeader(
+    'Content-Disposition',
+    `inline; filename="${asciiFilename(file.filename)}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+  )
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.status(200).end(file.bytes)
+})
+
+export const downloadInvoicePdfHistoryHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, InvoicePdfHistoryParams>>(req)
+  const file = await downloadInvoicePdfHistoryPdf(requireAccess(req), params.id, params.historyId)
+  res.setHeader('Content-Type', file.mimeType)
+  res.setHeader('Content-Length', String(file.bytes.length))
+  res.setHeader(
+    'Content-Disposition',
+    `inline; filename="${asciiFilename(file.filename)}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+  )
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.status(200).end(file.bytes)
 })
 
 export const createInvoiceHandler = asyncHandler(async (req, res) => {

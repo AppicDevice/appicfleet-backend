@@ -553,6 +553,29 @@ export async function updateInvoiceDraft(
   return doc ? toInvoice(doc as LeanDoc) : null
 }
 
+/** Snapshot fields refreshed from the linked contract (any invoice status). */
+export async function patchInvoiceContractSnapshot(
+  id: string,
+  patch: Partial<{
+    contractNumber: string
+    vehiclePlate: string
+    vehicleName: string
+    rentalStartsAt: Date
+    rentalEndsAt: Date
+    rentalDays: number
+    finesTotal: string
+  }>,
+): Promise<InvoiceRecord | null> {
+  const objectId = toObjectId(id)
+  if (!objectId) return null
+  const doc = await Invoice.findOneAndUpdate(
+    { _id: objectId },
+    { $set: patch },
+    { returnDocument: 'after' },
+  ).lean()
+  return doc ? toInvoice(doc as LeanDoc) : null
+}
+
 export async function transitionInvoice(
   id: string,
   from: DocStatus,

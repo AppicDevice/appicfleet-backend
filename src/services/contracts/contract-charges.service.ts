@@ -106,16 +106,28 @@ export async function syncContractProtectionCharges(
     }
   }
 
+  const protectionFees =
+    details.protectionFees && typeof details.protectionFees === 'object'
+      ? (details.protectionFees as Record<string, unknown>)
+      : {}
+
   for (const code of protection) {
     const addon = byCode.get(code)
     if (!addon || addon.category !== ADDON_CATEGORIES.PROTECTION) continue
     if (addon.liabilityKind === ADDON_LIABILITY_KINDS.SECURITY_DEPOSIT) {
       throw conflict(`Protection ${code} cannot be a refundable security deposit (D035).`)
     }
+    const overrideRaw = protectionFees[code] ?? protectionFees[code.toLowerCase()]
+    const override =
+      typeof overrideRaw === 'string' || typeof overrideRaw === 'number'
+        ? String(overrideRaw).trim()
+        : ''
     const fee =
-      addon.defaultFee != null && addon.defaultFee > 0
-        ? normalizeMoney(String(addon.defaultFee))
-        : '0.00'
+      override !== ''
+        ? normalizeMoney(override)
+        : addon.defaultFee != null && addon.defaultFee > 0
+          ? normalizeMoney(String(addon.defaultFee))
+          : '0.00'
     if (fee === '0.00') continue
     await ensureLine({
       kind: CHARGE_KINDS.PROTECTION,

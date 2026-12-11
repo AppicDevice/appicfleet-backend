@@ -18,6 +18,7 @@ import {
   getRefundsReport,
   getReportsOverview,
   getRevenueTrendReport,
+  getSalesReport,
   getVatReportForDashboard,
   getVehicleReport,
 } from '../../services/reporting/report.service.js'
@@ -66,6 +67,11 @@ export const customerReportHandler = asyncHandler(async (req, res) => {
 export const contractReportHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ReportScopeQuery>>(req)
   sendSuccess(res, 'Contract report loaded.', await getContractReport(requireAccess(req), query as never))
+})
+
+export const salesReportHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, ReportScopeQuery>>(req)
+  sendSuccess(res, 'Sales report loaded.', await getSalesReport(requireAccess(req), query as never))
 })
 
 export const paymentReportHandler = asyncHandler(async (req, res) => {

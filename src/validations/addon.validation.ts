@@ -15,6 +15,8 @@ const categoryInput = enumInput(Object.values(ADDON_CATEGORIES))
 const chargeTypeInput = enumInput(Object.values(ADDON_CHARGE_TYPES))
 const liabilityKindInput = enumInput(Object.values(ADDON_LIABILITY_KINDS))
 const nameSchema = z.string().trim().min(1).max(120)
+const vehicleTypeNameSchema = z.string().trim().min(1).max(60)
+const vehicleTypesSchema = z.array(vehicleTypeNameSchema).max(40)
 
 export const createAddonBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
@@ -26,6 +28,8 @@ export const createAddonBodySchema = z.object({
   liabilityKind: liabilityKindInput.optional(),
   includesProtection: z.boolean().optional(),
   defaultFee: z.number().min(0).optional(),
+  /** Empty array = applies to no vehicle types. */
+  vehicleTypes: vehicleTypesSchema.optional(),
   showOnContract: z.boolean().optional(),
   sortOrder: z.number().int().min(0).max(10_000).optional(),
   status: entityStatusSchema.optional(),
@@ -40,6 +44,7 @@ export const updateAddonBodySchema = z
     liabilityKind: liabilityKindInput.optional(),
     includesProtection: z.boolean().optional(),
     defaultFee: z.number().min(0).nullable().optional(),
+    vehicleTypes: vehicleTypesSchema.nullable().optional(),
     showOnContract: z.boolean().optional(),
     sortOrder: z.number().int().min(0).max(10_000).optional(),
     status: entityStatusSchema.optional(),

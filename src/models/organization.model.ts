@@ -4,6 +4,9 @@ import type { IOrganization } from '../interfaces/organization.interface.js'
 
 const pdfBrandingSchema = new Schema(
   {
+    letterheadImageStorageKey: { type: String, trim: true, maxlength: 128 },
+    letterheadImageMimeType: { type: String, trim: true, maxlength: 100 },
+    // Legacy fields kept so existing uploads remain readable.
     headerImageStorageKey: { type: String, trim: true, maxlength: 128 },
     headerImageMimeType: { type: String, trim: true, maxlength: 100 },
     footerImageStorageKey: { type: String, trim: true, maxlength: 128 },

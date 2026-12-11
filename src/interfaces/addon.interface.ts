@@ -14,6 +14,11 @@ export interface IContractAddon {
   /** When true, enabling this extra also shows the protection plan picker. */
   includesProtection: boolean
   defaultFee?: number
+  /**
+   * Vehicle type names this add-on applies to (matches `vehicle.category`).
+   * Empty / omitted = all vehicle types.
+   */
+  vehicleTypes?: string[]
   /** Checked in Settings → shown in the contract Add-ons section. */
   showOnContract: boolean
   sortOrder: number

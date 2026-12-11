@@ -2,6 +2,7 @@ import React from 'react'
 import { CONTRACT_DOCUMENT_TYPES } from '../../constants/contracts.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 import { insertAgreementHistory } from '../../repositories/contracts/contract-agreement-history.repository.js'
+import { insertInvoicePdfHistory } from '../../repositories/finance/invoice-pdf-history.repository.js'
 import { listContractDamages } from '../../repositories/contracts/contract-damage.repository.js'
 import {
   deleteContractDocument,
@@ -21,14 +22,18 @@ import {
   listInvoiceLines,
   type InvoiceRecord,
 } from '../../repositories/finance/finance.repository.js'
+import { findLegalEntityById } from '../../repositories/legal-entities/legal-entity.repository.js'
 import { findOrganizationById } from '../../repositories/organizations/organization.repository.js'
+import { findTaxConfiguration } from '../../repositories/tax/tax.repository.js'
 import { listVehicleDocuments } from '../../repositories/vehicles/vehicle-document.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { getStorage } from '../storage/index.js'
+import { buildInvoicePdfData } from './build-invoice-pdf-data.js'
 import { ContractPdfDocument, type ContractPdfAttachment } from './contract-pdf.js'
 import { InvoicePdfDocument } from './invoice-pdf.js'
+import { applyLetterheadPdf } from './apply-letterhead.js'
 import { resolvePdfBranding } from './pdf-branding.js'
 import { renderPdfToBuffer } from './render-pdf.js'
 
@@ -253,7 +258,10 @@ export async function generateContractPdfDocument(
   options?: { reason?: string },
 ) {
   const organization = await findOrganizationById(contract.organizationId)
-  const branding = await resolvePdfBranding(organization?.name ?? 'Fleet', organization?.pdfBranding)
+  const { branding, letterheadPdfBytes } = await resolvePdfBranding(
+    organization?.name ?? 'Fleet',
+    organization?.pdfBranding,
+  )
   const details = (contract.details ?? {}) as Record<string, unknown>
   const dailyRate = details.dailyRate != null ? String(details.dailyRate) : undefined
 
@@ -369,7 +377,7 @@ export async function generateContractPdfDocument(
       return Math.max(0, total - (Number.isFinite(advance) ? advance : 0)).toFixed(2)
     })()
 
-  const bytes = await renderPdfToBuffer(
+  const renderedBytes = await renderPdfToBuffer(
     React.createElement(ContractPdfDocument, {
       branding,
       data: {
@@ -482,15 +490,21 @@ export async function generateContractPdfDocument(
         },
         damages: damages.map((damage) => ({
           direction: titleCase(toPublicEnum(damage.direction)) ?? toPublicEnum(damage.direction),
+          directionKey: toPublicEnum(damage.direction),
           partType:
             titleCase(toPublicEnum(damage.partType).replace(/_/g, ' ')) ??
             toPublicEnum(damage.partType).replace(/_/g, ' '),
+          partKey: toPublicEnum(damage.partType),
           description: damage.description,
         })),
         attachments,
       },
     }),
   )
+
+  const bytes = letterheadPdfBytes
+    ? await applyLetterheadPdf(renderedBytes, letterheadPdfBytes)
+    : renderedBytes
 
   const filename = `${contract.contractNumber}-contract.pdf`
   const document = await replaceGeneratedDocument({
@@ -547,46 +561,76 @@ export async function generateInvoicePdfDocument(
   contract: ContractRecord,
   invoice: InvoiceRecord,
   meta: RequestMeta,
+  options?: { reason?: string },
 ) {
   const organization = await findOrganizationById(contract.organizationId)
-  const branding = await resolvePdfBranding(organization?.name ?? 'Fleet', organization?.pdfBranding)
-  const lines = await listInvoiceLines(invoice.id)
+  const { branding, letterheadPdfBytes } = await resolvePdfBranding(
+    organization?.name ?? 'Fleet',
+    organization?.pdfBranding,
+  )
+  const [lines, charges, customer, vehicle, taxConfig, legalEntity] = await Promise.all([
+    listInvoiceLines(invoice.id),
+    listCharges(contract.id),
+    findCustomerById(contract.customerId),
+    contract.currentVehicleId
+      ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
+      : Promise.resolve(null),
+    findTaxConfiguration(invoice.organizationId, invoice.legalEntityId),
+    findLegalEntityById(invoice.legalEntityId),
+  ])
+  const trn =
+    (taxConfig?.vatRegistrationNumber ? String(taxConfig.vatRegistrationNumber).trim() : '') ||
+    legalEntity?.taxIdentifier?.trim() ||
+    undefined
+  const pdfData = buildInvoicePdfData({
+    invoice,
+    contract,
+    invoiceLines: lines,
+    charges,
+    customer,
+    vehicle,
+    trn,
+  })
+  const reason = options?.reason ?? 'updated'
+  const filename = `${invoice.documentNumber ?? invoice.id}-invoice.pdf`
 
-  const bytes = await renderPdfToBuffer(
+  const renderedBytes = await renderPdfToBuffer(
     React.createElement(InvoicePdfDocument, {
       branding,
-      data: {
-        documentNumber: invoice.documentNumber,
-        status: toPublicEnum(invoice.status),
-        customerName: invoice.customerDisplayName,
-        contractNumber: invoice.contractNumber ?? contract.contractNumber,
-        vehicleLabel: invoice.vehicleName ?? contract.currentVehicleName,
-        plate: invoice.vehiclePlate ?? contract.currentPlate,
-        documentDate: moneyDate(invoice.documentDate),
-        dueDate: moneyDate(invoice.dueDate),
-        currency: invoice.currency,
-        subtotal: invoice.subtotal,
-        taxAmount: invoice.taxAmount,
-        totalAmount: invoice.totalAmount,
-        lines: lines.map((line) => ({
-          description: line.description,
-          quantity: line.quantity,
-          unitPrice: line.unitPrice,
-          lineTotal: line.lineTotal,
-        })),
-      },
+      data: pdfData,
     }),
   )
+  const bytes = letterheadPdfBytes
+    ? await applyLetterheadPdf(renderedBytes, letterheadPdfBytes)
+    : renderedBytes
 
   const document = await replaceGeneratedDocument({
     contractId: contract.id,
     organizationId: contract.organizationId,
     branchId: contract.branchId,
     documentType: CONTRACT_DOCUMENT_TYPES.GENERATED_INVOICE,
-    filename: `${invoice.documentNumber ?? invoice.id}-invoice.pdf`,
+    filename,
     bytes,
     actorUserId: ctx.userId,
   })
+
+  const historyStorage = await getStorage().put(bytes, { mimeType: 'application/pdf' })
+  try {
+    await insertInvoicePdfHistory({
+      invoiceId: invoice.id,
+      organizationId: invoice.organizationId,
+      branchId: invoice.branchId,
+      storageKey: historyStorage.storageKey,
+      originalFilename: filename,
+      byteSize: bytes.length,
+      mimeType: 'application/pdf',
+      reason,
+      createdBy: ctx.userId,
+    })
+  } catch (error) {
+    await getStorage().remove(historyStorage.storageKey).catch(() => undefined)
+    throw error
+  }
 
   await recordAuditEvent({
     action: AUDIT_ACTIONS.CONTRACT_UPDATE,
@@ -600,6 +644,7 @@ export async function generateInvoicePdfDocument(
       documentType: CONTRACT_DOCUMENT_TYPES.GENERATED_INVOICE,
       invoiceId: invoice.id,
       contractDocumentId: document.id,
+      invoicePdfHistoryReason: reason,
     },
     meta,
   })
@@ -627,7 +672,7 @@ export async function generateOperationalPdfsOnActivation(
   try {
     const invoice = await findInvoiceById(invoiceId)
     if (!invoice) return
-    await generateInvoicePdfDocument(ctx, contract, invoice, meta)
+    await generateInvoicePdfDocument(ctx, contract, invoice, meta, { reason: 'created' })
   } catch {
     // PDF generation must not block activation.
   }

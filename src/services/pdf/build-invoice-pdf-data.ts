@@ -1,0 +1,527 @@
+import { CHARGE_KINDS } from '../../constants/contracts.js'
+import type { ContractRecord } from '../../repositories/contracts/contract.repository.js'
+import type { InvoiceLineRecord, InvoiceRecord } from '../../repositories/finance/finance.repository.js'
+import { addMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
+import { VAT_PORTION } from '../contracts/contract-pricing.js'
+import type { InvoicePdfData, InvoicePdfLine } from './invoice-pdf.js'
+
+function textOf(value: unknown): string | undefined {
+  if (value == null) return undefined
+  const text = String(value).trim()
+  return text || undefined
+}
+
+function moneyOf(value: unknown): string | undefined {
+  const text = textOf(value)
+  if (!text) return undefined
+  const cleaned = text.replace(/,/g, '')
+  if (!/^\d+(\.\d+)?$/.test(cleaned)) return undefined
+  const amount = normalizeMoney(cleaned)
+  return amount === '0.00' ? undefined : amount
+}
+
+function flagOf(value: unknown): boolean {
+  return value === true || value === 'true' || value === 1 || value === '1'
+}
+
+function roundMoney(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0.00'
+  return (Math.round(value * 100) / 100).toFixed(2)
+}
+
+function vatFromAmount(amount: string): string {
+  return roundMoney(Number(amount) * VAT_PORTION)
+}
+
+function moneyDate(value: string | Date | null | undefined): string {
+  if (!value) return ''
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return ''
+    return value.toISOString().slice(0, 10)
+  }
+  const text = String(value).trim()
+  if (!text) return ''
+  if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10)
+  const parsed = new Date(text)
+  return Number.isNaN(parsed.getTime()) ? text : parsed.toISOString().slice(0, 10)
+}
+
+function rentalDays(startsAt: Date, endsAt: Date): number {
+  return Math.max(1, Math.ceil((endsAt.getTime() - startsAt.getTime()) / (24 * 60 * 60 * 1000)))
+}
+
+type DraftLine = {
+  key: string
+  description: string
+  amount: string
+  discount?: string
+  taxable: boolean
+  inclusive: boolean
+}
+
+function pushLine(rows: DraftLine[], line: DraftLine) {
+  if (!line.amount || line.amount === '0.00') return
+  if (rows.some((row) => row.key === line.key)) return
+  rows.push(line)
+}
+
+function finalizeLine(line: DraftLine): InvoicePdfLine {
+  const amount = normalizeMoney(line.amount)
+  const discount = line.discount ? normalizeMoney(line.discount) : '0.00'
+  let taxableBase = amount
+  try {
+    if (discount !== '0.00') taxableBase = subtractMoney(amount, discount, true)
+  } catch {
+    taxableBase = amount
+  }
+  if (Number(taxableBase) < 0) taxableBase = '0.00'
+
+  if (!line.taxable) {
+    return {
+      description: line.description,
+      amount,
+      discount,
+      totalBeforeTax: '0.00',
+      taxAmount: '0.00',
+      balanceAfterTax: taxableBase,
+    }
+  }
+
+  if (line.inclusive) {
+    const tax = vatFromAmount(taxableBase)
+    let before = '0.00'
+    try {
+      before = subtractMoney(taxableBase, tax, true)
+    } catch {
+      before = roundMoney(Number(taxableBase) - Number(tax))
+    }
+    return {
+      description: line.description,
+      amount,
+      discount,
+      totalBeforeTax: before,
+      taxAmount: tax,
+      balanceAfterTax: taxableBase,
+    }
+  }
+
+  const tax = vatFromAmount(taxableBase)
+  return {
+    description: line.description,
+    amount,
+    discount,
+    totalBeforeTax: taxableBase,
+    taxAmount: tax,
+    balanceAfterTax: addMoney(taxableBase, tax),
+  }
+}
+
+function friendlyChargeDescription(kind: string, sourceId?: string): string {
+  switch (kind) {
+    case CHARGE_KINDS.RENTAL:
+      return 'Rental Fee'
+    case CHARGE_KINDS.EXTENSION:
+      return 'Extension Fee'
+    case CHARGE_KINDS.AMENDMENT:
+      return 'Amendment Fee'
+    case CHARGE_KINDS.FINE_RECOVERY:
+      return 'Fine'
+    case CHARGE_KINDS.TOLL_RECOVERY:
+      return 'Salik'
+    case CHARGE_KINDS.PROTECTION:
+      return sourceId?.startsWith('protection:')
+        ? sourceId.replace(/^protection:/i, '').toUpperCase()
+        : 'Protection'
+    case CHARGE_KINDS.ADDON:
+      return sourceId?.startsWith('addon:')
+        ? sourceId.replace(/^addon:/i, '').replace(/_/g, ' ')
+        : 'Add-on'
+    case CHARGE_KINDS.MILEAGE:
+      return 'Extra Km Charges'
+    case CHARGE_KINDS.FUEL:
+      return 'Fuel Charges'
+    default:
+      return kind.replace(/_/g, ' ')
+  }
+}
+
+function buildDetailLines(details: Record<string, unknown>, inclusiveDefault: boolean): DraftLine[] {
+  const rows: DraftLine[] = []
+  const rental =
+    moneyOf(details.amountOverride) ||
+    moneyOf(details.netAmount) ||
+    (() => {
+      const rate = moneyOf(details.dailyRate)
+      const days = Number(details.rentalDays) || Number(details.rentalUnits) || 0
+      if (!rate || days <= 0) return undefined
+      return roundMoney(Number(rate) * days)
+    })()
+  if (rental) {
+    pushLine(rows, {
+      key: 'rental',
+      description: 'Rental Fee',
+      amount: rental,
+      taxable: true,
+      inclusive: inclusiveDefault,
+    })
+  }
+
+  if (flagOf(details.deliver) || moneyOf(details.deliveryFee) || moneyOf(details.pickupCharge)) {
+    pushLine(rows, {
+      key: 'delivery',
+      description: 'Delivery Charges',
+      amount: moneyOf(details.deliveryFee) || moneyOf(details.pickupCharge) || '0.00',
+      taxable: true,
+      inclusive: inclusiveDefault,
+    })
+  }
+  if (moneyOf(details.dropOffCharge)) {
+    pushLine(rows, {
+      key: 'dropoff',
+      description: 'Collection Charges',
+      amount: moneyOf(details.dropOffCharge)!,
+      taxable: true,
+      inclusive: inclusiveDefault,
+    })
+  }
+  if (flagOf(details.babySeats) || moneyOf(details.babySeatFee) || moneyOf(details.babySeatCharge)) {
+    const unit = moneyOf(details.babySeatFee)
+    const count = Math.max(1, Number(details.babySeatCount) || 1)
+    const total =
+      moneyOf(details.babySeatCharge) ||
+      (unit ? roundMoney(Number(unit) * count) : undefined)
+    pushLine(rows, {
+      key: 'baby-seats',
+      description: 'Baby Seat Charges',
+      amount: total || '0.00',
+      taxable: true,
+      inclusive: inclusiveDefault,
+    })
+  }
+  if (flagOf(details.insurance) || moneyOf(details.insuranceFee)) {
+    pushLine(rows, {
+      key: 'insurance',
+      description: 'Insurance',
+      amount: moneyOf(details.insuranceFee) || moneyOf(details.insurance) || '0.00',
+      taxable: true,
+      inclusive: inclusiveDefault,
+    })
+  }
+
+  const protection = Array.isArray(details.protection) ? details.protection : []
+  const protectionFees =
+    details.protectionFees && typeof details.protectionFees === 'object'
+      ? (details.protectionFees as Record<string, unknown>)
+      : {}
+  for (const code of protection) {
+    const key = String(code)
+    pushLine(rows, {
+      key: `protection:${key}`,
+      description: key.toUpperCase(),
+      amount: moneyOf(protectionFees[key]) || '0.00',
+      taxable: true,
+      inclusive: inclusiveDefault,
+    })
+  }
+
+  const customAddons =
+    details.customAddons && typeof details.customAddons === 'object'
+      ? (details.customAddons as Record<string, { enabled?: boolean; fee?: string; qty?: string }>)
+      : {}
+  for (const [code, row] of Object.entries(customAddons)) {
+    if (!row?.enabled) continue
+    const qty = Math.max(1, Number.parseInt(row.qty || '1', 10) || 1)
+    const fee = moneyOf(row.fee)
+    if (!fee) continue
+    pushLine(rows, {
+      key: `addon:${code}`,
+      description: code.replace(/_/g, ' '),
+      amount: qty > 1 ? roundMoney(Number(fee) * qty) : fee,
+      taxable: true,
+      inclusive: inclusiveDefault,
+    })
+  }
+
+  if (flagOf(details.cardooRent) || moneyOf(details.cardooAmount) || moneyOf(details.cardooFee)) {
+    pushLine(rows, {
+      key: 'cardoo',
+      description: 'Cardoo Rent',
+      amount: moneyOf(details.cardooAmount) || moneyOf(details.cardooFee) || '0.00',
+      taxable: true,
+      inclusive: inclusiveDefault,
+    })
+  }
+  if (moneyOf(details.extraKmCharges) || moneyOf(details.extraKmCharge)) {
+    pushLine(rows, {
+      key: 'extra-km',
+      description: 'Extra Km Charges',
+      amount: moneyOf(details.extraKmCharges) || moneyOf(details.extraKmCharge) || '0.00',
+      taxable: true,
+      inclusive: true,
+    })
+  }
+  if (moneyOf(details.salik) || moneyOf(details.sheetSalik)) {
+    pushLine(rows, {
+      key: 'salik',
+      description: 'Salik',
+      amount: moneyOf(details.salik) || moneyOf(details.sheetSalik) || '0.00',
+      taxable: true,
+      inclusive: inclusiveDefault,
+    })
+  }
+  if (moneyOf(details.parkingSalik) || moneyOf(details.sheetParkingSalik) || moneyOf(details.parkingFee)) {
+    pushLine(rows, {
+      key: 'parking-salik',
+      description: 'Parking Salik',
+      amount:
+        moneyOf(details.parkingSalik) ||
+        moneyOf(details.sheetParkingSalik) ||
+        moneyOf(details.parkingFee) ||
+        '0.00',
+      taxable: false,
+      inclusive: false,
+    })
+  }
+  if (moneyOf(details.darb) || moneyOf(details.sheetDarb)) {
+    pushLine(rows, {
+      key: 'darb',
+      description: 'Darb',
+      amount: moneyOf(details.darb) || moneyOf(details.sheetDarb) || '0.00',
+      taxable: false,
+      inclusive: false,
+    })
+  }
+  if (moneyOf(details.trafficFines) || moneyOf(details.sheetTrafficFines)) {
+    pushLine(rows, {
+      key: 'fine',
+      description: 'Fine',
+      amount: moneyOf(details.trafficFines) || moneyOf(details.sheetTrafficFines) || '0.00',
+      taxable: false,
+      inclusive: false,
+    })
+  }
+  if (moneyOf(details.trafficFineAdminFee)) {
+    pushLine(rows, {
+      key: 'fine-admin',
+      description: 'Traffic Fine Admin Fee',
+      amount: moneyOf(details.trafficFineAdminFee)!,
+      taxable: true,
+      inclusive: true,
+    })
+  }
+  if (moneyOf(details.fuelCharges)) {
+    pushLine(rows, {
+      key: 'fuel',
+      description: 'Fuel Charges',
+      amount: moneyOf(details.fuelCharges)!,
+      taxable: false,
+      inclusive: false,
+    })
+  }
+  if (moneyOf(details.damageCharges) || moneyOf(details.damage)) {
+    pushLine(rows, {
+      key: 'damages',
+      description: 'Damages Charges',
+      amount: moneyOf(details.damageCharges) || moneyOf(details.damage) || '0.00',
+      taxable: false,
+      inclusive: false,
+    })
+  }
+  if (moneyOf(details.otherCharges)) {
+    pushLine(rows, {
+      key: 'other',
+      description: 'Other Charges',
+      amount: moneyOf(details.otherCharges)!,
+      taxable: true,
+      inclusive: true,
+    })
+  }
+  if (moneyOf(details.additionalDriverCharge) || moneyOf(details.addDriverFee)) {
+    pushLine(rows, {
+      key: 'add-driver',
+      description: 'Additional Driver',
+      amount: moneyOf(details.additionalDriverCharge) || moneyOf(details.addDriverFee) || '0.00',
+      taxable: true,
+      inclusive: inclusiveDefault,
+    })
+  }
+
+  return rows
+}
+
+function linesFromInvoice(lines: InvoiceLineRecord[]): DraftLine[] {
+  return lines.map((line, index) => {
+    const amount = normalizeMoney(String(line.lineSubtotal || line.unitPrice || '0'))
+    const inclusive = String(line.pricingMode || '').toUpperCase() === 'INCLUSIVE'
+    const kind = String(line.sourceType || '')
+    const desc =
+      line.description?.trim() ||
+      friendlyChargeDescription(kind, line.sourceId) ||
+      `Line ${index + 1}`
+    return {
+      key: `invoice:${line.id}`,
+      description: desc.replace(/\s+charge$/i, '').replace(/^RENTAL$/i, 'Rental Fee'),
+      amount,
+      discount: moneyOf(line.discountAmount),
+      taxable: Number(line.taxAmount || 0) > 0 || Number(line.taxRatePercent || 0) > 0,
+      inclusive,
+    }
+  })
+}
+
+export function buildInvoicePdfData(input: {
+  invoice: InvoiceRecord
+  contract: ContractRecord
+  invoiceLines: InvoiceLineRecord[]
+  charges: Array<{
+    kind: string
+    sourceId?: string
+    totalAmount?: string
+    taxAmount?: string
+    supersededBy?: unknown
+  }>
+  customer?: {
+    displayName?: string
+    phone?: string
+    alternatePhone?: string
+    vatNumber?: string
+  } | null
+  vehicle?: {
+    make?: string
+    model?: string
+    year?: number
+    color?: string
+    plateNumber?: string
+  } | null
+  trn?: string
+}): InvoicePdfData {
+  const { invoice, contract, invoiceLines, charges, customer, vehicle, trn } = input
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  const amountContainsVat = flagOf(details.amountContainsVat)
+  const inclusiveDefault = amountContainsVat
+
+  const draft: DraftLine[] = []
+
+  // Prefer rich contract/details lines so add-ons & closing charges appear like the Tax Invoice.
+  for (const row of buildDetailLines(details, amountContainsVat)) {
+    pushLine(draft, row)
+  }
+
+  // Fill gaps from persisted contract charges (amounts already include tax when taxAmount is set).
+  for (const charge of charges.filter((row) => !row.supersededBy)) {
+    const gross = moneyOf(charge.totalAmount)
+    if (!gross) continue
+    if (charge.kind === CHARGE_KINDS.RENTAL && draft.some((row) => row.key === 'rental')) continue
+    const key =
+      charge.kind === CHARGE_KINDS.RENTAL
+        ? 'rental'
+        : charge.kind === CHARGE_KINDS.PROTECTION
+          ? `protection:${String(charge.sourceId || '').replace(/^protection:/i, '')}`
+          : charge.kind === CHARGE_KINDS.ADDON
+            ? `addon:${String(charge.sourceId || '').replace(/^addon:/i, '')}`
+            : `charge:${charge.kind}:${charge.sourceId || ''}`
+    const tax = moneyOf(charge.taxAmount)
+    const net =
+      tax && tax !== '0.00'
+        ? (() => {
+            try {
+              return subtractMoney(gross, tax, true)
+            } catch {
+              return gross
+            }
+          })()
+        : gross
+    // Pass gross as amount with inclusive=true so finalize extracts via 5/105 only when no tax stored.
+    pushLine(draft, {
+      key,
+      description: friendlyChargeDescription(String(charge.kind), charge.sourceId),
+      amount: tax && tax !== '0.00' ? net : gross,
+      taxable: Boolean(tax && tax !== '0.00') || charge.kind === CHARGE_KINDS.RENTAL || charge.kind === CHARGE_KINDS.PROTECTION || charge.kind === CHARGE_KINDS.ADDON,
+      inclusive: false,
+    })
+  }
+
+  // If still empty, fall back to invoice lines.
+  if (draft.length === 0) {
+    for (const row of linesFromInvoice(invoiceLines)) pushLine(draft, row)
+  }
+
+  // Ensure rental exists from invoice/charges if details missed it.
+  if (!draft.some((row) => row.key === 'rental' || /rental/i.test(row.description))) {
+    const rentalCharge = charges.find((row) => !row.supersededBy && row.kind === CHARGE_KINDS.RENTAL)
+    if (rentalCharge?.totalAmount) {
+      pushLine(draft, {
+        key: 'rental',
+        description: 'Rental Fee',
+        amount: normalizeMoney(String(rentalCharge.totalAmount)),
+        taxable: true,
+        inclusive: inclusiveDefault,
+      })
+    }
+  }
+
+  const lines = draft.map(finalizeLine)
+  const invoiceAmount =
+    lines.reduce((sum, line) => addMoney(sum, line.balanceAfterTax), '0.00')
+  const discountTotal =
+    moneyOf(details.discount) || moneyOf(invoice.discountTotal) || '0.00'
+  const securityDeposit =
+    moneyOf(details.depositAmount) || moneyOf(details.deposit) || '0.00'
+  const paidAmount = moneyOf(invoice.paidAmount) || moneyOf(details.paidTotal) || moneyOf(details.advancePaid) || '0.00'
+  let balance = invoice.outstandingAmount
+  try {
+    balance = subtractMoney(invoiceAmount, paidAmount, true)
+  } catch {
+    balance = invoice.outstandingAmount
+  }
+
+  const vehicleParts = [
+    vehicle?.make,
+    vehicle?.model,
+    vehicle?.year != null ? String(vehicle.year) : undefined,
+    vehicle?.color,
+    vehicle?.plateNumber || invoice.vehiclePlate || contract.currentPlate,
+  ].filter(Boolean)
+
+  const days =
+    invoice.rentalDays ??
+    (typeof details.rentalDays === 'number' ? details.rentalDays : undefined) ??
+    rentalDays(contract.startsAt, contract.endsAt)
+
+  const starts = moneyDate(invoice.rentalStartsAt) || moneyDate(contract.startsAt)
+  const ends = moneyDate(invoice.rentalEndsAt) || moneyDate(contract.endsAt)
+
+  return {
+    trn,
+    documentNumber: invoice.documentNumber,
+    status: String(invoice.status || '').toLowerCase(),
+    currency: invoice.currency || textOf(details.currency) || 'AED',
+    documentDate: moneyDate(invoice.documentDate),
+    dueDate: moneyDate(invoice.dueDate),
+    rentalDays: days,
+    rentalPeriodLabel: starts && ends ? `${starts} to ${ends}` : undefined,
+    orderNumber: invoice.documentNumber?.replace(/\D/g, '') || undefined,
+    contractNumber: invoice.contractNumber || contract.contractNumber,
+    vehicleLabel: vehicleParts.join(', ') || invoice.vehicleName || contract.currentVehicleName,
+    plate: vehicle?.plateNumber || invoice.vehiclePlate || contract.currentPlate,
+    customerName:
+      textOf(details.custName) ||
+      customer?.displayName ||
+      invoice.customerDisplayName ||
+      contract.customerSnapshot?.displayName ||
+      '',
+    customerPhone:
+      textOf(details.custMobile) ||
+      customer?.phone ||
+      customer?.alternatePhone ||
+      contract.customerSnapshot?.phone,
+    customerTrn: textOf(details.vatNumber) || textOf(details.taxRegNumber) || customer?.vatNumber,
+    remarks: textOf(details.closingNotes) || contract.notes || invoice.notes,
+    lines,
+    discountTotal,
+    securityDeposit,
+    invoiceAmount,
+    paidAmount,
+    balanceAmount: Number(balance) < 0 ? '0.00' : normalizeMoney(String(balance)),
+  }
+}

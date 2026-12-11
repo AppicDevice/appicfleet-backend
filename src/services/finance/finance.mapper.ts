@@ -112,6 +112,14 @@ export function toInvoiceDetail(
   lines: InvoiceLineRecord[],
   history: Array<Record<string, unknown>>,
   allocations: Array<Record<string, unknown>>,
+  pdfHistory: Array<{
+    id: string
+    reason: string
+    originalFilename: string
+    byteSize: number
+    mimeType: string
+    createdAt: string
+  }> = [],
 ) {
   return {
     ...toInvoiceResource(invoice),
@@ -131,6 +139,7 @@ export function toInvoiceDetail(
       actorUserId: idOf(row.actorUserId),
       createdAt: iso(row.createdAt as Date),
     })),
+    pdfHistory,
   }
 }
 

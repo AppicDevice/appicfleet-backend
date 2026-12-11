@@ -15,7 +15,13 @@ import {
 } from '../../constants/customers.js'
 import { EMPLOYEE_CATEGORIES, EMPLOYMENT_STATUSES } from '../../constants/hr.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
-import { ASSIGNMENT_STATUSES, OWNERSHIP_TYPES, VEHICLE_STATUSES, toPublicEnum } from '../../constants/vehicles.js'
+import {
+  ASSIGNMENT_STATUSES,
+  OWNERSHIP_TYPES,
+  PHYSICAL_STATUSES,
+  VEHICLE_STATUSES,
+  toPublicEnum,
+} from '../../constants/vehicles.js'
 import { findEmployeeById } from '../../repositories/hr/hr.repository.js'
 import { findBookingById, transitionBooking } from '../../repositories/bookings/booking.repository.js'
 import {
@@ -845,6 +851,12 @@ async function updateActive(
   } catch {
     // Updates must succeed even if PDF regeneration fails.
   }
+  try {
+    const { syncInvoiceOnContractUpdate } = await import('../finance/contract-invoice.service.js')
+    await syncInvoiceOnContractUpdate(ctx, saved, meta, { reason: 'updated' })
+  } catch {
+    // Updates must succeed even if invoice sync fails.
+  }
   return detail(saved)
 }
 
@@ -1209,6 +1221,7 @@ export async function completeContract(ctx: AccessContext, id: string, meta: Req
     const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
     const open = openAssignment(rows)
     if (open) await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
+    await freeContractVehicle(contract.currentVehicleId ?? open?.vehicleId, contract.organizationId)
     const closure = await recomputeClosureState(contract, ctx.userId)
     const refreshed = (await patchContractClosure(contract.id, contract.organizationId, closure)) ?? contract
     return detail(refreshed)
@@ -1230,6 +1243,10 @@ export async function completeContract(ctx: AccessContext, id: string, meta: Req
     }
     await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
   }
+  await freeContractVehicle(
+    open?.vehicleId ?? saved.currentVehicleId ?? contract.currentVehicleId,
+    saved.organizationId,
+  )
   // D040 — operational close is independent of financial/deposit/readiness.
   const closure = await recomputeClosureState(saved, ctx.userId)
   const withClosure = (await patchContractClosure(saved.id, saved.organizationId, closure)) ?? saved
@@ -1238,6 +1255,36 @@ export async function completeContract(ctx: AccessContext, id: string, meta: Req
     operationalStatus: closure.operationalStatus,
   })
   return detail(withClosure)
+}
+
+/** After completion, free the vehicle for new rentals. */
+async function freeContractVehicle(vehicleId: string | undefined, organizationId: string) {
+  if (!vehicleId) return
+  const vehicle = await findVehicleById(vehicleId)
+  if (!vehicle || vehicle.organizationId !== organizationId) return
+
+  if (vehicle.preparationRequired || vehicle.physicalStatus !== PHYSICAL_STATUSES.READY) {
+    await updateVehicle(vehicle.id, vehicle.organizationId, {
+      preparationRequired: false,
+      physicalStatus: PHYSICAL_STATUSES.READY,
+    })
+  }
+
+  if (
+    vehicle.status === VEHICLE_STATUSES.RENTED ||
+    vehicle.status === VEHICLE_STATUSES.RESERVED ||
+    vehicle.status === VEHICLE_STATUSES.INSPECTION
+  ) {
+    const freed = await transitionVehicleStatus(
+      vehicle.id,
+      vehicle.organizationId,
+      vehicle.status,
+      VEHICLE_STATUSES.AVAILABLE,
+    )
+    if (!freed) {
+      throw conflict('Vehicle status changed while completing the contract. Reload and retry.')
+    }
+  }
 }
 
 export async function terminateContract(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {
@@ -1724,12 +1771,13 @@ export async function recordReturn(ctx: AccessContext, id: string, input: Return
   const existing = await findReturn(contract.id)
   if (existing) return detail(contract)
   const handover = await findHandover(contract.id)
-  if (!handover) throw invalidField('handover', 'Hand the vehicle over before recording the return.')
-  if (input.occurredAt < new Date(handover.occurredAt)) {
-    throw invalidField('occurredAt', 'Return cannot be before handover.')
-  }
-  if (input.mileageKm < Number(handover.mileageKm)) {
-    throw invalidField('mileageKm', 'Return mileage cannot be less than the handover mileage.')
+  if (handover) {
+    if (input.occurredAt < new Date(handover.occurredAt)) {
+      throw invalidField('occurredAt', 'Return cannot be before handover.')
+    }
+    if (input.mileageKm < Number(handover.mileageKm)) {
+      throw invalidField('mileageKm', 'Return mileage cannot be less than the handover mileage.')
+    }
   }
   await insertReturn({
     contractId: contract.id,

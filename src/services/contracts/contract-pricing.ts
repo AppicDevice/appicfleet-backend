@@ -1,4 +1,6 @@
 export const VAT_RATE = 0.05
+/** VAT portion of an amount everywhere: amount × 5/105. */
+export const VAT_PORTION = 5 / 105
 
 export type RentalPeriod = 'daily' | 'weekly' | 'monthly'
 
@@ -23,20 +25,33 @@ type PricingInput = {
   /** Manual amount typed by staff. Empty string means "use rate × units". */
   amountOverride: string
   addVat: boolean
-  /** Kept for callers; unused — VAT is always amount × 5/105 added on top. */
+  /** When true, `amount` is VAT-inclusive (gross). Independent of addVat. */
   amountContainsVat: boolean
 }
 
 /**
- * When Add VAT is on: keep rental amount as-is, VAT = amount × 5/105,
- * total = rental + VAT.
+ * VAT is always amount × 5/105.
+ * Including VAT: amount is gross; net = amount − vat; total = amount.
+ * Add VAT (and not including): total = amount + vat.
+ * Neither: net = total = amount, vat = 0.
  */
-export function computePricing({ rate, units, amountOverride, addVat }: PricingInput) {
+export function computePricing({
+  rate,
+  units,
+  amountOverride,
+  addVat,
+  amountContainsVat,
+}: PricingInput) {
   const baseRental = rate * units
   const amount = amountOverride.trim() === '' ? baseRental : toNumber(amountOverride)
 
+  if (amountContainsVat) {
+    const vat = amount * VAT_PORTION
+    return { baseRental, amount, net: amount - vat, vat, total: amount }
+  }
+
   if (!addVat) return { baseRental, amount, net: amount, vat: 0, total: amount }
 
-  const vat = amount * (5 / 105)
+  const vat = amount * VAT_PORTION
   return { baseRental, amount, net: amount, vat, total: amount + vat }
 }

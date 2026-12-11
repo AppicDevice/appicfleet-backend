@@ -15,9 +15,9 @@ const nameSchema = z
   .min(2, 'Name must be at least 2 characters')
   .max(120, 'Name must be 120 characters or fewer')
 
-const brandingImageUploadSchema = z.object({
+const brandingLetterheadUploadSchema = z.object({
   filename: z.string().trim().min(1).max(200),
-  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+  mimeType: z.literal('application/pdf'),
   contentBase64: z.string().min(1).max(MAX_UPLOAD_BASE64_LENGTH),
 })
 
@@ -27,8 +27,7 @@ const brandingImageUploadSchema = z.object({
  * `null` = clear
  */
 export const organizationPdfBrandingInputSchema = z.object({
-  headerImage: brandingImageUploadSchema.nullable().optional(),
-  footerImage: brandingImageUploadSchema.nullable().optional(),
+  letterheadImage: brandingLetterheadUploadSchema.nullable().optional(),
   /** Pass empty string or null to clear. Length is unrestricted (company T&Cs vary). */
   termsAndConditions: z.string().nullable().optional(),
 })
@@ -52,7 +51,7 @@ export const updateOrganizationBodySchema = z
 export const organizationIdParamsSchema = idParamsSchema
 
 export const organizationPdfImageParamsSchema = idParamsSchema.extend({
-  slot: z.enum(['header', 'footer']),
+  slot: z.enum(['letterhead']),
 })
 
 export const listOrganizationsQuerySchema = paginationQuerySchema.extend({

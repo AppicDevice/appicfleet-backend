@@ -200,12 +200,27 @@ async function resolveLines(
 }
 
 async function detail(invoice: InvoiceRecord) {
-  const [lines, history, allocations] = await Promise.all([
+  const { listInvoicePdfHistory } = await import('../../repositories/finance/invoice-pdf-history.repository.js')
+  const [lines, history, allocations, pdfHistory] = await Promise.all([
     listInvoiceLines(invoice.id),
     listFinanceStatusEvents('invoice', invoice.id),
     listAllocationsByInvoice(invoice.id),
+    listInvoicePdfHistory(invoice.id, invoice.organizationId),
   ])
-  return toInvoiceDetail(invoice, lines, history as Array<Record<string, unknown>>, allocations as Array<Record<string, unknown>>)
+  return toInvoiceDetail(
+    invoice,
+    lines,
+    history as Array<Record<string, unknown>>,
+    allocations as Array<Record<string, unknown>>,
+    pdfHistory.map((row) => ({
+      id: row.id,
+      reason: row.reason,
+      originalFilename: row.originalFilename,
+      byteSize: row.byteSize,
+      mimeType: row.mimeType,
+      createdAt: row.createdAt.toISOString(),
+    })),
+  )
 }
 
 export async function listInvoiceDirectory(ctx: AccessContext, query: ListQuery) {

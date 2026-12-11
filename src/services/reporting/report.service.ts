@@ -517,3 +517,41 @@ export async function getRevenueTrendReport(
     series,
   }
 }
+
+export async function getSalesReport(
+  ctx: AccessContext,
+  query: CommonQuery & { status?: string; vehicleId?: string; search?: string },
+) {
+  assertFinancialReports(ctx)
+  const scope = resolveReportScope(ctx, query)
+  const range = rangeFrom(query)
+  const pagination = resolvePagination(query)
+  const page = await repo.listSalesReport(scope, {
+    from: range.from,
+    toExclusive: range.toExclusive,
+    status: query.status?.toUpperCase(),
+    vehicleId: query.vehicleId,
+    search: query.search,
+    skip: pagination.skip,
+    take: pagination.take,
+    sort: query.sort ?? 'createdAt',
+    order: query.order ?? 'desc',
+  })
+  return {
+    summary: page.summary,
+    trend: page.trend,
+    ...toPaginated(
+      page.items.map((row) => ({
+        ...row,
+        status: toPublicEnum(row.status as never),
+        rentalType: row.rentalType ? String(row.rentalType).toLowerCase() : null,
+        createdAt: row.createdAt.toISOString(),
+        startsAt: row.startsAt.toISOString(),
+        endsAt: row.endsAt.toISOString(),
+      })),
+      pagination.page,
+      pagination.limit,
+      page.total,
+    ),
+  }
+}
