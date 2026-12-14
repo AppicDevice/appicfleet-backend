@@ -92,7 +92,14 @@ import {
 } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
-import { multiplyMoney } from '../../utils/money.js'
+import { addMoney, isZeroMoney, multiplyMoney } from '../../utils/money.js'
+import {
+  computePricing,
+  money as formatMoney,
+  periodUnits,
+  toNumber,
+  type RentalPeriod,
+} from './contract-pricing.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { BOOKING_STATUSES } from '../../constants/bookings.js'
 import type {
@@ -520,6 +527,7 @@ export async function listContractDirectory(ctx: AccessContext, query: ListContr
     branchId: query.branchId,
     customerId: query.customerId,
     vehicleId: query.vehicleId,
+    plate: query.plate,
     startsFrom: query.startsFrom,
     startsTo: query.startsTo,
     activeOnly: query.activeOnly,
@@ -919,6 +927,12 @@ export async function cancelContract(ctx: AccessContext, id: string, reason: str
   }
   const saved = await move(ctx, id, CONTRACT_STATUSES.CANCELLED, reason, meta, {}, PERMISSIONS.CONTRACT_CANCEL)
   await audit(AUDIT_ACTIONS.CONTRACT_CANCEL, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
+  try {
+    const { voidUnpaidContractInvoices } = await import('../finance/contract-invoice.service.js')
+    await voidUnpaidContractInvoices(ctx, saved, meta, reason || 'Contract cancelled')
+  } catch {
+    // Cancel must succeed even if invoice void / GL reverse fails.
+  }
   return detail(saved)
 }
 
@@ -1294,6 +1308,12 @@ export async function terminateContract(ctx: AccessContext, id: string, reason: 
   if (open) await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
   const saved = await move(ctx, id, CONTRACT_STATUSES.TERMINATED, reason, meta, {}, PERMISSIONS.CONTRACT_CANCEL)
   await audit(AUDIT_ACTIONS.CONTRACT_TERMINATE, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
+  try {
+    const { voidUnpaidContractInvoices } = await import('../finance/contract-invoice.service.js')
+    await voidUnpaidContractInvoices(ctx, saved, meta, reason || 'Contract terminated')
+  } catch {
+    // Terminate must succeed even if invoice void / GL reverse fails.
+  }
   return detail(saved)
 }
 
@@ -1411,7 +1431,14 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
     endsAt: input.endsAt.toISOString(),
     renewalConsent: true,
   })
-  return detail(saved ?? contract)
+  const extendedContract = saved ?? contract
+  try {
+    const { ensureSupplementalInvoiceForContract } = await import('../finance/contract-invoice.service.js')
+    await ensureSupplementalInvoiceForContract(ctx, extendedContract, meta, { reason: 'extension' })
+  } catch {
+    // Extension must succeed even if supplemental invoicing fails.
+  }
+  return detail(extendedContract)
 }
 
 export async function amendPricing(ctx: AccessContext, id: string, input: AmendPricingBody, meta: RequestMeta) {
@@ -1439,7 +1466,8 @@ export async function amendPricing(ctx: AccessContext, id: string, input: AmendP
     createdBy: ctx.userId,
   })
   const amendmentId = String(amendment._id)
-  await insertCharge({
+  const previousChargeId = String(current._id)
+  const amendmentCharge = await insertCharge({
     contractId: contract.id,
     organizationId: contract.organizationId,
     kind: CHARGE_KINDS.AMENDMENT,
@@ -1453,11 +1481,31 @@ export async function amendPricing(ctx: AccessContext, id: string, input: AmendP
     periodEnd: new Date(current.periodEnd),
     createdBy: ctx.userId,
   })
-  await supersedeCharge(String(current._id), amendmentId)
+  await supersedeCharge(previousChargeId, amendmentId)
   await audit(AUDIT_ACTIONS.CONTRACT_AMEND, contract, ctx.userId, meta, {
     contractNumber: contract.contractNumber,
     amendmentId,
   })
+  try {
+    const {
+      creditInvoicedChargeForAmendment,
+      ensureSupplementalInvoiceForContract,
+    } = await import('../finance/contract-invoice.service.js')
+    await creditInvoicedChargeForAmendment(
+      ctx,
+      contract,
+      previousChargeId,
+      meta,
+      input.reason || 'Pricing amendment credit',
+    )
+    const amendmentChargeId = amendmentCharge?._id ? String(amendmentCharge._id) : undefined
+    await ensureSupplementalInvoiceForContract(ctx, contract, meta, {
+      reason: 'amendment',
+      chargeIds: amendmentChargeId ? [amendmentChargeId] : undefined,
+    })
+  } catch {
+    // Amendment must succeed even if credit / supplemental invoicing fails.
+  }
   return detail(contract)
 }
 
@@ -1527,7 +1575,7 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
       ? ('TEMPORARY' as const)
       : ('PERMANENT' as const)
 
-  await insertReplacement({
+  const replacement = await insertReplacement({
     contractId: contract.id,
     organizationId: contract.organizationId,
     previousVehicleId: open.vehicleId,
@@ -1545,52 +1593,143 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     requestedBy: ctx.userId,
     approvedBy: ctx.userId,
   })
+  const replacementId = String(replacement._id)
 
   // Pending amounts stay on this contract and carry forward under the replacement vehicle.
   const details = (contract.details ?? {}) as Record<string, unknown>
+
+  // Optional Additional / Discount against the period rate (daily / weekly / monthly).
+  // Charge only the *remaining* rental after the swap — days already driven keep the old rate.
+  const periodRaw = String(details.rentalPeriod ?? 'daily').toLowerCase()
+  const period: RentalPeriod =
+    periodRaw === 'weekly' || periodRaw === 'monthly' ? periodRaw : 'daily'
+  const MS_PER_DAY = 24 * 60 * 60 * 1000
+  const remainingMs = Math.max(0, open.endsAt.getTime() - input.occurredAt.getTime())
+  const remainingDays = Math.max(1, Math.ceil(remainingMs / MS_PER_DAY))
+  const remainingUnits = Math.max(1, periodUnits(remainingDays, period))
+  const oldRate = toNumber(String(details.dailyRate ?? '0'))
+  const amountOverride = typeof details.amountOverride === 'string' ? details.amountOverride : ''
+  const addVat = details.addVat === true || details.addVat === 'true'
+  const amountContainsVat =
+    details.amountContainsVat === true || details.amountContainsVat === 'true'
+
+  let adjustmentTotal: string | null = null
+  let rateDeltaPerUnit = 0
+  let newRate = oldRate
+  let newAmountOverride = amountOverride
+
+  const kind = input.rateAdjustmentKind
+  const rateAdjAmount =
+    input.rateAdjustmentAmount && !isZeroMoney(input.rateAdjustmentAmount)
+      ? input.rateAdjustmentAmount
+      : null
+
+  if (kind && rateAdjAmount) {
+    const delta = toNumber(rateAdjAmount)
+    if (delta > 0) {
+      newRate = kind === 'additional' ? oldRate + delta : Math.max(0, oldRate - delta)
+      rateDeltaPerUnit = newRate - oldRate
+      // Price only the remaining window at old vs new rate (VAT-aware).
+      const oldRemaining = computePricing({
+        rate: oldRate,
+        units: remainingUnits,
+        amountOverride: '',
+        addVat,
+        amountContainsVat,
+      })
+      const newRemaining = computePricing({
+        rate: newRate,
+        units: remainingUnits,
+        amountOverride: '',
+        addVat,
+        amountContainsVat,
+      })
+      adjustmentTotal = formatMoney(newRemaining.total - oldRemaining.total)
+      if (amountOverride.trim() !== '') {
+        newAmountOverride = formatMoney(toNumber(amountOverride) + (newRemaining.total - oldRemaining.total))
+      }
+      if (isZeroMoney(adjustmentTotal)) adjustmentTotal = null
+    }
+  }
+
+  if (adjustmentTotal) {
+    await insertCharge({
+      contractId: contract.id,
+      organizationId: contract.organizationId,
+      kind: CHARGE_KINDS.VEHICLE_ADJUSTMENT,
+      sourceId: `replacement:${replacementId}`,
+      currency: String(contract.currency || 'AED'),
+      unitAmount: formatMoney(rateDeltaPerUnit),
+      quantityDays: remainingUnits,
+      totalAmount: adjustmentTotal,
+      rateType: period.toUpperCase(),
+      periodStart: input.occurredAt,
+      periodEnd: open.endsAt,
+      createdBy: ctx.userId,
+    })
+  }
+
   const chargeRows = await listCharges(contract.id)
   const chargeTotal = chargeRows
     .filter((row) => !row.supersededBy)
     .reduce((sum, row) => sum + (Number(row.totalAmount) || 0), 0)
   const advancePaid = Number(details.advancePaid ?? details.paidTotal ?? 0) || 0
   const balanceFromDetails = Number(details.balanceDue)
-  const pendingAmount = Number.isFinite(balanceFromDetails)
-    ? Math.max(0, balanceFromDetails)
-    : Math.max(0, Math.round((chargeTotal - advancePaid) * 100) / 100)
+  let pendingBase = Number.isFinite(balanceFromDetails)
+    ? balanceFromDetails
+    : Math.round((chargeTotal - advancePaid) * 100) / 100
+  // When balanceDue was already on the contract, fold in this adjustment once.
+  // When recomputed from charges, the new VEHICLE_ADJUSTMENT row is already included.
+  if (adjustmentTotal && Number.isFinite(balanceFromDetails)) {
+    pendingBase += Number(adjustmentTotal) || 0
+  }
+  const pendingAmount = Math.round(pendingBase * 100) / 100
   const pendingMoney = pendingAmount.toFixed(2)
+  const priorAdjustment =
+    typeof details.replacementChargeAmount === 'string' && details.replacementChargeAmount.trim()
+      ? String(details.replacementChargeAmount)
+      : '0.00'
+  const cumulativeAdjustment = adjustmentTotal
+    ? addMoney(priorAdjustment, adjustmentTotal)
+    : priorAdjustment
   const nextDetails: Record<string, unknown> = {
     ...details,
     replacementPendingAmount: pendingMoney,
     replacementPreviousVehicleId: open.vehicleId,
     replacementPreviousPlate: open.vehiclePlate ?? contract.currentPlate ?? '',
-    // Keep balance due on the same contract after the vehicle swap.
+    replacementChargeAmount: cumulativeAdjustment,
+    // Keep balance due on the same contract after the vehicle swap (may be negative = credit).
     balanceDue: pendingMoney,
   }
-
-  // D037 — temporary replacement holds the original vehicle (reserved) for return.
-  // Permanent replacement frees the previous vehicle for other contracts.
-  const previousVehicle = await findVehicleById(open.vehicleId)
-  if (previousVehicle) {
-    if (replacementKind === 'TEMPORARY') {
-      if (
-        previousVehicle.status === VEHICLE_STATUSES.RENTED ||
-        previousVehicle.status === VEHICLE_STATUSES.AVAILABLE
-      ) {
-        await transitionVehicleStatus(
-          previousVehicle.id,
-          previousVehicle.organizationId,
-          previousVehicle.status,
-          VEHICLE_STATUSES.RESERVED,
-        )
-      }
-    } else if (previousVehicle.status === VEHICLE_STATUSES.RENTED) {
-      await transitionVehicleStatus(
-        previousVehicle.id,
-        previousVehicle.organizationId,
-        previousVehicle.status,
-        VEHICLE_STATUSES.AVAILABLE,
-      )
+  if (adjustmentTotal) {
+    nextDetails.dailyRate = formatMoney(newRate)
+    nextDetails.amountOverride = newAmountOverride
+    nextDetails.replacementRateAdjustmentKind = kind
+    nextDetails.replacementRateAdjustmentAmount = rateAdjAmount
+    nextDetails.replacementRatePeriod = period
+    nextDetails.replacementRemainingDays = remainingDays
+    nextDetails.replacementRemainingUnits = remainingUnits
+    const priorGrandRaw =
+      typeof details.grandTotal === 'string' ? details.grandTotal.replace(/,/g, '').trim() : ''
+    if (/^-?\d+(\.\d+)?$/.test(priorGrandRaw)) {
+      nextDetails.grandTotal = addMoney(priorGrandRaw, adjustmentTotal)
     }
+  }
+
+  // Replaced vehicle leaves this contract and becomes Available for the next booking.
+  // (Temporary vs permanent still recorded on the replacement row for history.)
+  const previousVehicle = await findVehicleById(open.vehicleId)
+  if (
+    previousVehicle &&
+    (previousVehicle.status === VEHICLE_STATUSES.RENTED ||
+      previousVehicle.status === VEHICLE_STATUSES.RESERVED)
+  ) {
+    await transitionVehicleStatus(
+      previousVehicle.id,
+      previousVehicle.organizationId,
+      previousVehicle.status,
+      VEHICLE_STATUSES.AVAILABLE,
+    )
   }
 
   // Replacement vehicle takes custody.
@@ -1614,7 +1753,46 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     replacementKind,
     mileageKm: input.mileageKm ?? null,
     pendingAmount: pendingMoney,
+    rateAdjustmentKind: kind ?? null,
+    rateAdjustmentAmount: rateAdjAmount,
+    ratePeriod: period,
+    remainingDays,
+    remainingUnits,
+    previousDailyRate: formatMoney(oldRate),
+    newDailyRate: formatMoney(newRate),
+    chargeAmount: adjustmentTotal,
+    replacementId,
   })
+
+  if (saved) {
+    try {
+      // Keep rental agreement as a normal single-vehicle PDF for the new active vehicle.
+      const { generateContractPdfDocument } = await import('../pdf/operational-documents.service.js')
+      await generateContractPdfDocument(ctx, saved, meta, { reason: 'updated' })
+      // Separate dual-vehicle PDF for this swap only → Contract documents + Replacement History.
+      const { generateReplacementAgreementPdf } = await import(
+        '../pdf/generate-replacement-agreement.service.js'
+      )
+      await generateReplacementAgreementPdf(ctx, saved, meta)
+    } catch {
+      // Replacement must succeed even if PDF regeneration fails.
+    }
+    if (adjustmentTotal) {
+      try {
+        const {
+          syncInvoiceOnContractUpdate,
+          ensureSupplementalInvoiceForContract,
+        } = await import('../finance/contract-invoice.service.js')
+        await syncInvoiceOnContractUpdate(ctx, saved, meta, { reason: 'vehicle_replaced' })
+        await ensureSupplementalInvoiceForContract(ctx, saved, meta, {
+          reason: 'vehicle_replaced',
+        })
+      } catch {
+        // Replacement must succeed even if invoice sync / supplemental fails.
+      }
+    }
+  }
+
   return detail(saved ?? contract)
 }
 
@@ -1819,6 +1997,15 @@ export async function recordReturn(ctx: AccessContext, id: string, input: Return
       amount: fuelFee,
       actorUserId: ctx.userId,
     })
+  }
+
+  if (mileageFee || fuelFee) {
+    try {
+      const { ensureSupplementalInvoiceForContract } = await import('../finance/contract-invoice.service.js')
+      await ensureSupplementalInvoiceForContract(ctx, contract, meta, { reason: 'return_charges' })
+    } catch {
+      // Return must succeed even if supplemental invoicing fails.
+    }
   }
 
   // D040 — return advances operational closure without completing the contract.

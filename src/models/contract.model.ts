@@ -109,7 +109,7 @@ const termsSchema = new Schema(
     contractId: { type: Schema.Types.ObjectId, ref: 'Contract', required: true },
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
     version: { type: Number, required: true, min: 1 },
-    content: { type: String, required: true, maxlength: 20000 },
+    content: { type: String, required: true, maxlength: 200_000 },
     status: { type: String, required: true, enum: Object.values(TERMS_STATUSES) },
     effectiveAt: { type: Date },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },

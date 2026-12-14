@@ -6,6 +6,8 @@ const contractDamageSchema = new Schema(
     contractId: { type: Schema.Types.ObjectId, ref: 'Contract', required: true },
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
+    /** Vehicle on the contract when the damage was recorded (supports replacement history PDFs). */
+    vehicleId: { type: Schema.Types.ObjectId, ref: 'Vehicle' },
     direction: { type: String, required: true, enum: Object.values(DAMAGE_DIRECTIONS) },
     partType: { type: String, required: true, enum: Object.values(DAMAGE_PART_TYPES) },
     description: { type: String, required: true, trim: true, maxlength: 2000 },

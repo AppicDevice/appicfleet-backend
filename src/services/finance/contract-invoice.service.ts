@@ -1,5 +1,10 @@
 import { CHARGE_KINDS } from '../../constants/contracts.js'
-import { DEFAULT_CURRENCY, DEFAULT_TAX_RATE, DOC_STATUSES } from '../../constants/finance.js'
+import {
+  DEFAULT_CURRENCY,
+  DEFAULT_TAX_RATE,
+  DOC_STATUSES,
+  INVOICE_LINE_SOURCES,
+} from '../../constants/finance.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   findChargeBySource,
@@ -9,15 +14,22 @@ import {
 } from '../../repositories/contracts/contract.repository.js'
 import {
   findInvoiceById,
+  findInvoiceLineBySource,
   listInvoices,
   patchInvoiceContractSnapshot,
 } from '../../repositories/finance/finance.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
-import { addMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
+import { addMoney, compareMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { hasPermission } from '../authorization/authorization.service.js'
-import { createInvoiceDraft, postInvoice } from './invoice.service.js'
+import { selectBillableCharges } from '../contracts/contract-rules.js'
+import { createInvoiceDraft, postInvoice, voidInvoice } from './invoice.service.js'
+
+const RECOVERY_CHARGE_KINDS = new Set<string>([
+  CHARGE_KINDS.FINE_RECOVERY,
+  CHARGE_KINDS.TOLL_RECOVERY,
+])
 
 function rentalDays(startsAt: Date, endsAt: Date): number {
   return Math.max(1, Math.ceil((endsAt.getTime() - startsAt.getTime()) / (24 * 60 * 60 * 1000)))
@@ -62,6 +74,33 @@ async function ensureRentalCharge(contract: ContractRecord, actorUserId: string)
   } catch {
     // Unique race: another request inserted the rental line.
   }
+}
+
+/**
+ * Billable contract charges not yet on any invoice line.
+ * Excludes fine/toll recovery (those already post GL via the charges module).
+ */
+export async function listUnbilledContractChargeIds(contract: ContractRecord): Promise<string[]> {
+  const charges = await listCharges(contract.id)
+  const billable = selectBillableCharges(
+    charges.map((row) => ({
+      id: String(row._id),
+      kind: String(row.kind),
+      sourceId: String(row.sourceId),
+      supersededBy: row.supersededBy ? String(row.supersededBy) : undefined,
+    })),
+  ).filter((charge) => !RECOVERY_CHARGE_KINDS.has(charge.kind.toUpperCase()))
+
+  const unbilled: string[] = []
+  for (const charge of billable) {
+    const existing = await findInvoiceLineBySource(
+      contract.organizationId,
+      INVOICE_LINE_SOURCES.CONTRACT_CHARGE,
+      charge.id,
+    )
+    if (!existing) unbilled.push(charge.id)
+  }
+  return unbilled
 }
 
 /**
@@ -166,6 +205,215 @@ export async function ensureInvoiceOnContractActivation(
     })
     return { invoiceId: draft.id, created: true, posted: false, skippedReason: 'auto_post_failed' }
   }
+}
+
+/**
+ * After mid-life charges (extend / amend / replace / return): invoice only unbilled charges.
+ * Soft-fail friendly — callers should wrap so contract ops never block.
+ */
+export async function ensureSupplementalInvoiceForContract(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  meta: RequestMeta,
+  options?: { reason?: string; chargeIds?: string[] },
+): Promise<{ invoiceId?: string; created: boolean; posted: boolean; skippedReason?: string }> {
+  if (!hasPermission(ctx, PERMISSIONS.INVOICE_CREATE)) {
+    return { created: false, posted: false, skippedReason: 'missing_invoice_permission' }
+  }
+
+  const unbilled = await listUnbilledContractChargeIds(contract)
+  const wanted = options?.chargeIds?.length
+    ? unbilled.filter((id) => options.chargeIds!.includes(id))
+    : unbilled
+  if (wanted.length === 0) {
+    return { created: false, posted: false, skippedReason: 'no_unbilled_charges' }
+  }
+
+  const charges = await listCharges(contract.id)
+  let finesTotal = '0.00'
+  for (const charge of charges) {
+    if (!wanted.includes(String(charge._id))) continue
+    if (String(charge.kind) === CHARGE_KINDS.FINE_RECOVERY) {
+      finesTotal = addMoney(finesTotal, String(charge.totalAmount ?? '0.00'))
+    }
+  }
+
+  const vehicle = contract.currentVehicleId ? await findVehicleById(contract.currentVehicleId) : null
+  const days = rentalDays(contract.startsAt, contract.endsAt)
+  const documentDate = new Date()
+  const dueDate =
+    contract.endsAt.getTime() > documentDate.getTime()
+      ? contract.endsAt
+      : new Date(documentDate.getTime() + 7 * 24 * 60 * 60 * 1000)
+
+  const draft = await createInvoiceDraft(
+    ctx,
+    {
+      organizationId: contract.organizationId,
+      customerId: contract.customerId,
+      contractId: contract.id,
+      currency: (contract.currency ?? DEFAULT_CURRENCY).toUpperCase(),
+      documentDate,
+      dueDate,
+      chargeIds: wanted,
+      notes: options?.reason ? `Contract supplement: ${options.reason}` : undefined,
+      contractNumber: contract.contractNumber,
+      vehiclePlate: contract.currentPlate ?? vehicle?.plateNumber,
+      vehicleName: vehicleDisplayLabel(contract, vehicle),
+      rentalStartsAt: contract.startsAt,
+      rentalEndsAt: contract.endsAt,
+      rentalDays: days,
+      finesTotal,
+      source: 'CONTRACT_SUPPLEMENT',
+    },
+    meta,
+  )
+
+  if (!hasPermission(ctx, PERMISSIONS.INVOICE_POST)) {
+    return { invoiceId: draft.id, created: true, posted: false, skippedReason: 'missing_invoice_post_permission' }
+  }
+
+  try {
+    const posted = await postInvoice(ctx, draft.id, meta)
+    return { invoiceId: posted.id, created: true, posted: true }
+  } catch (error) {
+    await recordAuditEvent({
+      action: AUDIT_ACTIONS.INVOICE_POST,
+      entityType: AUDIT_ENTITY_TYPES.INVOICE,
+      entityId: draft.id,
+      actorUserId: ctx.userId,
+      organizationId: contract.organizationId,
+      branchId: contract.branchId,
+      metadata: {
+        autoPostFailed: true,
+        supplement: true,
+        reason: options?.reason ?? 'updated',
+        error: error instanceof Error ? error.message : 'post_failed',
+        contractId: contract.id,
+      },
+      meta,
+    })
+    return { invoiceId: draft.id, created: true, posted: false, skippedReason: 'auto_post_failed' }
+  }
+}
+
+/**
+ * When amending a charge already on a posted invoice: credit that billed line, then
+ * callers invoice the new AMENDMENT charge via ensureSupplementalInvoiceForContract.
+ */
+export async function creditInvoicedChargeForAmendment(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  previousChargeId: string,
+  meta: RequestMeta,
+  reason: string,
+): Promise<{ creditNoteId?: string; credited: boolean; skippedReason?: string }> {
+  if (!hasPermission(ctx, PERMISSIONS.CREDIT_NOTE_CREATE)) {
+    return { credited: false, skippedReason: 'missing_credit_note_permission' }
+  }
+
+  const line = await findInvoiceLineBySource(
+    contract.organizationId,
+    INVOICE_LINE_SOURCES.CONTRACT_CHARGE,
+    previousChargeId,
+  )
+  if (!line) return { credited: false, skippedReason: 'previous_charge_not_invoiced' }
+
+  const invoice = await findInvoiceById(line.invoiceId)
+  if (!invoice || invoice.status !== DOC_STATUSES.POSTED) {
+    return { credited: false, skippedReason: 'invoice_not_posted' }
+  }
+
+  const { createCreditNoteDraft, postCreditNote } = await import('./note.service.js')
+  const draft = await createCreditNoteDraft(
+    ctx,
+    {
+      invoiceId: invoice.id,
+      documentDate: new Date(),
+      reason: reason.trim() || 'Pricing amendment credit',
+      lines: [
+        {
+          description: `Pricing amendment credit — ${line.description}`,
+          quantity: Math.max(1, Math.trunc(Number(line.quantity)) || 1),
+          unitPrice: line.unitPrice,
+          discountAmount: line.discountAmount,
+          taxRatePercent: line.taxRatePercent,
+        },
+      ],
+    },
+    meta,
+  )
+
+  if (!hasPermission(ctx, PERMISSIONS.CREDIT_NOTE_POST)) {
+    return { creditNoteId: draft.id, credited: false, skippedReason: 'missing_credit_note_post_permission' }
+  }
+
+  try {
+    const posted = await postCreditNote(ctx, draft.id, meta)
+    return { creditNoteId: posted.id, credited: true }
+  } catch (error) {
+    await recordAuditEvent({
+      action: AUDIT_ACTIONS.CREDIT_NOTE_POST,
+      entityType: AUDIT_ENTITY_TYPES.CREDIT_NOTE,
+      entityId: draft.id,
+      actorUserId: ctx.userId,
+      organizationId: contract.organizationId,
+      branchId: contract.branchId,
+      metadata: {
+        autoPostFailed: true,
+        error: error instanceof Error ? error.message : 'post_failed',
+        contractId: contract.id,
+        previousChargeId,
+      },
+      meta,
+    })
+    return { creditNoteId: draft.id, credited: false, skippedReason: 'auto_post_failed' }
+  }
+}
+
+/**
+ * Cancel/terminate cleanup: void fully unpaid posted invoices (outstanding == total).
+ * Soft-fails per invoice so contract cancel never blocks.
+ */
+export async function voidUnpaidContractInvoices(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  meta: RequestMeta,
+  reason: string,
+): Promise<{ voided: string[]; skipped: string[] }> {
+  const voided: string[] = []
+  const skipped: string[] = []
+  if (!hasPermission(ctx, PERMISSIONS.INVOICE_VOID)) {
+    return { voided, skipped: ['missing_invoice_void_permission'] }
+  }
+
+  const page = await listInvoices({
+    organizationId: contract.organizationId,
+    contractId: contract.id,
+    skip: 0,
+    take: 100,
+    sort: 'createdAt',
+    order: 'asc',
+  })
+
+  for (const invoice of page.items) {
+    if (invoice.status !== DOC_STATUSES.POSTED) {
+      skipped.push(invoice.id)
+      continue
+    }
+    if (compareMoney(normalizeMoney(invoice.outstandingAmount), normalizeMoney(invoice.totalAmount)) !== 0) {
+      skipped.push(invoice.id)
+      continue
+    }
+    try {
+      await voidInvoice(ctx, invoice.id, reason, meta)
+      voided.push(invoice.id)
+    } catch {
+      skipped.push(invoice.id)
+    }
+  }
+
+  return { voided, skipped }
 }
 
 /**

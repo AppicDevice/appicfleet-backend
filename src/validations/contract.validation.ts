@@ -96,6 +96,8 @@ export const listContractsQuerySchema = paginationQuerySchema.extend({
   branchId: objectIdSchema.optional(),
   customerId: objectIdSchema.optional(),
   vehicleId: objectIdSchema.optional(),
+  /** Filter by current vehicle plate (partial, case-insensitive). */
+  plate: z.string().trim().max(40).optional(),
   startsFrom: instantSchema.optional(),
   startsTo: instantSchema.optional(),
   activeOnly: z
@@ -154,15 +156,41 @@ export const amendPricingBodySchema = z.object({
   effectiveAt: instantSchema,
 })
 
-export const replaceVehicleBodySchema = z.object({
-  vehicleId: objectIdSchema,
-  occurredAt: instantSchema,
-  reason: z.string().trim().min(3).max(500),
-  notes: optionalText(2000),
-  /** D037 — temporary keeps original vehicle held (reserved) for return. */
-  replacementKind: z.enum(['temporary', 'permanent', 'TEMPORARY', 'PERMANENT']).optional(),
-  mileageKm: z.coerce.number().int().min(0).max(5_000_000).optional(),
-})
+export const replaceVehicleBodySchema = z
+  .object({
+    vehicleId: objectIdSchema,
+    occurredAt: instantSchema,
+    reason: z.string().trim().min(3).max(500),
+    notes: optionalText(2000),
+    /** D037 — temporary keeps original vehicle held (reserved) for return. */
+    replacementKind: z.enum(['temporary', 'permanent', 'TEMPORARY', 'PERMANENT']).optional(),
+    mileageKm: z.coerce.number().int().min(0).max(5_000_000).optional(),
+    /**
+     * Adjust the contract period rate (daily / weekly / monthly in details.dailyRate).
+     * `additional` adds the amount to the rate; `discount` subtracts it.
+     * Total impact = rate change × billing units (days / weeks / months).
+     */
+    rateAdjustmentKind: z.enum(['additional', 'discount']).optional(),
+    rateAdjustmentAmount: moneySchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    const hasKind = Boolean(value.rateAdjustmentKind)
+    const hasAmount = value.rateAdjustmentAmount != null && value.rateAdjustmentAmount !== ''
+    if (hasKind && !hasAmount) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['rateAdjustmentAmount'],
+        message: 'Enter the adjustment amount for the selected option.',
+      })
+    }
+    if (hasAmount && !hasKind) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['rateAdjustmentKind'],
+        message: 'Choose Additional or Discount.',
+      })
+    }
+  })
 
 const inspectionFields = {
   occurredAt: instantSchema,
@@ -299,6 +327,93 @@ export const updateClosureBodySchema = z
     { message: 'Provide at least one closure dimension to update.' },
   )
 
+/** Drop blank / non-ObjectId values so the model cannot fail validation with placeholders. */
+const optionalDraftObjectId = z.preprocess((value) => {
+  if (value == null) return undefined
+  const raw = String(value).trim()
+  if (!raw || !/^[a-f\d]{24}$/i.test(raw)) return undefined
+  return raw
+}, objectIdSchema.optional())
+
+const contractAssistantDraftSchema = z.object({
+  type: z
+    .enum(['b2c', 'b2b', 'lpo', 'borrow', 'old_contract', 'draft_b2c', 'draft_b2b', 'non_revenue'])
+    .optional(),
+  emirate: z
+    .enum([
+      'Abu Dhabi',
+      'Ajman',
+      'Dubai',
+      'Fujairah',
+      'Ras Al Khaimah',
+      'Sharjah',
+      'Umm Al Quwain',
+    ])
+    .optional(),
+  customerId: optionalDraftObjectId,
+  customerName: optionalText(200),
+  customerPhone: optionalText(40),
+  customerEmail: optionalText(200),
+  vehicleId: optionalDraftObjectId,
+  vehiclePlate: optionalText(40),
+  vehicleName: optionalText(200),
+  vehicleMake: optionalText(60),
+  vehicleModel: optionalText(60),
+  vehicleYear: optionalText(8),
+  vehicleCategory: optionalText(60),
+  vehicleColor: optionalText(40),
+  startsAt: z.string().trim().min(1).max(40).optional(),
+  endsAt: z.string().trim().min(1).max(40).optional(),
+  dailyRate: moneySchema.optional(),
+  rentalPeriod: z.enum(['daily', 'weekly', 'monthly']).optional(),
+  vatMode: z.enum(['none', 'add', 'included']).optional(),
+  driverName: optionalText(200),
+  notes: optionalText(2000),
+  createNewCustomer: z.boolean().optional(),
+  createNewVehicle: z.boolean().optional(),
+  identityDocumentType: z.enum(['emirates_id', 'passport']).optional(),
+  identityNumber: optionalText(80),
+  nationality: optionalText(60),
+  dateOfBirth: optionalText(20),
+  identityIssuedOn: optionalText(20),
+  identityExpiresOn: optionalText(20),
+  identityIssuePlace: optionalText(100),
+  wantAddons: z.boolean().optional(),
+  addonsConfirmed: z.boolean().optional(),
+  selectedAddons: z
+    .array(
+      z.object({
+        code: z.string().trim().min(1).max(40),
+        name: z.string().trim().min(1).max(120),
+        fee: optionalText(40),
+        qty: optionalText(20),
+      }),
+    )
+    .max(40)
+    .optional(),
+})
+
+export const contractAssistantTurnBodySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  locale: z.enum(['en', 'ar']).optional(),
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().trim().min(1).max(4000),
+      }),
+    )
+    .min(1)
+    .max(40),
+  draft: contractAssistantDraftSchema.optional(),
+})
+
+export const contractAssistantCreateBodySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  signerName: optionalText(200),
+  draft: contractAssistantDraftSchema,
+})
+
 export type CreateContractBody = z.infer<typeof createContractBodySchema>
 export type UpdateContractBody = z.infer<typeof updateContractBodySchema>
 export type ListContractsQuery = z.infer<typeof listContractsQuerySchema>
@@ -318,3 +433,5 @@ export type MulkiyaOcrBody = z.infer<typeof mulkiyaOcrBodySchema>
 export type VatCertificateOcrBody = z.infer<typeof vatCertificateOcrBodySchema>
 export type TradeLicenseOcrBody = z.infer<typeof tradeLicenseOcrBodySchema>
 export type UpdateClosureBody = z.infer<typeof updateClosureBodySchema>
+export type ContractAssistantTurnBody = z.infer<typeof contractAssistantTurnBodySchema>
+export type ContractAssistantCreateBody = z.infer<typeof contractAssistantCreateBodySchema>

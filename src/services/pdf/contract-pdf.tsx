@@ -566,6 +566,13 @@ export type ContractPdfVehicle = {
   receivedBy?: string
 }
 
+/** One vehicle block on replacement / multi-vehicle agreements. */
+export type ContractPdfVehicleSection = {
+  title: string
+  vehicle: ContractPdfVehicle
+  damages?: ContractPdfDamage[]
+}
+
 export type ContractPdfData = {
   contractNumber: string
   status: string
@@ -578,6 +585,8 @@ export type ContractPdfData = {
   hirer: ContractPdfParty
   driver: ContractPdfDriver
   vehicle: ContractPdfVehicle
+  /** When set (e.g. after replace), page 1/2 render each vehicle with its damages. */
+  vehicleSections?: ContractPdfVehicleSection[]
   charges?: ContractPdfCharge[]
   chargesSummary?: ContractPdfChargesSummary
   damages?: ContractPdfDamage[]
@@ -799,51 +808,60 @@ function ContractDetailsPage({ branding, data }: { branding: PdfBranding; data: 
           </DetailCard>
         </View>
 
-        <DetailCard title="Vehicle Details" mark="V" style={s.fullCard}>
-          <View style={s.specsRow}>
-            <View style={s.specCell}>
-              <Text style={s.specLabel}>Vehicle Type</Text>
-              <Text style={s.specValue}>{display(vehicle.category)}</Text>
-            </View>
-            <View style={s.specCell}>
-              <Text style={s.specLabel}>Plate No.</Text>
-              <Text style={s.specValue}>{display(vehicle.plate)}</Text>
-            </View>
-            <View style={s.specCell}>
-              <Text style={s.specLabel}>KM Limit</Text>
-              <Text style={s.specValue}>{display(vehicle.kmLimit)}</Text>
-            </View>
-            <View style={s.specCell}>
-              <Text style={s.specLabel}>Model</Text>
-              <Text style={s.specValue}>{display(vehicle.model)}</Text>
-            </View>
-            <View style={[s.specCell, s.specCellLast]}>
-              <Text style={s.specLabel}>Fuel</Text>
-              <FuelMeter percent={vehicle.fuelPercent} />
-            </View>
-          </View>
+        {(data.vehicleSections?.length ? data.vehicleSections : [{ title: 'Vehicle Details', vehicle }]).map(
+          (section, index) => (
+            <DetailCard
+              key={`vehicle-${index}-${section.vehicle.plate ?? index}`}
+              title={section.title}
+              mark="V"
+              style={s.fullCard}
+            >
+              <View style={s.specsRow}>
+                <View style={s.specCell}>
+                  <Text style={s.specLabel}>Vehicle Type</Text>
+                  <Text style={s.specValue}>{display(section.vehicle.category)}</Text>
+                </View>
+                <View style={s.specCell}>
+                  <Text style={s.specLabel}>Plate No.</Text>
+                  <Text style={s.specValue}>{display(section.vehicle.plate)}</Text>
+                </View>
+                <View style={s.specCell}>
+                  <Text style={s.specLabel}>KM Limit</Text>
+                  <Text style={s.specValue}>{display(section.vehicle.kmLimit)}</Text>
+                </View>
+                <View style={s.specCell}>
+                  <Text style={s.specLabel}>Model</Text>
+                  <Text style={s.specValue}>{display(section.vehicle.model)}</Text>
+                </View>
+                <View style={[s.specCell, s.specCellLast]}>
+                  <Text style={s.specLabel}>Fuel</Text>
+                  <FuelMeter percent={section.vehicle.fuelPercent} />
+                </View>
+              </View>
 
-          <View style={s.tripRow}>
-            <TripCard
-              title="OUT"
-              date={vehicle.outDate}
-              time={vehicle.outTime}
-              kmLabel="KM Out:"
-              kmValue={vehicle.kmOut}
-              personLabel="Given By:"
-              personValue={vehicle.givenBy}
-            />
-            <TripCard
-              title="IN"
-              date={vehicle.inDate}
-              time={vehicle.inTime}
-              kmLabel="KM In:"
-              kmValue={vehicle.kmIn}
-              personLabel="Rec By:"
-              personValue={vehicle.receivedBy}
-            />
-          </View>
-        </DetailCard>
+              <View style={s.tripRow}>
+                <TripCard
+                  title="OUT"
+                  date={section.vehicle.outDate}
+                  time={section.vehicle.outTime}
+                  kmLabel="KM Out:"
+                  kmValue={section.vehicle.kmOut}
+                  personLabel="Given By:"
+                  personValue={section.vehicle.givenBy}
+                />
+                <TripCard
+                  title="IN"
+                  date={section.vehicle.inDate}
+                  time={section.vehicle.inTime}
+                  kmLabel="KM In:"
+                  kmValue={section.vehicle.kmIn}
+                  personLabel="Rec By:"
+                  personValue={section.vehicle.receivedBy}
+                />
+              </View>
+            </DetailCard>
+          ),
+        )}
 
         <View style={s.twinRow} wrap={false}>
           <DetailCard title="Charges Details" mark="$" style={s.halfCard}>
@@ -1058,61 +1076,94 @@ function SignatureBlock({ label }: { label: string }) {
   )
 }
 
-/** Page 2: OUT/IN condition diagrams + damage list. */
+function DamageDetailsCard({
+  title,
+  damages,
+}: {
+  title: string
+  damages: ContractPdfDamage[]
+}) {
+  return (
+    <DetailCard title={title} mark="X" style={s.fullCard}>
+      {damages.length ? (
+        <>
+          <View style={s.damageHeader}>
+            <Text style={[s.chargeHeaderText, s.colDirection]}>Direction</Text>
+            <Text style={[s.chargeHeaderText, s.colPart]}>Part</Text>
+            <Text style={[s.chargeHeaderText, s.colDesc, s.chargeCellLast]}>Description</Text>
+          </View>
+          {damages.map((damage, index) => (
+            <View
+              key={`damage-${title}-${index}`}
+              style={[s.damageRow, index % 2 === 1 ? s.damageRowAlt : {}]}
+              wrap={false}
+            >
+              <Text style={[s.chargeCell, s.chargeCellBold, s.colDirection]}>
+                {damage.direction}
+              </Text>
+              <Text style={[s.chargeCell, s.colPart]}>{damage.partType}</Text>
+              <Text style={[s.chargeCell, s.colDesc, s.chargeCellLast]}>
+                {damage.description}
+              </Text>
+            </View>
+          ))}
+        </>
+      ) : (
+        <Text style={s.emptyText}>No damage recorded.</Text>
+      )}
+    </DetailCard>
+  )
+}
+
+/** Page 2: OUT/IN condition diagrams + damage list (one or more vehicles). */
 function ConditionAndDamagePage({
   branding,
   damages,
+  vehicleSections,
 }: {
   branding: PdfBranding
   damages: ContractPdfDamage[]
+  vehicleSections?: ContractPdfVehicleSection[]
 }) {
-  const outMarked = markedPartsForDirection(damages, 'out')
-  const inMarked = markedPartsForDirection(damages, 'in')
+  const sections =
+    vehicleSections && vehicleSections.length > 0
+      ? vehicleSections
+      : [{ title: 'Vehicle', vehicle: {}, damages }]
 
   return (
-    <Page size="A4" style={pageStyle(branding)} wrap={false}>
+    <Page size="A4" style={pageStyle(branding)}>
       <PdfHeader branding={branding} />
       <View style={contentStyle(branding)}>
-        <DetailCard title="Vehicle Condition (OUT / IN)" mark="C" style={s.fullCard}>
-          <View style={{ padding: 8, backgroundColor: colors.row }}>
-            <View style={s.conditionRow} wrap={false}>
-              <ConditionMap title="OUT" marked={outMarked} />
-              <ConditionMap title="IN" marked={inMarked} />
-            </View>
-            <Text style={{ fontSize: 8, color: colors.muted, marginBottom: 2 }}>
-              Damaged parts are highlighted in red on each diagram.
-            </Text>
-          </View>
-        </DetailCard>
-
-        <DetailCard title="Damage Details" mark="X" style={s.fullCard}>
-          {damages.length ? (
-            <>
-              <View style={s.damageHeader}>
-                <Text style={[s.chargeHeaderText, s.colDirection]}>Direction</Text>
-                <Text style={[s.chargeHeaderText, s.colPart]}>Part</Text>
-                <Text style={[s.chargeHeaderText, s.colDesc, s.chargeCellLast]}>Description</Text>
-              </View>
-              {damages.map((damage, index) => (
-                <View
-                  key={`damage-${index}`}
-                  style={[s.damageRow, index % 2 === 1 ? s.damageRowAlt : {}]}
-                  wrap={false}
-                >
-                  <Text style={[s.chargeCell, s.chargeCellBold, s.colDirection]}>
-                    {damage.direction}
-                  </Text>
-                  <Text style={[s.chargeCell, s.colPart]}>{damage.partType}</Text>
-                  <Text style={[s.chargeCell, s.colDesc, s.chargeCellLast]}>
-                    {damage.description}
+        {sections.map((section, sectionIndex) => {
+          const sectionDamages = section.damages ?? (sections.length === 1 ? damages : [])
+          const outMarked = markedPartsForDirection(sectionDamages, 'out')
+          const inMarked = markedPartsForDirection(sectionDamages, 'in')
+          const plate = display(section.vehicle.plate)
+          const conditionTitle = plate
+            ? `Vehicle Condition — ${plate}`
+            : `Vehicle Condition (OUT / IN)${sections.length > 1 ? ` (${sectionIndex + 1})` : ''}`
+          const damageTitle = plate
+            ? `Damage Details — ${plate}`
+            : sections.length > 1
+              ? `Damage Details — ${section.title}`
+              : 'Damage Details'
+          return (
+            <View key={`condition-${sectionIndex}-${plate || sectionIndex}`}>
+              <DetailCard title={conditionTitle} mark="C" style={s.fullCard}>
+                <View style={{ padding: 8, backgroundColor: colors.row }}>
+                  <View style={s.conditionRow} wrap={false}>
+                    <ConditionMap title="OUT" marked={outMarked} />
+                    <ConditionMap title="IN" marked={inMarked} />
+                  </View>
+                  <Text style={{ fontSize: 8, color: colors.muted, marginBottom: 2 }}>
+                    Damaged parts are highlighted in red on each diagram.
                   </Text>
                 </View>
-              ))}
-            </>
-          ) : (
-            <Text style={s.emptyText}>No damage recorded.</Text>
-          )}
-        </DetailCard>
+              </DetailCard>
+              <DamageDetailsCard title={damageTitle} damages={sectionDamages} />
+            </View>
+          )
+        })}
       </View>
       <PdfFooter branding={branding} />
     </Page>
@@ -1211,10 +1262,14 @@ export function ContractPdfDocument({
   const attachments = data.attachments ?? []
   return (
     <Document>
-      {/* Page 1: Hirer, Driver, Vehicle, Charges, Terms preview, signatures */}
+      {/* Page 1: Hirer, Driver, Vehicle(s), Charges, Terms preview, signatures */}
       <ContractDetailsPage branding={branding} data={data} />
-      {/* Page 2: OUT/IN condition maps + damage details */}
-      <ConditionAndDamagePage branding={branding} damages={damages} />
+      {/* Page 2+: OUT/IN condition maps + damage details per vehicle when replaced */}
+      <ConditionAndDamagePage
+        branding={branding}
+        damages={damages}
+        vehicleSections={data.vehicleSections}
+      />
       {hasTerms ? <TermsAndConditionsPage branding={branding} /> : null}
       {attachments.length ? <AttachmentsPages branding={branding} attachments={attachments} /> : null}
     </Document>

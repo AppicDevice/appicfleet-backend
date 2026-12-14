@@ -376,6 +376,7 @@ export async function listContracts(input: {
   branchId?: string
   customerId?: string
   vehicleId?: string
+  plate?: string
   startsFrom?: Date
   startsTo?: Date
   activeOnly?: boolean
@@ -394,6 +395,9 @@ export async function listContracts(input: {
   if (input.branchId) filter.branchId = toObjectId(input.branchId)
   if (input.customerId) filter.customerId = toObjectId(input.customerId)
   if (input.vehicleId) filter.currentVehicleId = toObjectId(input.vehicleId)
+  if (input.plate) {
+    filter.currentPlate = { $regex: escapeRegex(input.plate), $options: 'i' }
+  }
   if (input.type) filter.type = input.type
   if (input.activeOnly) filter.status = CONTRACT_STATUSES.ACTIVE
   else if (input.status) filter.status = input.status

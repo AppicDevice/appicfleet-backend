@@ -65,7 +65,10 @@ export const errorMiddleware: ErrorRequestHandler = (error, req, res, _next) => 
   } else if (normalized.statusCode >= 500) {
     logger.error(normalized.message, logMeta)
   } else if (normalized.statusCode >= 400) {
-    logger.warn(normalized.message, logMeta)
+    logger.warn(normalized.message, {
+      ...logMeta,
+      ...(normalized.fieldErrors ? { fieldErrors: normalized.fieldErrors } : {}),
+    })
   }
 
   if (res.headersSent) return

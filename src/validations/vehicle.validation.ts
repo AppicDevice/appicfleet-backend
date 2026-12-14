@@ -15,7 +15,7 @@ import {
   VEHICLE_STATUSES,
   VEHICLE_TRANSMISSIONS,
 } from '../constants/vehicles.js'
-import { MONEY_REGEX, isZeroMoney, normalizeMoney } from '../utils/money.js'
+import { MONEY_REGEX, SIGNED_MONEY_REGEX, isZeroMoney, normalizeMoney } from '../utils/money.js'
 import { validateOwnership } from '../services/vehicles/ownership-rules.js'
 import {
   AT_LEAST_ONE_FIELD_MESSAGE,
@@ -167,6 +167,13 @@ export const moneySchema = z
   .string()
   .trim()
   .regex(MONEY_REGEX, 'Use an amount such as 150.00 (up to 2 decimals)')
+  .transform(normalizeMoney)
+
+/** Signed money for credits / surcharges. "−50" → "-50.00", "25.5" → "25.50". */
+export const signedMoneySchema = z
+  .string()
+  .trim()
+  .regex(SIGNED_MONEY_REGEX, 'Use an amount such as 150.00 or -50.00 (up to 2 decimals)')
   .transform(normalizeMoney)
 
 export const positiveMoneySchema = z

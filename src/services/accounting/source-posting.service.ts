@@ -98,6 +98,33 @@ async function buildLines(
     }
   }
 
+  // Mirror of invoice: reduce revenue and AR when a credit note posts.
+  if (body.sourceModule === 'finance' && sourceType === 'CREDIT_NOTE') {
+    const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
+    const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_REVENUE)
+    return {
+      journalType: JOURNAL_TYPES.SALES,
+      lines: [
+        {
+          accountId: revenue,
+          debit: amount,
+          credit: '0.00',
+          customerId: body.customerId,
+          invoiceId: body.invoiceId,
+          contractId: body.contractId,
+        },
+        {
+          accountId: ar,
+          debit: '0.00',
+          credit: amount,
+          customerId: body.customerId,
+          invoiceId: body.invoiceId,
+          contractId: body.contractId,
+        },
+      ],
+    }
+  }
+
   if (body.sourceModule === 'finance' && sourceType === 'PAYMENT') {
     const cash = await requireMapped(organizationId, body.legalEntityId, cashRole)
     const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)

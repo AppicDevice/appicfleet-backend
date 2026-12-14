@@ -36,6 +36,7 @@ import {
 } from './finance-access.js'
 import { assertDraftMutable, canTransitionDoc, creditCapacity } from './finance-rules.js'
 import { calculateInvoice, type InvoiceLineInput } from './invoice-calc.js'
+import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
 import { applyPostedCredit } from './invoice.service.js'
 import {
   toCreditNoteDetail,
@@ -296,6 +297,29 @@ export async function postCreditNote(ctx: AccessContext, id: string, meta: Reque
     reason: 'posted',
     actorUserId: ctx.userId,
   })
+  const postedJournal = await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: posted.organizationId,
+      legalEntityId: posted.legalEntityId,
+      branchId: posted.branchId,
+      sourceModule: 'finance',
+      sourceType: 'CREDIT_NOTE',
+      sourceId: posted.id,
+      eventType: 'credit_note.posted',
+      entityType: 'credit_note',
+      amount: posted.totalAmount,
+      currency: posted.currency,
+      description: `Credit note ${posted.documentNumber ?? posted.id}`,
+      accountingDate: posted.postedAt ?? new Date(),
+      idempotencyKey: `credit_note.posted:${posted.id}`,
+      customerId: posted.customerId,
+      invoiceId: invoice.id,
+      contractId: posted.contractId ?? invoice.contractId,
+      extraPayload: { documentNumber: posted.documentNumber, invoiceId: invoice.id },
+    },
+    meta,
+  )
   await recordAuditEvent({
     action: AUDIT_ACTIONS.CREDIT_NOTE_POST,
     entityType: AUDIT_ENTITY_TYPES.CREDIT_NOTE,
@@ -303,7 +327,11 @@ export async function postCreditNote(ctx: AccessContext, id: string, meta: Reque
     actorUserId: ctx.userId,
     organizationId: posted.organizationId,
     branchId: posted.branchId,
-    metadata: { documentNumber, invoiceId: invoice.id },
+    metadata: {
+      documentNumber,
+      invoiceId: invoice.id,
+      accountingJournalId: postedJournal.journalId,
+    },
     meta,
   })
   const noteLines = await listCreditNoteLines(posted.id)

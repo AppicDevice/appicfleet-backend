@@ -22,10 +22,12 @@ export const CONTRACT_DOCUMENT_TYPES = {
   TRADE_LICENSE: 'TRADE_LICENSE',
   LPO: 'LPO',
   ADDITIONAL: 'ADDITIONAL',
-  /** System-generated PDF on contract save/activation. */
+  /** System-generated rental agreement PDF on contract save/activation. */
   GENERATED_CONTRACT: 'GENERATED_CONTRACT',
-  /** System-generated invoice PDF attached to the contract. */
+  /** System-generated tax invoice PDF attached to the contract. */
   GENERATED_INVOICE: 'GENERATED_INVOICE',
+  /** System-generated dual-vehicle PDF after a vehicle replacement (does not replace the contract PDF). */
+  GENERATED_REPLACEMENT: 'GENERATED_REPLACEMENT',
 } as const
 export type ContractDocumentType = (typeof CONTRACT_DOCUMENT_TYPES)[keyof typeof CONTRACT_DOCUMENT_TYPES]
 
@@ -97,6 +99,8 @@ export const CHARGE_KINDS = {
   ADDON: 'ADDON',
   MILEAGE: 'MILEAGE',
   FUEL: 'FUEL',
+  /** Signed adjustment when replacing a vehicle (positive = surcharge, negative = credit). */
+  VEHICLE_ADJUSTMENT: 'VEHICLE_ADJUSTMENT',
 } as const
 export type ChargeKind = (typeof CHARGE_KINDS)[keyof typeof CHARGE_KINDS]
 

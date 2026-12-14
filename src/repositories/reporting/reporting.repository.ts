@@ -1490,7 +1490,7 @@ function detailMoney(details: Record<string, unknown> | undefined, ...keys: stri
     const raw = details[key]
     if (raw == null || raw === '') continue
     const cleaned = String(raw).replace(/,/g, '').trim()
-    if (!/^\d+(\.\d+)?$/.test(cleaned)) continue
+    if (!/^-?\d+(\.\d+)?$/.test(cleaned)) continue
     const amount = normalizeMoney(cleaned)
     if (amount !== '0.00') return amount
   }
@@ -1732,6 +1732,7 @@ export async function listSalesReport(
     const damageCharge = detailMoney(details, 'damageCharges', 'damage')
     const extraKm = detailMoney(details, 'extraKmCharges', 'extraKmCharge')
     const otherCharges = detailMoney(details, 'otherCharges')
+    const replacementCharge = detailMoney(details, 'replacementChargeAmount')
     const customAddons = sumCustomAddonFees(details)
     const addonTotal = [
       deliveryCharge,
@@ -1749,6 +1750,7 @@ export async function listSalesReport(
       damageCharge,
       extraKm,
       otherCharges,
+      replacementCharge,
       customAddons,
     ].reduce((sum, value) => addMoney(sum, value), '0.00')
 
@@ -1891,6 +1893,7 @@ export async function listSalesReport(
       detailMoney(details, 'damageCharges', 'damage'),
       detailMoney(details, 'extraKmCharges', 'extraKmCharge'),
       detailMoney(details, 'otherCharges'),
+      detailMoney(details, 'replacementChargeAmount'),
       sumCustomAddonFees(details),
     ]
     let commercial = addonBits.reduce((sum, value) => addMoney(sum, value), rent)

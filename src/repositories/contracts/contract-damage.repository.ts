@@ -7,6 +7,7 @@ export type ContractDamageRecord = {
   contractId: string
   organizationId: string
   branchId: string
+  vehicleId?: string
   direction: string
   partType: string
   description: string
@@ -23,6 +24,7 @@ type PersistableDamage = {
   contractId: { toString(): string }
   organizationId: { toString(): string }
   branchId: { toString(): string }
+  vehicleId?: { toString(): string } | null
   direction: string
   partType: string
   description: string
@@ -40,6 +42,7 @@ function toRecord(doc: PersistableDamage): ContractDamageRecord {
     contractId: doc.contractId.toString(),
     organizationId: doc.organizationId.toString(),
     branchId: doc.branchId.toString(),
+    vehicleId: doc.vehicleId ? doc.vehicleId.toString() : undefined,
     direction: doc.direction,
     partType: doc.partType,
     description: doc.description,
@@ -56,6 +59,7 @@ export async function insertContractDamage(input: {
   contractId: string
   organizationId: string
   branchId: string
+  vehicleId?: string
   direction: string
   partType: string
   description: string
@@ -71,6 +75,7 @@ export async function insertContractDamage(input: {
       contractId: toObjectId(input.contractId),
       organizationId: toObjectId(input.organizationId),
       branchId: toObjectId(input.branchId),
+      vehicleId: input.vehicleId ? toObjectId(input.vehicleId) : undefined,
       recordedBy: toObjectId(input.recordedBy),
     })
     return toRecord(doc)

@@ -39,11 +39,18 @@ import {
   updateContractHandler,
   uploadContractDocumentHandler,
 } from '../controllers/contracts/contract.controller.js'
+import {
+  contractAssistantCreateHandler,
+  contractAssistantStatusHandler,
+  contractAssistantTurnHandler,
+} from '../controllers/contracts/contract-assistant.controller.js'
 import { authenticate, requirePermission } from '../middlewares/auth.middleware.js'
 import { validate } from '../middlewares/validation.middleware.js'
 import { idParamsSchema } from '../validations/common.validation.js'
 import {
   amendPricingBodySchema,
+  contractAssistantCreateBodySchema,
+  contractAssistantTurnBodySchema,
   contractDocumentOcrBodySchema,
   mulkiyaOcrBodySchema,
   vatCertificateOcrBodySchema,
@@ -104,6 +111,23 @@ contractRouter.post(
   requirePermission(PERMISSIONS.CONTRACT_VIEW),
   validate({ body: tradeLicenseOcrBodySchema }),
   tradeLicenseOcrHandler,
+)
+contractRouter.get(
+  '/ai-assistant/status',
+  requirePermission(PERMISSIONS.CONTRACT_CREATE),
+  contractAssistantStatusHandler,
+)
+contractRouter.post(
+  '/ai-assistant/turn',
+  requirePermission(PERMISSIONS.CONTRACT_CREATE),
+  validate({ body: contractAssistantTurnBodySchema }),
+  contractAssistantTurnHandler,
+)
+contractRouter.post(
+  '/ai-assistant/create',
+  requirePermission(PERMISSIONS.CONTRACT_CREATE),
+  validate({ body: contractAssistantCreateBodySchema }),
+  contractAssistantCreateHandler,
 )
 contractRouter.post('/', requirePermission(PERMISSIONS.CONTRACT_CREATE), validate({ body: createContractBodySchema }), createContractHandler)
 contractRouter.post(

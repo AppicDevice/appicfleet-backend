@@ -1,7 +1,13 @@
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 import { z } from 'zod'
 
-dotenv.config({ quiet: true })
+// Always load backend/.env from this package root (not the process cwd).
+dotenv.config({
+  path: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.env'),
+  quiet: true,
+})
 
 const durationSchema = z.string().regex(/^\d+[smhd]$/, 'Use a duration such as 15m, 12h, or 7d')
 
@@ -39,6 +45,9 @@ const envSchema = z
     AWS_SECRET_ACCESS_KEY: z.string().min(1).optional(),
     /** Optional key prefix inside the bucket, e.g. fleet-uploads */
     AWS_S3_PREFIX: z.string().default('fleet-uploads'),
+    /** Optional OpenAI credentials for the contract AI assistant. */
+    OPENAI_API_KEY: z.string().min(1).optional(),
+    OPENAI_MODEL: z.string().min(1).default('gpt-4o'),
   })
   .superRefine((value, context) => {
     if (value.JWT_ACCESS_SECRET === value.JWT_REFRESH_SECRET) {
@@ -87,6 +96,8 @@ function loadEnv() {
     AWS_ACCESS_KEY_ID: read('AWS_ACCESS_KEY_ID'),
     AWS_SECRET_ACCESS_KEY: read('AWS_SECRET_ACCESS_KEY'),
     AWS_S3_PREFIX: read('AWS_S3_PREFIX'),
+    OPENAI_API_KEY: read('OPENAI_API_KEY'),
+    OPENAI_MODEL: read('OPENAI_MODEL'),
   })
 
   if (!parsed.success) {
@@ -126,6 +137,8 @@ function loadEnv() {
     awsAccessKeyId: value.AWS_ACCESS_KEY_ID,
     awsSecretAccessKey: value.AWS_SECRET_ACCESS_KEY,
     awsS3Prefix: value.AWS_S3_PREFIX,
+    openaiApiKey: value.OPENAI_API_KEY,
+    openaiModel: value.OPENAI_MODEL,
   } as const
 }
 

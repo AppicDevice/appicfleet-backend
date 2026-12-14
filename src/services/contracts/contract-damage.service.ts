@@ -121,6 +121,7 @@ export async function createContractDamage(
       contractId: contract.id,
       organizationId: contract.organizationId,
       branchId: contract.branchId,
+      vehicleId: contract.currentVehicleId,
       direction: input.direction,
       partType: input.partType,
       description,

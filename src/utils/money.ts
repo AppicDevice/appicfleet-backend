@@ -1,28 +1,42 @@
 /**
  * Money is never a JS number. Amounts travel and are stored as decimal strings ("150.00").
+ * Signed amounts ("-50.00") are allowed for credits / vehicle-replacement adjustments.
  */
 export const MONEY_REGEX = /^\d{1,12}(\.\d{1,2})?$/
+export const SIGNED_MONEY_REGEX = /^-?\d{1,12}(\.\d{1,2})?$/
 
 export function isMoneyString(value: string): boolean {
   return MONEY_REGEX.test(value)
 }
 
-/** "150" -> "150.00", "150.5" -> "150.50". Input must already match MONEY_REGEX. */
-export function normalizeMoney(value: string): string {
-  const [whole = '0', fraction = ''] = value.split('.')
-  const trimmed = whole.replace(/^0+(?=\d)/, '')
-  return `${trimmed}.${fraction.padEnd(2, '0')}`
+export function isSignedMoneyString(value: string): boolean {
+  return SIGNED_MONEY_REGEX.test(value)
 }
 
-/** True for "0", "0.0", "0.00". Input must already match MONEY_REGEX. */
+/** "150" -> "150.00", "150.5" -> "150.50", "-50.5" -> "-50.50". */
+export function normalizeMoney(value: string): string {
+  const trimmedInput = value.trim()
+  const negative = trimmedInput.startsWith('-')
+  const raw = negative ? trimmedInput.slice(1) : trimmedInput
+  const [whole = '0', fraction = ''] = raw.split('.')
+  const trimmed = whole.replace(/^0+(?=\d)/, '') || '0'
+  const normalized = `${trimmed}.${fraction.padEnd(2, '0')}`
+  if (negative && !/^0+\.0+$/.test(normalized)) return `-${normalized}`
+  return normalized
+}
+
+/** True for "0", "0.0", "0.00", "-0.00". */
 export function isZeroMoney(value: string): boolean {
-  return /^0+(\.0+)?$/.test(value)
+  return /^-?0+(\.0+)?$/.test(value)
 }
 
 function toCents(amount: string): bigint {
   const normalized = normalizeMoney(amount)
-  const [whole = '0', fraction = '00'] = normalized.split('.')
-  return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0').slice(0, 2))
+  const negative = normalized.startsWith('-')
+  const absolute = negative ? normalized.slice(1) : normalized
+  const [whole = '0', fraction = '00'] = absolute.split('.')
+  const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0').slice(0, 2))
+  return negative ? -cents : cents
 }
 
 function fromCents(cents: bigint): string {

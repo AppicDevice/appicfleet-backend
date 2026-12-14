@@ -40,6 +40,7 @@ import {
   resolveFinanceOrganization,
 } from './finance-access.js'
 import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
+import { reverseJournal } from '../accounting/posting.service.js'
 import { assertDraftMutable, canTransitionDoc } from './finance-rules.js'
 import { calculateInvoice, type InvoiceLineInput } from './invoice-calc.js'
 import { toInvoiceDetail, toInvoiceResource } from './finance.mapper.js'
@@ -576,6 +577,15 @@ export async function voidInvoice(ctx: AccessContext, id: string, reason: string
   if (!canTransitionDoc(existing.status, DOC_STATUSES.VOIDED)) {
     throw invalidField('status', `An invoice cannot move from ${toPublicEnum(existing.status)} to voided`)
   }
+  // Keep GL aligned: reverse the posting journal before voiding a posted invoice.
+  if (existing.status === DOC_STATUSES.POSTED && existing.accountingJournalId) {
+    await reverseJournal(
+      ctx,
+      existing.accountingJournalId,
+      reason.trim() || `Void invoice ${existing.documentNumber ?? existing.id}`,
+      meta,
+    )
+  }
   const voided = await transitionInvoice(existing.id, existing.status, DOC_STATUSES.VOIDED, {
     actorUserId: ctx.userId,
   })
@@ -590,7 +600,10 @@ export async function voidInvoice(ctx: AccessContext, id: string, reason: string
     reason,
     actorUserId: ctx.userId,
   })
-  await audit(AUDIT_ACTIONS.INVOICE_VOID, voided, ctx.userId, meta, { reason })
+  await audit(AUDIT_ACTIONS.INVOICE_VOID, voided, ctx.userId, meta, {
+    reason,
+    accountingJournalId: existing.accountingJournalId,
+  })
   return detail(voided)
 }
 

@@ -15,7 +15,7 @@ function moneyOf(value: unknown): string | undefined {
   const text = textOf(value)
   if (!text) return undefined
   const cleaned = text.replace(/,/g, '')
-  if (!/^\d+(\.\d+)?$/.test(cleaned)) return undefined
+  if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return undefined
   const amount = normalizeMoney(cleaned)
   return amount === '0.00' ? undefined : amount
 }
@@ -74,7 +74,8 @@ function finalizeLine(line: DraftLine): InvoicePdfLine {
   } catch {
     taxableBase = amount
   }
-  if (Number(taxableBase) < 0) taxableBase = '0.00'
+  // Clamp only when a positive line was over-discounted; keep credits (negative adjustments).
+  if (Number(taxableBase) < 0 && Number(amount) >= 0) taxableBase = '0.00'
 
   if (!line.taxable) {
     return {
@@ -140,6 +141,8 @@ function friendlyChargeDescription(kind: string, sourceId?: string): string {
       return 'Extra Km Charges'
     case CHARGE_KINDS.FUEL:
       return 'Fuel Charges'
+    case CHARGE_KINDS.VEHICLE_ADJUSTMENT:
+      return 'Vehicle Replacement Adjustment'
     default:
       return kind.replace(/_/g, ' ')
   }
@@ -336,6 +339,15 @@ function buildDetailLines(details: Record<string, unknown>, inclusiveDefault: bo
       inclusive: true,
     })
   }
+  if (moneyOf(details.replacementChargeAmount)) {
+    pushLine(rows, {
+      key: 'vehicle-adjustment',
+      description: 'Vehicle Replacement Adjustment',
+      amount: moneyOf(details.replacementChargeAmount)!,
+      taxable: false,
+      inclusive: false,
+    })
+  }
   if (moneyOf(details.additionalDriverCharge) || moneyOf(details.addDriverFee)) {
     pushLine(rows, {
       key: 'add-driver',
@@ -412,6 +424,13 @@ export function buildInvoicePdfData(input: {
     const gross = moneyOf(charge.totalAmount)
     if (!gross) continue
     if (charge.kind === CHARGE_KINDS.RENTAL && draft.some((row) => row.key === 'rental')) continue
+    // Prefer the cumulative details line for vehicle adjustments (avoids double-counting).
+    if (
+      charge.kind === CHARGE_KINDS.VEHICLE_ADJUSTMENT &&
+      draft.some((row) => row.key === 'vehicle-adjustment')
+    ) {
+      continue
+    }
     const key =
       charge.kind === CHARGE_KINDS.RENTAL
         ? 'rental'
@@ -419,7 +438,9 @@ export function buildInvoicePdfData(input: {
           ? `protection:${String(charge.sourceId || '').replace(/^protection:/i, '')}`
           : charge.kind === CHARGE_KINDS.ADDON
             ? `addon:${String(charge.sourceId || '').replace(/^addon:/i, '')}`
-            : `charge:${charge.kind}:${charge.sourceId || ''}`
+            : charge.kind === CHARGE_KINDS.VEHICLE_ADJUSTMENT
+              ? 'vehicle-adjustment'
+              : `charge:${charge.kind}:${charge.sourceId || ''}`
     const tax = moneyOf(charge.taxAmount)
     const net =
       tax && tax !== '0.00'
@@ -436,7 +457,12 @@ export function buildInvoicePdfData(input: {
       key,
       description: friendlyChargeDescription(String(charge.kind), charge.sourceId),
       amount: tax && tax !== '0.00' ? net : gross,
-      taxable: Boolean(tax && tax !== '0.00') || charge.kind === CHARGE_KINDS.RENTAL || charge.kind === CHARGE_KINDS.PROTECTION || charge.kind === CHARGE_KINDS.ADDON,
+      taxable:
+        charge.kind !== CHARGE_KINDS.VEHICLE_ADJUSTMENT &&
+        (Boolean(tax && tax !== '0.00') ||
+          charge.kind === CHARGE_KINDS.RENTAL ||
+          charge.kind === CHARGE_KINDS.PROTECTION ||
+          charge.kind === CHARGE_KINDS.ADDON),
       inclusive: false,
     })
   }

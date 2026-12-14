@@ -1,5 +1,5 @@
 import React from 'react'
-import { CONTRACT_DOCUMENT_TYPES } from '../../constants/contracts.js'
+import { CHARGE_KINDS, CONTRACT_DOCUMENT_TYPES } from '../../constants/contracts.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 import { insertAgreementHistory } from '../../repositories/contracts/contract-agreement-history.repository.js'
 import { insertInvoicePdfHistory } from '../../repositories/finance/invoice-pdf-history.repository.js'
@@ -13,8 +13,16 @@ import {
   findHandover,
   findReturn,
   listCharges,
+  listReplacements,
   type ContractRecord,
 } from '../../repositories/contracts/contract.repository.js'
+import {
+  AGREEMENT_HISTORY_REASON_REPLACED,
+  buildContractPdfVehicle,
+  buildReplacementVehicleSections,
+  mapContractPdfDamage,
+  replacementAgreementFilename,
+} from './build-contract-pdf-data.js'
 import { listCustomerDocuments } from '../../repositories/customers/customer-document.repository.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
 import {
@@ -22,6 +30,7 @@ import {
   listInvoiceLines,
   type InvoiceRecord,
 } from '../../repositories/finance/finance.repository.js'
+import { findEmployeeById, type EmployeeRecord } from '../../repositories/hr/hr.repository.js'
 import { findLegalEntityById } from '../../repositories/legal-entities/legal-entity.repository.js'
 import { findOrganizationById } from '../../repositories/organizations/organization.repository.js'
 import { findTaxConfiguration } from '../../repositories/tax/tax.repository.js'
@@ -109,6 +118,17 @@ function textOf(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed || undefined
+}
+
+function flagOf(value: unknown): boolean {
+  return value === true || value === 'true' || value === 1 || value === '1'
+}
+
+function employeeDisplayName(employee: EmployeeRecord): string {
+  return [employee.firstName, employee.middleName, employee.lastName]
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter(Boolean)
+    .join(' ')
 }
 
 function titleCase(value?: string): string | undefined {
@@ -208,7 +228,8 @@ async function collectContractAttachments(input: {
   for (const doc of contractDocs) {
     if (
       doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_CONTRACT ||
-      doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_INVOICE
+      doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_INVOICE ||
+      doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_REPLACEMENT
     ) {
       continue
     }
@@ -255,7 +276,11 @@ export async function generateContractPdfDocument(
   ctx: AccessContext,
   contract: ContractRecord,
   meta: RequestMeta,
-  options?: { reason?: string },
+  options?: {
+    reason?: string
+    /** Multi-vehicle PDF saved as GENERATED_REPLACEMENT — never overwrites the rental agreement. */
+    asReplacementDocument?: boolean
+  },
 ) {
   const organization = await findOrganizationById(contract.organizationId)
   const { branding, letterheadPdfBytes } = await resolvePdfBranding(
@@ -264,23 +289,40 @@ export async function generateContractPdfDocument(
   )
   const details = (contract.details ?? {}) as Record<string, unknown>
   const dailyRate = details.dailyRate != null ? String(details.dailyRate) : undefined
+  const staffDriverId =
+    contract.staffDriverEmployeeId ||
+    textOf(details.staffDriverEmployeeId) ||
+    textOf(details.staffDriver) ||
+    undefined
+  const staffDriverIdLooksValid = Boolean(staffDriverId && /^[a-f\d]{24}$/i.test(staffDriverId))
 
-  const [charges, damages, customer, vehicle, handover, vehicleReturn, attachments] =
-    await Promise.all([
-      listCharges(contract.id),
-      listContractDamages(contract.id, contract.organizationId),
-      findCustomerById(contract.customerId),
-      contract.currentVehicleId
-        ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
-        : Promise.resolve(null),
-      findHandover(contract.id),
-      findReturn(contract.id),
-      collectContractAttachments({
-        contract,
-        vehicleId: contract.currentVehicleId,
-        customerId: contract.customerId,
-      }),
-    ])
+  const [
+    charges,
+    damages,
+    customer,
+    vehicle,
+    handover,
+    vehicleReturn,
+    attachments,
+    replacements,
+    staffDriverEmployee,
+  ] = await Promise.all([
+    listCharges(contract.id),
+    listContractDamages(contract.id, contract.organizationId),
+    findCustomerById(contract.customerId),
+    contract.currentVehicleId
+      ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
+      : Promise.resolve(null),
+    findHandover(contract.id),
+    findReturn(contract.id),
+    collectContractAttachments({
+      contract,
+      vehicleId: contract.currentVehicleId,
+      customerId: contract.customerId,
+    }),
+    listReplacements(contract.id),
+    staffDriverIdLooksValid ? findEmployeeById(staffDriverId!) : Promise.resolve(null),
+  ])
 
   const hirerName =
     textOf(details.custName) ||
@@ -303,25 +345,55 @@ export async function generateContractPdfDocument(
   const hirerPhone =
     textOf(details.custMobile) || customer?.phone || contract.customerSnapshot?.phone
 
-  const driverName = contract.driverName || hirerName
-  const driverLicense =
-    textOf(details.driverLicense) ||
-    textOf(details.drivingLicense) ||
-    textOf(details.custLicenseNumber) ||
-    customer?.licenseNumber
-  const driverLicenseIssue =
-    moneyDate(details.driverLicenseIssue as string | Date | null | undefined) ||
-    moneyDate(details.custLicenseIssue as string | Date | null | undefined) ||
-    moneyDate(customer?.licenseIssuedOn)
-  const driverLicenseExpiry =
-    moneyDate(details.driverLicenseExpiry as string | Date | null | undefined) ||
-    moneyDate(details.custLicenseExpiry as string | Date | null | undefined) ||
-    moneyDate(customer?.licenseExpiresOn)
-  const driverLicensePlace =
-    textOf(details.driverLicensePlace) ||
-    textOf(details.custLicensePlace) ||
-    textOf(details.custIdIssuePlace) ||
-    customer?.identityIssuePlace
+  const staffDriverNameSnap =
+    textOf(details.staffDriverName) ||
+    (staffDriverEmployee ? employeeDisplayName(staffDriverEmployee) : undefined)
+  // Chauffeur / company driver going with the vehicle → Driver Details; otherwise keep hirer/driver.
+  const useStaffAsDriver =
+    flagOf(details.chauffeur) && Boolean(staffDriverNameSnap || staffDriverEmployee)
+
+  const driverName = useStaffAsDriver
+    ? staffDriverNameSnap || contract.driverName || hirerName
+    : contract.driverName || hirerName
+  const driverNationality = useStaffAsDriver
+    ? staffDriverEmployee?.nationality || undefined
+    : hirerNationality
+  const driverDob = useStaffAsDriver
+    ? moneyDate(staffDriverEmployee?.dateOfBirth) || undefined
+    : hirerDob
+  const driverLicense = useStaffAsDriver
+    ? staffDriverEmployee?.drivingLicenseNumber ||
+      textOf(details.driverLicense) ||
+      textOf(details.drivingLicense)
+    : textOf(details.driverLicense) ||
+      textOf(details.drivingLicense) ||
+      textOf(details.custLicenseNumber) ||
+      customer?.licenseNumber
+  const driverLicenseIssue = useStaffAsDriver
+    ? moneyDate(staffDriverEmployee?.dateOfIssue) ||
+      moneyDate(details.driverLicenseIssue as string | Date | null | undefined)
+    : moneyDate(details.driverLicenseIssue as string | Date | null | undefined) ||
+      moneyDate(details.custLicenseIssue as string | Date | null | undefined) ||
+      moneyDate(customer?.licenseIssuedOn)
+  const driverLicenseExpiry = useStaffAsDriver
+    ? moneyDate(staffDriverEmployee?.dateOfExpiry) ||
+      moneyDate(details.driverLicenseExpiry as string | Date | null | undefined)
+    : moneyDate(details.driverLicenseExpiry as string | Date | null | undefined) ||
+      moneyDate(details.custLicenseExpiry as string | Date | null | undefined) ||
+      moneyDate(customer?.licenseExpiresOn)
+  const driverLicensePlace = useStaffAsDriver
+    ? staffDriverEmployee?.placeOfIssue ||
+      textOf(details.driverLicensePlace)
+    : textOf(details.driverLicensePlace) ||
+      textOf(details.custLicensePlace) ||
+      textOf(details.custIdIssuePlace) ||
+      customer?.identityIssuePlace
+  const driverPhone = useStaffAsDriver
+    ? staffDriverEmployee?.personalPhone ||
+      staffDriverEmployee?.workPhone ||
+      textOf(details.driverMobile) ||
+      textOf(details.driverPhone)
+    : textOf(details.driverMobile) || textOf(details.driverPhone) || hirerPhone
 
   const outAt = handover?.occurredAt instanceof Date ? handover.occurredAt : contract.startsAt
   const inAt = vehicleReturn?.occurredAt instanceof Date ? vehicleReturn.occurredAt : contract.endsAt
@@ -330,26 +402,68 @@ export async function generateContractPdfDocument(
       ? String(handover.fuelPercent)
       : textOf(details.fuelPercent) || textOf(details.fuelLevel)
 
+  const asReplacementDocument = Boolean(options?.asReplacementDocument)
   const activeCharges = charges.filter((row) => !row.supersededBy)
-  const chargeTaxTotal = activeCharges.reduce((sum, row) => {
+  // Rental agreement PDF stays like a normal single-vehicle contract: no replacement adjustment lines.
+  const pdfCharges = asReplacementDocument
+    ? activeCharges
+    : activeCharges.filter((row) => String(row.kind) !== CHARGE_KINDS.VEHICLE_ADJUSTMENT)
+  const chargeTaxTotal = pdfCharges.reduce((sum, row) => {
     const tax = Number(row.taxAmount ?? 0)
     return Number.isFinite(tax) ? sum + tax : sum
   }, 0)
-  const chargeNetTotal = activeCharges.reduce((sum, row) => {
+  const chargeNetTotal = pdfCharges.reduce((sum, row) => {
     const total = Number(row.totalAmount ?? 0)
     const tax = Number(row.taxAmount ?? 0)
     const net = Number.isFinite(total) ? total - (Number.isFinite(tax) ? tax : 0) : 0
     return sum + net
   }, 0)
-  const chargeGrandTotal = activeCharges.reduce((sum, row) => {
+  const chargeGrandTotal = pdfCharges.reduce((sum, row) => {
     const total = Number(row.totalAmount ?? 0)
     return Number.isFinite(total) ? sum + total : sum
   }, 0)
   const moneyOrFallback = (value: unknown, fallback?: string) =>
     textOf(value) || fallback
 
+  const vehicleContext = {
+    details,
+    fuelPercent,
+    outAt,
+    inAt,
+    kmOut:
+      handover && typeof handover.mileageKm === 'number'
+        ? String(handover.mileageKm)
+        : textOf(details.kmOut),
+    kmIn:
+      vehicleReturn && typeof vehicleReturn.mileageKm === 'number'
+        ? String(vehicleReturn.mileageKm)
+        : textOf(details.kmIn),
+    givenBy: textOf(details.givenBy) || textOf(details.staffDriverName) || undefined,
+    receivedBy: textOf(details.receivedBy) || textOf(details.recBy),
+  }
+
+  const currentVehicleId = contract.currentVehicleId
+  // Rental agreement: current vehicle damages only. Replacement PDF uses per-vehicle sections.
+  const mappedDamages = (
+    asReplacementDocument
+      ? damages
+      : damages.filter(
+          (damage) => !damage.vehicleId || damage.vehicleId === currentVehicleId,
+        )
+  ).map(mapContractPdfDamage)
+  const vehicleSections =
+    asReplacementDocument && replacements.length > 0
+      ? await buildReplacementVehicleSections({
+          contract,
+          currentVehicle: vehicle,
+          replacements,
+          damages,
+          context: vehicleContext,
+        })
+      : undefined
+
   const summaryCurrency =
-    textOf(details.currency) || contract.currency || activeCharges[0]?.currency
+    textOf(details.currency) || contract.currency || pdfCharges[0]?.currency
   const advanceReceived =
     moneyOrFallback(details.advancePaid) ||
     moneyOrFallback(details.advanceAmount) ||
@@ -358,24 +472,41 @@ export async function generateContractPdfDocument(
     moneyOrFallback(details.depositAmount) ||
     moneyOrFallback(details.deposit) ||
     '0.00'
-  const taxAmount =
-    moneyOrFallback(details.vatAmount) ||
-    (chargeTaxTotal > 0 ? chargeTaxTotal.toFixed(2) : '0.00')
-  const netAmount =
-    moneyOrFallback(details.netAmount) ||
-    (chargeNetTotal > 0 ? chargeNetTotal.toFixed(2) : undefined)
-  const grandTotal =
-    moneyOrFallback(details.grandTotal) ||
-    (chargeGrandTotal > 0 ? chargeGrandTotal.toFixed(2) : undefined)
+  // Rental agreement: prefer charge rows without replacement adjustments.
+  // Replacement PDF may use full contract details (including adjustment totals).
+  const taxAmount = asReplacementDocument
+    ? moneyOrFallback(details.vatAmount) ||
+      (chargeTaxTotal > 0 ? chargeTaxTotal.toFixed(2) : '0.00')
+    : chargeTaxTotal > 0
+      ? chargeTaxTotal.toFixed(2)
+      : moneyOrFallback(details.vatAmount) || '0.00'
+  const netAmount = asReplacementDocument
+    ? moneyOrFallback(details.netAmount) ||
+      (chargeNetTotal > 0 ? chargeNetTotal.toFixed(2) : undefined)
+    : chargeNetTotal > 0
+      ? chargeNetTotal.toFixed(2)
+      : moneyOrFallback(details.netAmount)
+  const grandTotal = asReplacementDocument
+    ? moneyOrFallback(details.grandTotal) ||
+      (chargeGrandTotal > 0 ? chargeGrandTotal.toFixed(2) : undefined)
+    : chargeGrandTotal > 0
+      ? chargeGrandTotal.toFixed(2)
+      : moneyOrFallback(details.grandTotal)
   const paidTotal = moneyOrFallback(details.paidTotal)
-  const balanceDue =
-    moneyOrFallback(details.balanceDue) ||
-    (() => {
-      const total = Number(grandTotal ?? 0)
-      const advance = Number(advanceReceived ?? 0)
-      if (!Number.isFinite(total)) return '0.00'
-      return Math.max(0, total - (Number.isFinite(advance) ? advance : 0)).toFixed(2)
-    })()
+  const balanceDue = asReplacementDocument
+    ? moneyOrFallback(details.balanceDue) ||
+      (() => {
+        const total = Number(grandTotal ?? 0)
+        const advance = Number(advanceReceived ?? 0)
+        if (!Number.isFinite(total)) return '0.00'
+        return Math.max(0, total - (Number.isFinite(advance) ? advance : 0)).toFixed(2)
+      })()
+    : (() => {
+        const total = Number(grandTotal ?? 0)
+        const advance = Number(advanceReceived ?? 0)
+        if (!Number.isFinite(total)) return '0.00'
+        return Math.max(0, total - (Number.isFinite(advance) ? advance : 0)).toFixed(2)
+      })()
 
   const renderedBytes = await renderPdfToBuffer(
     React.createElement(ContractPdfDocument, {
@@ -419,53 +550,27 @@ export async function generateContractPdfDocument(
         },
         driver: {
           name: driverName,
-          nationality: hirerNationality,
-          dateOfBirth: hirerDob,
+          nationality: driverNationality,
+          dateOfBirth: driverDob,
           licenseNumber: driverLicense,
           licenseIssuePlace: driverLicensePlace,
           licenseIssuedOn: driverLicenseIssue,
           licenseExpiresOn: driverLicenseExpiry,
-          phone: textOf(details.driverMobile) || textOf(details.driverPhone) || hirerPhone,
+          phone: driverPhone,
           authorizedContactName: contract.authorizedContactName,
-          staffDriverName: textOf(details.staffDriverName),
+          staffDriverName: staffDriverNameSnap,
           additionalName: textOf(details.addDriverName),
           additionalPhone: textOf(details.addDriverMobile),
           additionalLicense: textOf(details.addDriverLicense),
           additionalLicenseExpiresOn: textOf(details.addDriverLicenseExpiry),
         },
-        vehicle: {
-          label: vehicle ? `${vehicle.make} ${vehicle.model}` : contract.currentVehicleName,
-          plate: vehicle?.plateNumber ?? contract.currentPlate,
-          vin: vehicle?.vin ?? contract.currentVin,
-          make: vehicle?.make,
-          model: vehicle?.model,
-          year: vehicle?.year != null ? String(vehicle.year) : undefined,
-          color: vehicle?.color,
-          category: vehicle?.category ? titleCase(toPublicEnum(vehicle.category)) : undefined,
-          transmission: vehicle?.transmission
-            ? titleCase(toPublicEnum(vehicle.transmission))
-            : undefined,
-          fuelType: vehicle?.fuelType ? titleCase(toPublicEnum(vehicle.fuelType)) : undefined,
-          mileageKm: vehicle?.mileageKm != null ? String(vehicle.mileageKm) : undefined,
-          mulkiyaNumber: vehicle?.mulkiyaNumber,
-          kmLimit: textOf(details.dailyKmLimit) || textOf(details.kmLimit),
-          fuelPercent,
-          outDate: moneyDate(outAt),
-          outTime: moneyTime(outAt),
-          kmOut:
-            handover && typeof handover.mileageKm === 'number'
-              ? String(handover.mileageKm)
-              : textOf(details.kmOut),
-          givenBy: textOf(details.givenBy) || textOf(details.staffDriverName) || undefined,
-          inDate: moneyDate(inAt),
-          inTime: moneyTime(inAt),
-          kmIn:
-            vehicleReturn && typeof vehicleReturn.mileageKm === 'number'
-              ? String(vehicleReturn.mileageKm)
-              : textOf(details.kmIn),
-          receivedBy: textOf(details.receivedBy) || textOf(details.recBy),
-        },
-        charges: activeCharges.map((row) => ({
+        vehicle: buildContractPdfVehicle(vehicle, vehicleContext, {
+          plate: contract.currentPlate,
+          name: contract.currentVehicleName,
+          vin: contract.currentVin,
+        }),
+        vehicleSections,
+        charges: pdfCharges.map((row) => ({
           kind: titleCase(toPublicEnum(String(row.kind))) ?? toPublicEnum(String(row.kind)),
           unitAmount: String(row.unitAmount),
           totalAmount: String(row.totalAmount),
@@ -488,15 +593,7 @@ export async function generateContractPdfDocument(
           paidTotal,
           balanceDue,
         },
-        damages: damages.map((damage) => ({
-          direction: titleCase(toPublicEnum(damage.direction)) ?? toPublicEnum(damage.direction),
-          directionKey: toPublicEnum(damage.direction),
-          partType:
-            titleCase(toPublicEnum(damage.partType).replace(/_/g, ' ')) ??
-            toPublicEnum(damage.partType).replace(/_/g, ' '),
-          partKey: toPublicEnum(damage.partType),
-          description: damage.description,
-        })),
+        damages: mappedDamages,
         attachments,
       },
     }),
@@ -506,18 +603,28 @@ export async function generateContractPdfDocument(
     ? await applyLetterheadPdf(renderedBytes, letterheadPdfBytes)
     : renderedBytes
 
-  const filename = `${contract.contractNumber}-contract.pdf`
+  const latestReplacement = replacements[replacements.length - 1]
+  const documentType = asReplacementDocument
+    ? CONTRACT_DOCUMENT_TYPES.GENERATED_REPLACEMENT
+    : CONTRACT_DOCUMENT_TYPES.GENERATED_CONTRACT
+  const filename = asReplacementDocument
+    ? replacementAgreementFilename(
+        contract.contractNumber,
+        latestReplacement ? String(latestReplacement.previousPlate ?? '') : undefined,
+        latestReplacement ? String(latestReplacement.replacementPlate ?? '') : undefined,
+      )
+    : `${contract.contractNumber}-rental-agreement.pdf`
   const document = await replaceGeneratedDocument({
     contractId: contract.id,
     organizationId: contract.organizationId,
     branchId: contract.branchId,
-    documentType: CONTRACT_DOCUMENT_TYPES.GENERATED_CONTRACT,
+    documentType,
     filename,
     bytes,
     actorUserId: ctx.userId,
   })
 
-  // Keep every generated agreement as an immutable history row (date/time + PDF).
+  // Keep every generated agreement / replacement as an immutable history row (date/time + PDF).
   const historyStorage = await getStorage().put(bytes, { mimeType: 'application/pdf' })
   try {
     await insertAgreementHistory({
@@ -528,7 +635,9 @@ export async function generateContractPdfDocument(
       originalFilename: filename,
       byteSize: bytes.length,
       mimeType: 'application/pdf',
-      reason: options?.reason ?? 'updated',
+      reason:
+        options?.reason ??
+        (asReplacementDocument ? AGREEMENT_HISTORY_REASON_REPLACED : 'updated'),
       createdBy: ctx.userId,
     })
   } catch (error) {
@@ -545,10 +654,12 @@ export async function generateContractPdfDocument(
     branchId: contract.branchId,
     metadata: {
       generatedPdf: true,
-      documentType: CONTRACT_DOCUMENT_TYPES.GENERATED_CONTRACT,
+      documentType,
       contractDocumentId: document.id,
       attachmentCount: attachments.length,
-      agreementHistoryReason: options?.reason ?? 'updated',
+      agreementHistoryReason:
+        options?.reason ??
+        (asReplacementDocument ? AGREEMENT_HISTORY_REASON_REPLACED : 'updated'),
     },
     meta,
   })
@@ -592,7 +703,7 @@ export async function generateInvoicePdfDocument(
     trn,
   })
   const reason = options?.reason ?? 'updated'
-  const filename = `${invoice.documentNumber ?? invoice.id}-invoice.pdf`
+  const filename = `${invoice.documentNumber ?? contract.contractNumber}-tax-invoice.pdf`
 
   const renderedBytes = await renderPdfToBuffer(
     React.createElement(InvoicePdfDocument, {

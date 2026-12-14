@@ -37,10 +37,17 @@ export function validate(schema: RequestSchema): RequestHandler {
       next()
     } catch (error) {
       if (error instanceof ZodError) {
+        const fieldErrors = fieldErrorsFromZod(error)
+        const summary = Object.entries(fieldErrors)
+          .map(([path, messages]) => `${path}: ${messages.join('; ')}`)
+          .join(' · ')
         next(
-          new AppError('Some fields need to be corrected.', 422, ERROR_CODES.VALIDATION_ERROR, {
-            fieldErrors: fieldErrorsFromZod(error),
-          }),
+          new AppError(
+            summary || 'Some fields need to be corrected.',
+            422,
+            ERROR_CODES.VALIDATION_ERROR,
+            { fieldErrors },
+          ),
         )
         return
       }
