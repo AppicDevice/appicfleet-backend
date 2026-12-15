@@ -460,6 +460,9 @@ export const fleetCalendarQuerySchema = z
     to: instantSchema,
     organizationId: objectIdSchema.optional(),
     branchId: objectIdSchema.optional(),
+    category: z.string().trim().max(60).optional(),
+    status: z.string().trim().max(40).optional(),
+    search: z.string().trim().max(120).optional(),
   })
   .refine((value) => value.to.getTime() > value.from.getTime(), {
     message: 'to must be after from',

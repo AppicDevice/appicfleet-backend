@@ -1,6 +1,7 @@
 import {
   ASSIGNMENT_TYPES,
   CHARGE_KINDS,
+  CONTRACT_DOCUMENT_TYPES,
   CONTRACT_STATUSES,
   CONTRACT_TYPES,
   REPLACEMENT_STATUSES,
@@ -72,7 +73,10 @@ import {
 import { recomputeClosureState } from './contract-closure.service.js'
 import { listAgreementHistory } from '../../repositories/contracts/contract-agreement-history.repository.js'
 import { listContractDamages } from '../../repositories/contracts/contract-damage.repository.js'
-import { listContractDocuments } from '../../repositories/contracts/contract-document.repository.js'
+import {
+  findContractDocumentByType,
+  listContractDocuments,
+} from '../../repositories/contracts/contract-document.repository.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
 import {
   findActiveAssignmentsOverlapping,
@@ -130,7 +134,9 @@ import {
   canTransition,
   extensionContinuity,
   freezeSnapshot,
+  promoteDraftLeaseType,
   requiredCustomerType,
+  requiresCustomerSignatureForActivation,
   selectBillableCharges,
 } from './contract-rules.js'
 import { toContractDetail, toContractResource, type ContractDetail } from './contract.mapper.js'
@@ -572,7 +578,7 @@ export async function getContractRegisterStats(ctx: AccessContext, query: Contra
     throw notFound('Branch was not found.')
   }
   const orgWide = isOrganizationWide(ctx)
-  const { total, byStatus, byType } = await countContractsByStatusAndType({
+  const { total, byStatus, byType, draftSchedule } = await countContractsByStatusAndType({
     organizationId,
     branchIds: orgWide ? undefined : [...ctx.branchIds],
     legalEntityIds: !orgWide && ctx.legalEntityIds.length > 0 ? [...ctx.legalEntityIds] : undefined,
@@ -581,9 +587,20 @@ export async function getContractRegisterStats(ctx: AccessContext, query: Contra
     search: query.search?.trim() ? query.search.trim() : undefined,
   })
 
+  // Inactive = Draft B2C + Draft B2B that are still DRAFT (awaiting signature).
+  const inactive =
+    draftSchedule.today +
+    draftSchedule.tomorrow +
+    draftSchedule.upcoming +
+    draftSchedule.other
+
   return {
     total,
     active: byStatus[CONTRACT_STATUSES.ACTIVE] ?? 0,
+    inactive,
+    inactiveToday: draftSchedule.today,
+    inactiveTomorrow: draftSchedule.tomorrow,
+    inactiveUpcoming: draftSchedule.upcoming,
     b2c: (byType[CONTRACT_TYPES.B2C] ?? 0) + (byType[CONTRACT_TYPES.DRAFT_B2C] ?? 0),
     b2b: (byType[CONTRACT_TYPES.B2B] ?? 0) + (byType[CONTRACT_TYPES.DRAFT_B2B] ?? 0),
   }
@@ -985,6 +1002,40 @@ async function ensureWindow(
   })
 }
 
+async function hasCustomerSignaturePad(
+  contractId: string,
+  organizationId: string,
+): Promise<boolean> {
+  const document = await findContractDocumentByType(
+    contractId,
+    organizationId,
+    CONTRACT_DOCUMENT_TYPES.CUSTOMER_SIGNATURE,
+  )
+  return Boolean(document && document.byteSize > 0)
+}
+
+/**
+ * Draft B2C / Draft B2B stay DRAFT until a customer signature pad image exists.
+ * When the pad is present, activation also promotes the type to B2C / B2B.
+ */
+export async function activateDraftContractAfterSignature(
+  ctx: AccessContext,
+  contractId: string,
+  meta: RequestMeta,
+  signerName?: string,
+): Promise<ContractDetail> {
+  assertPermission(ctx, PERMISSIONS.CONTRACT_ACTIVATE)
+  const contract = await loadAccessibleContract(ctx, contractId)
+  if (!requiresCustomerSignatureForActivation(contract.type)) {
+    return detail(contract)
+  }
+  if (contract.status === CONTRACT_STATUSES.ACTIVE) return detail(contract)
+  if (contract.status !== CONTRACT_STATUSES.DRAFT) {
+    throw invalidField('status', 'Only a draft contract can be activated after signature.')
+  }
+  return autoActivateContract(ctx, contract, signerName, meta)
+}
+
 async function autoActivateContract(
   ctx: AccessContext,
   contract: ContractRecord,
@@ -995,12 +1046,22 @@ async function autoActivateContract(
     throw invalidField('status', 'Only a draft contract can be activated on save.')
   }
   if (!contract.currentVehicleId) throw invalidField('vehicleId', 'Choose a vehicle before activation.')
+
+  // Signature-gated drafts remain inactive until the pad image is uploaded.
+  if (requiresCustomerSignatureForActivation(contract.type)) {
+    const signedPad = await hasCustomerSignaturePad(contract.id, contract.organizationId)
+    if (!signedPad) {
+      return detail(contract)
+    }
+  }
+
   const terms = await latestTerms(contract.id)
   if (!terms) throw invalidField('terms', 'Add contract terms before activation.')
   const vehicle = await requireVehicle(ctx, contract.currentVehicleId, contract.organizationId, contract.type)
   const existingAssignment = openAssignment(await listAssignmentsForContract(contract.id, contract.organizationId))
   const assignment = await ensureWindow(contract, vehicle, ctx.userId)
   let activated = false
+  const liveType = promoteDraftLeaseType(contract.type)
 
   try {
     const termsId = String(terms._id)
@@ -1030,13 +1091,16 @@ async function autoActivateContract(
     }
 
     let current = contract
-    if (current.acceptedTermsVersionId !== termsId) {
+    if (current.acceptedTermsVersionId !== termsId || liveType !== current.type) {
       const accepted = await transitionContract(
         current.id,
         current.organizationId,
         current.status,
         current.status,
-        { acceptedTermsVersionId: termsId },
+        {
+          acceptedTermsVersionId: termsId,
+          ...(liveType !== current.type ? { type: liveType } : {}),
+        },
       )
       if (!accepted) throw conflict('Contract changed in the meantime. Reload and retry.')
       current = accepted
@@ -1048,7 +1112,10 @@ async function autoActivateContract(
       current.organizationId,
       current.status,
       CONTRACT_STATUSES.PENDING_APPROVAL,
-      { customerSnapshot: contract.customerSnapshot },
+      {
+        customerSnapshot: contract.customerSnapshot,
+        ...(liveType !== contract.type ? { type: liveType } : {}),
+      },
     )
     if (!submitted) throw conflict('Contract changed in the meantime. Reload and retry.')
     await writeHistory(submitted, current.status, CONTRACT_STATUSES.PENDING_APPROVAL, 'saved', ctx.userId)
@@ -1059,7 +1126,12 @@ async function autoActivateContract(
       submitted.organizationId,
       submitted.status,
       CONTRACT_STATUSES.APPROVED,
-      { approvedBy: ctx.userId, approvedAt: new Date(), acceptedTermsVersionId: termsId },
+      {
+        approvedBy: ctx.userId,
+        approvedAt: new Date(),
+        acceptedTermsVersionId: termsId,
+        ...(liveType !== contract.type ? { type: liveType } : {}),
+      },
     )
     if (!approved) throw conflict('Contract changed in the meantime. Reload and retry.')
     await writeHistory(approved, submitted.status, CONTRACT_STATUSES.APPROVED, 'auto-approved on save', ctx.userId)
@@ -1081,6 +1153,7 @@ async function autoActivateContract(
         currentVehicleName: vehicleDisplayName(vehicle),
         currentVin: vehicle.vin,
         currentVehicleId: vehicle.id,
+        ...(liveType !== contract.type ? { type: liveType } : {}),
       },
     )
     if (!activatedRow) throw conflict('Contract changed in the meantime. Reload and retry.')
@@ -2041,6 +2114,24 @@ export async function addTerms(ctx: AccessContext, id: string, content: string, 
   await audit(AUDIT_ACTIONS.CONTRACT_TERMS, contract, ctx.userId, meta, {
     contractNumber: contract.contractNumber,
     version,
+  })
+  return detail(contract)
+}
+
+export async function regenerateContractDocuments(
+  ctx: AccessContext,
+  id: string,
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
+  const contract = await loadAccessibleContract(ctx, id)
+  const { regenerateContractOperationalDocuments } = await import(
+    '../pdf/operational-documents.service.js'
+  )
+  await regenerateContractOperationalDocuments(ctx, contract, meta)
+  await audit(AUDIT_ACTIONS.CONTRACT_UPDATE, contract, ctx.userId, meta, {
+    contractNumber: contract.contractNumber,
+    regeneratedDocuments: true,
   })
   return detail(contract)
 }

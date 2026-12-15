@@ -11,11 +11,23 @@ import type { OcrExtractedField } from '../ocr/ocr-provider.js'
 import type { ContractDocumentOcrBody } from '../../validations/contract.validation.js'
 
 /** Drop OCR crumbs that must never fill the contract form. */
+function isPlausibleDocumentNumber(value: string): boolean {
+  const trimmed = value.trim()
+  // Emirates ID: 784-xxxx-xxxxxxx-x (or compacted 15 digits).
+  const eidDigits = trimmed.replace(/[-\s]/g, '')
+  if (/^784\d{12}$/.test(eidDigits)) return true
+  // Passport / ICAO: alphanumeric, often 6–9 chars (UK may be all digits).
+  if (/^[A-Z0-9]{6,12}$/i.test(trimmed)) return true
+  // UAE driving licence: commonly 6–12 digits.
+  if (/^\d{6,12}$/.test(trimmed)) return true
+  return false
+}
+
 function sanitizeOcrFields(fields: OcrExtractedField[]): OcrExtractedField[] {
   return fields.filter((field) => {
     const value = field.value.trim()
     if (!value) return false
-    if (field.key === 'documentNumber') return /^\d{6,12}$/.test(value)
+    if (field.key === 'documentNumber') return isPlausibleDocumentNumber(value)
     if (field.key === 'issueDate' || field.key === 'expiryDate' || field.key === 'dateOfBirth') {
       return /^\d{4}-\d{2}-\d{2}$/.test(value)
     }
@@ -23,12 +35,18 @@ function sanitizeOcrFields(fields: OcrExtractedField[]): OcrExtractedField[] {
       return value.length >= 4 && !/\d/.test(value) && !/date|issue|birth|license/i.test(value)
     }
     if (field.key === 'fullName') {
-      return value.split(/\s+/).length >= 2 && value.length >= 8 && !/alge|date|license|national/i.test(value)
+      if (/(.)\1{4,}/i.test(value.replace(/\s/g, ''))) return false
+      if (/this\s+page|reserved|official|observation|holder/i.test(value)) return false
+      return (
+        value.split(/\s+/).length >= 2 &&
+        value.length >= 8 &&
+        !/alge|date|license|national/i.test(value)
+      )
     }
     if (field.key === 'issuePlace') {
       return (
-        value.length >= 4 &&
-        !/date|issue|expir|birth|license|name|national/i.test(value)
+        value.length >= 3 &&
+        !/date|issue|expir|birth|license|name|national|holder|signature|observation/i.test(value)
       )
     }
     return true

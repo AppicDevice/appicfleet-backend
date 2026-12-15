@@ -87,6 +87,24 @@ export async function listContractDocuments(
   return docs.map((doc) => toRecord(doc as PersistableDocument))
 }
 
+export async function findContractDocumentByType(
+  contractId: string,
+  organizationId: string,
+  documentType: string,
+): Promise<ContractDocumentRecord | null> {
+  const contractObjectId = toObjectId(contractId)
+  const organizationObjectId = toObjectId(organizationId)
+  if (!contractObjectId || !organizationObjectId) return null
+  const doc = await ContractDocument.findOne({
+    contractId: contractObjectId,
+    organizationId: organizationObjectId,
+    documentType,
+  })
+    .sort({ createdAt: -1, _id: -1 })
+    .lean()
+  return doc ? toRecord(doc as PersistableDocument) : null
+}
+
 export async function findContractDocument(
   contractId: string,
   organizationId: string,

@@ -24,6 +24,7 @@ import {
   issueFinalStatementHandler,
   listContractsHandler,
   quoteHandler,
+  regenerateDocumentsHandler,
   rejectContractHandler,
   removeContractDocumentHandler,
   replaceVehicleHandler,
@@ -265,4 +266,10 @@ contractRouter.post(
   requirePermission(PERMISSIONS.CONTRACT_UPDATE),
   validate({ params: idParamsSchema, body: signatureBodySchema }),
   signHandler,
+)
+contractRouter.post(
+  '/:id/generate-documents',
+  requirePermission(PERMISSIONS.CONTRACT_UPDATE),
+  validate({ params: idParamsSchema }),
+  regenerateDocumentsHandler,
 )

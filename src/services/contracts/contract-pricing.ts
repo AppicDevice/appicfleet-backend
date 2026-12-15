@@ -1,5 +1,5 @@
 export const VAT_RATE = 0.05
-/** VAT portion of an amount everywhere: amount × 5/105. */
+/** Extract VAT from a VAT-inclusive (gross) amount: amount × 5/105. */
 export const VAT_PORTION = 5 / 105
 
 export type RentalPeriod = 'daily' | 'weekly' | 'monthly'
@@ -19,22 +19,39 @@ export function periodUnits(days: number, period: RentalPeriod): number {
   return days
 }
 
+type VatFlags = {
+  addVat: boolean
+  /** When true, `amount` is VAT-inclusive (gross). */
+  amountContainsVat: boolean
+}
+
+/**
+ * Apply VAT to a taxable total (rental + add-ons).
+ * Including VAT: vat = amount × 5/105; net = amount − vat; total = amount.
+ * Add VAT: vat = amount × 5%; total = amount + vat.
+ * Neither: vat = 0; net = total = amount.
+ */
+export function applyVat(amount: number, { addVat, amountContainsVat }: VatFlags) {
+  const base = Number.isFinite(amount) ? amount : 0
+  if (amountContainsVat) {
+    const vat = base * VAT_PORTION
+    return { net: base - vat, vat, total: base }
+  }
+  if (!addVat) return { net: base, vat: 0, total: base }
+  const vat = base * VAT_RATE
+  return { net: base, vat, total: base + vat }
+}
+
 type PricingInput = {
   rate: number
   units: number
   /** Manual amount typed by staff. Empty string means "use rate × units". */
   amountOverride: string
   addVat: boolean
-  /** When true, `amount` is VAT-inclusive (gross). Independent of addVat. */
   amountContainsVat: boolean
 }
 
-/**
- * VAT is always amount × 5/105.
- * Including VAT: amount is gross; net = amount − vat; total = amount.
- * Add VAT (and not including): total = amount + vat.
- * Neither: net = total = amount, vat = 0.
- */
+/** Rental-only pricing (no add-ons). Prefer `computeContractTotals` when extras exist. */
 export function computePricing({
   rate,
   units,
@@ -44,14 +61,33 @@ export function computePricing({
 }: PricingInput) {
   const baseRental = rate * units
   const amount = amountOverride.trim() === '' ? baseRental : toNumber(amountOverride)
+  const priced = applyVat(amount, { addVat, amountContainsVat })
+  return { baseRental, amount, ...priced }
+}
 
-  if (amountContainsVat) {
-    const vat = amount * VAT_PORTION
-    return { baseRental, amount, net: amount - vat, vat, total: amount }
+type ContractTotalsInput = PricingInput & {
+  extrasTotal?: number
+}
+
+/** Contract totals: VAT is calculated on (rental amount + extras). */
+export function computeContractTotals({
+  rate,
+  units,
+  amountOverride,
+  extrasTotal = 0,
+  addVat,
+  amountContainsVat,
+}: ContractTotalsInput) {
+  const baseRental = rate * units
+  const rentalAmount = amountOverride.trim() === '' ? baseRental : toNumber(amountOverride)
+  const extras = Number.isFinite(extrasTotal) ? Math.max(0, extrasTotal) : 0
+  const taxableBase = rentalAmount + extras
+  const priced = applyVat(taxableBase, { addVat, amountContainsVat })
+  return {
+    baseRental,
+    rentalAmount,
+    extrasTotal: extras,
+    taxableBase,
+    ...priced,
   }
-
-  if (!addVat) return { baseRental, amount, net: amount, vat: 0, total: amount }
-
-  const vat = amount * VAT_PORTION
-  return { baseRental, amount, net: amount, vat, total: amount + vat }
 }

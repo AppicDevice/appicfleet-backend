@@ -18,6 +18,14 @@ export function normalizeOcrText(raw: string): string {
   text = text.replace(/Arsb/gi, 'Arab')
   text = text.replace(/Place\s+of\s+lssue/gi, 'Place of Issue')
   text = text.replace(/lssue\s+Date/gi, 'Issue Date')
+  text = text.replace(/Passport\s*No\.?/gi, 'Passport No')
+  text = text.replace(/Given\s*names?\s*\/\s*Pr[eé]noms?/gi, 'Given names')
+  text = text.replace(/Surname\s*\/\s*Nom/gi, 'Surname')
+  text = text.replace(/Date\s*of\s*birth\s*\/\s*Date\s*de\s*naissance/gi, 'Date of birth')
+  text = text.replace(/Date\s*of\s*issue\s*\/\s*Date\s*de\s*d[eé]livrance/gi, 'Date of issue')
+  text = text.replace(/Date\s*of\s*expiry\s*\/\s*Date\s*d['']?expiration/gi, 'Date of expiry')
+  text = text.replace(/Nationality\s*\/\s*Nationalit[eé]/gi, 'Nationality')
+  text = text.replace(/Authority\s*\/\s*Autorit[eé]/gi, 'Authority')
   // Spaced dates: "13 - 07 - 2001" / "13 07 2001"
   text = text.replace(
     /(\d{1,2})\s*[/\-.:]\s*(\d{1,2})\s*[/\-.:]\s*(\d{4})/g,
@@ -52,12 +60,65 @@ function toIsoDate(day: string, month: string, year: string): string | null {
 }
 
 /** Accept DD/MM/YYYY, DD-MM-YYYY, YYYY-MM-DD, colon OCR variants, and compacted DDMMYYYY. */
+const MONTH_NAME_TO_NUM: Record<string, string> = {
+  jan: '01',
+  january: '01',
+  feb: '02',
+  february: '02',
+  mar: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  may: '05',
+  jun: '06',
+  june: '06',
+  jul: '07',
+  july: '07',
+  aug: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  oct: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  dec: '12',
+  december: '12',
+}
+
+/** UK / ICAO style: `01 JAN / JAN 82`, `24 SEP / SEPT 24`, `01 JAN 1982`. */
+function parseMonthNameDate(value: string): string | null {
+  const cleaned = value
+    .replace(/\s*\/\s*/g, ' ')
+    .replace(/[,.]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  // 01 JAN 82  |  01 JAN 1982  |  01 JAN JAN 82 (duplicated month from bilingual OCR)
+  const match = cleaned.match(
+    /^(\d{1,2})\s+([A-Za-z]{3,9})(?:\s+[A-Za-z]{3,9})?\s+(\d{2,4})$/,
+  )
+  if (!match) return null
+  const day = match[1]!
+  const month = MONTH_NAME_TO_NUM[match[2]!.toLowerCase()]
+  if (!month) return null
+  let year = match[3]!
+  if (year.length === 2) {
+    const yy = Number(year)
+    // Passports: DOB usually 19xx/20xx; issue/expiry often 20xx.
+    year = String(yy >= 50 ? 1900 + yy : 2000 + yy)
+  }
+  return toIsoDate(day, month, year)
+}
+
 export function parseFlexibleDate(value: string): string | null {
   // O/I often misread as 0/1 inside dates on plastic cards.
   const trimmed = value
     .trim()
     .replace(/[Oo]/g, '0')
     .replace(/[Il|]/g, '1')
+  const monthNamed = parseMonthNameDate(value.trim())
+  if (monthNamed) return monthNamed
   const dmy = trimmed.match(/^(\d{1,2})[/.:\-](\d{1,2})[/.:\-](\d{4})$/)
   if (dmy) return toIsoDate(dmy[1]!, dmy[2]!, dmy[3]!)
   // OCR: "08:0872021" (slash→colon, extra digit before year)
@@ -143,7 +204,7 @@ function labeledValue(text: string, labels: RegExp): string | null {
 }
 
 const DATE_TOKEN =
-  /(\d{1,2}[/.:\-]\d{2}\d?[/.:\-]?\d{4}|\d{1,2}[/.:\-]\d{1,2}[/.:\-]\d{4}|\d{4}[/.:\-]\d{1,2}[/.:\-]\d{1,2}|\d{8,10})/
+  /(\d{1,2}\s+[A-Za-z]{3,9}(?:\s*\/\s*[A-Za-z]{3,9})?\s+\d{2,4}|\d{1,2}[/.:\-]\d{2}\d?[/.:\-]?\d{4}|\d{1,2}[/.:\-]\d{1,2}[/.:\-]\d{4}|\d{4}[/.:\-]\d{1,2}[/.:\-]\d{1,2}|\d{8,10})/
 
 function parseDateToken(raw: string): string | null {
   return parseFlexibleDate(raw) ?? recoverGarbledDate(raw)
@@ -424,6 +485,326 @@ function parseMrzDate(yyMMdd: string, kind: 'birth' | 'expiry'): string | null {
         ? 1900 + yy
         : 2000 + yy
   return toIsoDate(dd, mm, String(year))
+}
+
+/**
+ * Tesseract often turns MRZ filler `<` into `K`/`L` and `<<` into `<K<`.
+ * Repair enough of line 1 to recover surname << given names.
+ */
+function repairTd3Line1(raw: string): string {
+  let line = raw.toUpperCase().replace(/[^A-Z0-9<]/g, '')
+  if (!/^P[A-Z0-9<]/.test(line)) return line
+  // HUSSAIN<K<KIBRAR → HUSSAIN<<IBRAR (extra OCR consonant between separators)
+  line = line.replace(/([A-Z]{2,})<[KL]<[KL](?=[A-Z]{2,})/g, '$1<<')
+  line = line.replace(/([A-Z]{2,})<[KL](?=[A-Z]{2,})/g, '$1<<')
+  const repaired = line.match(/^(P[A-Z0-9]<[A-Z]{3})([A-Z]+)<<([A-Z]+)/)
+  if (repaired) {
+    return `${repaired[1]}${repaired[2]}<<${repaired[3]}`.padEnd(44, '<').slice(0, 44)
+  }
+  return line.padEnd(44, '<').slice(0, 44)
+}
+
+function isPlausiblePersonName(value: string): boolean {
+  const cleaned = value.replace(/\s+/g, ' ').trim()
+  if (cleaned.length < 5) return false
+  if (/this\s+page|reserved|official|observation|passport|united\s+kingdom|holder/i.test(cleaned)) {
+    return false
+  }
+  // Reject MRZ filler noise: "KIBRARKLLLLLLLL…"
+  if (/(.)\1{4,}/i.test(cleaned.replace(/\s/g, ''))) return false
+  const parts = cleaned.split(/\s+/).filter(Boolean)
+  if (parts.length < 2) return false
+  return parts.every((part) => /^[A-Za-z][A-Za-z'-]{1,30}$/.test(part))
+}
+
+/** TD3 MRZ on passport biodata pages (2 lines × 44 chars). */
+function extractTd3PassportMrz(text: string): {
+  documentNumber?: string
+  dateOfBirth?: string
+  expiryDate?: string
+  issueDate?: string
+  fullName?: string
+  nationality?: string
+  sex?: string
+} {
+  const compact = text
+    .toUpperCase()
+    .replace(/[ \t]+/g, '')
+    .replace(/[«»]/g, '<')
+  const lines = compact
+    .split(/\n/)
+    .map((line) => line.replace(/[^A-Z0-9<KL]/g, ''))
+    .filter((line) => line.length >= 28)
+
+  let line1 =
+    lines.find((line) => /^P[A-Z0-9<]/.test(line) && /[A-Z]<|[KL]{2,}/.test(line)) ??
+    compact.match(/P[A-Z]<[A-Z]{3}[A-Z<KL]{20,}/)?.[0]
+  let line2 =
+    lines.find((line) => /^[A-Z0-9]{8,9}\d[A-Z]{3}\d{6}/.test(line)) ??
+    compact.match(/[A-Z0-9]{6,9}\d?[A-Z]{3}\d{6}[0-9A-Z][MFX]\d{6}/)?.[0]
+
+  // Joined block fallback: P<… then passport number line.
+  if (!line1 || !line2) {
+    const block = compact.match(
+      /(P[A-Z0-9<KL]{28,44})[^A-Z0-9<]{0,20}([A-Z0-9]{6,9}\d?[A-Z]{3}\d{6}[0-9A-Z]?[MFX]?\d{0,6}[A-Z0-9<KL]*)/i,
+    )
+    if (block) {
+      line1 ??= block[1]
+      line2 ??= block[2]
+    }
+  }
+
+  const out: {
+    documentNumber?: string
+    dateOfBirth?: string
+    expiryDate?: string
+    issueDate?: string
+    fullName?: string
+    nationality?: string
+    sex?: string
+  } = {}
+
+  if (line1) {
+    const padded = repairTd3Line1(line1)
+    const names = padded.slice(5)
+    const parts = names
+      .replace(/<+$/g, '')
+      .split(/<<+/)
+      .map((part) =>
+        part
+          .split('<')
+          .filter(Boolean)
+          .join(' '),
+      )
+      .filter(Boolean)
+    if (parts.length >= 2) {
+      // ICAO: surname << given names
+      const fullName = `${parts[1]} ${parts[0]}`.replace(/\s+/g, ' ').trim()
+      if (isPlausiblePersonName(fullName)) out.fullName = fullName
+    } else if (parts.length === 1 && isPlausiblePersonName(parts[0]!)) {
+      out.fullName = parts[0]
+    }
+    const nationalityCode = padded.slice(2, 5)
+    if (/^[A-Z]{3}$/.test(nationalityCode)) {
+      out.nationality = nationalityFromCode(nationalityCode)
+    }
+  }
+
+  if (line2) {
+    const padded = line2.replace(/[KL]/g, '<').padEnd(44, '<').slice(0, 44)
+    const number = padded.slice(0, 9).replace(/</g, '').trim()
+    if (number.length >= 6) out.documentNumber = number
+    const nationalityCode = padded.slice(10, 13)
+    if (!out.nationality && /^[A-Z]{3}$/.test(nationalityCode)) {
+      out.nationality = nationalityFromCode(nationalityCode)
+    }
+    const birth = parseMrzDate(padded.slice(13, 19), 'birth')
+    const expiry = parseMrzDate(padded.slice(21, 27), 'expiry')
+    if (birth) out.dateOfBirth = birth
+    if (expiry) out.expiryDate = expiry
+    const sex = padded.slice(20, 21)
+    if (sex === 'M' || sex === 'F') out.sex = sex
+  }
+
+  return out
+}
+
+function nationalityFromCode(code: string): string {
+  const map: Record<string, string> = {
+    GBR: 'British Citizen',
+    GBD: 'British Citizen',
+    GBN: 'British Citizen',
+    GBO: 'British Citizen',
+    GBP: 'British Citizen',
+    GBS: 'British Citizen',
+    ARE: 'United Arab Emirates',
+    USA: 'United States',
+    IND: 'India',
+    PAK: 'Pakistan',
+    PHL: 'Philippines',
+    EGY: 'Egypt',
+    JOR: 'Jordan',
+    SAU: 'Saudi Arabia',
+    OMN: 'Oman',
+    QAT: 'Qatar',
+    BHR: 'Bahrain',
+    KWT: 'Kuwait',
+  }
+  return map[code] ?? code
+}
+
+/** Read a passport field value on the same line or the next non-empty line. */
+function passportLabelValue(text: string, label: RegExp): string | null {
+  const lines = text.split(/\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? ''
+    if (!label.test(line)) continue
+    const stripped = line
+      .replace(label, ' ')
+      .replace(/\(\d+\)/g, ' ')
+      .replace(/[:#/]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (stripped && /^[A-Za-z0-9]/.test(stripped)) {
+      // Prefer the first token/cluster before heavy OCR junk.
+      const token = stripped.split(/\s{2,}/)[0]?.trim() ?? stripped
+      // Same-line residue is often another bilingual label ("Date de…"), not the value.
+      if (
+        token.length >= 2 &&
+        token.length <= 40 &&
+        !/^(date|sex|place|authority|autorit|surname|given|national|passport|type|country|nom|prenom)/i.test(
+          token,
+        )
+      ) {
+        return token
+      }
+    }
+    for (let j = i + 1; j < Math.min(i + 4, lines.length); j++) {
+      const candidate = (lines[j] ?? '')
+        .replace(/\(\d+\)/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (!candidate) continue
+      if (
+        /^(surname|given|nationality|date|sex|place|authority|passport|type|country|holder|official)/i.test(
+          candidate,
+        )
+      ) {
+        break
+      }
+      const knownAuthority = candidate.match(/\b(HMPO|IPS|UKVI)\b/i)?.[1]
+      if (knownAuthority) return knownAuthority
+      const token = candidate.match(/^[A-Za-z][A-Za-z .'-]{1,40}/)?.[0]?.trim()
+      if (token && !/^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)\b/i.test(token)) {
+        return token
+      }
+      const digits = candidate.match(/\b[A-Z0-9]{6,12}\b/i)?.[0]
+      if (digits) return digits
+    }
+  }
+  return null
+}
+
+/** Printed passport biodata labels (UK / ICAO layouts). */
+function extractPassportVisualFields(text: string): {
+  documentNumber?: string
+  fullName?: string
+  nationality?: string
+  dateOfBirth?: string
+  issueDate?: string
+  expiryDate?: string
+  issuePlace?: string
+} {
+  const out: {
+    documentNumber?: string
+    fullName?: string
+    nationality?: string
+    dateOfBirth?: string
+    issueDate?: string
+    expiryDate?: string
+    issuePlace?: string
+  } = {}
+
+  const passportNo =
+    passportLabelValue(
+      text,
+      /passport\s*(?:no\.?|number|#)|passeport\s*no\.?|document\s*(?:no\.?|number)|رقم\s*الجواز/i,
+    ) ??
+    labeledValue(
+      text,
+      /(?:passport\s*(?:no\.?|number|#)|document\s*(?:no\.?|number)|رقم\s*الجواز)\s*[:#]?\s*([A-Z0-9][A-Z0-9\-\s]{4,14})/i,
+    )
+  if (passportNo) {
+    const cleaned = passportNo.replace(/[^A-Z0-9]/gi, '').toUpperCase()
+    if (cleaned.length >= 6 && cleaned.length <= 12) out.documentNumber = cleaned
+  }
+
+  const surname = passportLabelValue(
+    text,
+    /surname|family\s*name|اسم\s*العائلة/i,
+  )
+  const given = passportLabelValue(
+    text,
+    /given\s*names?|pr[eé]noms?|forenames?|الاسم\s*الأول/i,
+  )
+  if (surname && given) {
+    const surnameClean = surname.replace(/[^A-Za-z .'-]/g, ' ').replace(/\s+/g, ' ').trim()
+    const givenClean = given.replace(/[^A-Za-z .'-]/g, ' ').replace(/\s+/g, ' ').trim()
+    const joined = `${givenClean} ${surnameClean}`.replace(/\s+/g, ' ').trim()
+    if (isPlausiblePersonName(joined)) {
+      out.fullName = joined.toUpperCase()
+    } else {
+      const name = englishName(joined)
+      if (name) out.fullName = name
+    }
+  }
+
+  const nationality =
+    passportLabelValue(text, /nationality|nationalit[eé]|الجنسية/i) ??
+    labeledValue(
+      text,
+      /(?:nationality|nationalit[eé]|الجنسية)\s*[:#]?\s*([A-Za-z][A-Za-z\s]{2,40})/i,
+    )
+  if (nationality) {
+    const english = nationality
+      .replace(/[\u0600-\u06FF]+/g, ' ')
+      .replace(/[^A-Za-z\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (
+      english.length >= 3 &&
+      !/passport|sex|date|birth|issue|expir|authority|country/i.test(english)
+    ) {
+      out.nationality = /british/i.test(english) ? 'British Citizen' : english
+    }
+  }
+
+  const dob = labeledDate(
+    text,
+    /(?:date\s*of\s*birth|dob|date\s*de\s*naissance|تاريخ\s*الميلاد)\s*[:#]?\s*([^\n]{0,80})/i,
+    /sex|sexe|place\s*of\s*birth|date\s*of\s*issue|authority/i,
+  )
+  if (dob) out.dateOfBirth = dob
+
+  const issue = labeledDate(
+    text,
+    /(?:date\s*of\s*issue|date\s*de\s*d[eé]livrance|issue\s*date|تاريخ\s*الإصدار)\s*[:#]?\s*([^\n]{0,80})/i,
+    /authority|date\s*of\s*expir|expiry|holder/i,
+  )
+  if (issue) out.issueDate = issue
+
+  const expiry = labeledDate(
+    text,
+    /(?:date\s*of\s*expiry|date\s*d['']?expiration|expiry\s*date|تاريخ\s*الانتهاء)\s*[:#]?\s*([^\n]{0,80})/i,
+    /holder|signature|mrz|observations/i,
+  )
+  if (expiry) out.expiryDate = expiry
+
+  const authorityRaw =
+    passportLabelValue(text, /authority|autorit[eé]|issuing\s*authority|place\s*of\s*issue|مكان\s*الإصدار/i) ??
+    text.match(/\b(HMPO|IPS|UKVI)\b/i)?.[1] ??
+    labeledValue(
+      text,
+      /(?:authority|autorit[eé]|issuing\s*authority|place\s*of\s*issue|مكان\s*الإصدار)\s*[:#]?\s*([A-Za-z][A-Za-z0-9 .'-]{1,40})/i,
+    )
+  const authority = authorityRaw && !/^(date|sex|place)\b/i.test(authorityRaw) ? authorityRaw : text.match(/\b(HMPO|IPS|UKVI)\b/i)?.[1]
+  if (authority) {
+    const cleaned = authority
+      .replace(/[\u0600-\u06FF]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .split(/\s+/)[0]
+    if (
+      cleaned &&
+      cleaned.length >= 3 &&
+      cleaned.length <= 24 &&
+      !/date|expiry|holder|signature|passport|sex|sept|jan|feb/i.test(cleaned)
+    ) {
+      out.issuePlace = cleaned
+    }
+  }
+
+  return out
 }
 
 /** TD1 MRZ on Emirates ID backs (and some residence cards). */
@@ -717,31 +1098,68 @@ export function parseDocumentFields(
   const fields: OcrExtractedField[] = []
 
   const mrz = extractTd1Mrz(text)
+  const passportMrz =
+    detectedType === CUSTOMER_DOCUMENT_TYPES.PASSPORT ||
+    hint === CUSTOMER_DOCUMENT_TYPES.PASSPORT ||
+    /P<[A-Z]{3}/.test(text)
+      ? extractTd3PassportMrz(text)
+      : {}
+  const passportVisual =
+    detectedType === CUSTOMER_DOCUMENT_TYPES.PASSPORT || hint === CUSTOMER_DOCUMENT_TYPES.PASSPORT
+      ? extractPassportVisualFields(text)
+      : {}
   const dlFront =
     detectedType === CUSTOMER_DOCUMENT_TYPES.DRIVING_LICENSE
       ? extractUaeDrivingLicenseFront(dlBody)
       : {}
 
   const labeledName = extractName(dlBody)
-  const fullName = dlFront.fullName ?? labeledName ?? mrz.fullName ?? null
+  const fullNameCandidates = [
+    passportVisual.fullName,
+    passportMrz.fullName,
+    dlFront.fullName,
+    labeledName,
+    mrz.fullName,
+  ].filter((value): value is string => Boolean(value))
+  const fullName =
+    fullNameCandidates.find((value) => isPlausiblePersonName(value)) ??
+    // Non-passport flows may use shorter / looser names via englishName already.
+    (detectedType === CUSTOMER_DOCUMENT_TYPES.PASSPORT
+      ? null
+      : (dlFront.fullName ?? labeledName ?? mrz.fullName ?? null))
   if (fullName) {
-    fields.push(field('fullName', fullName, dlFront.fullName || labeledName ? 0.92 : 0.8))
+    fields.push(
+      field(
+        'fullName',
+        fullName,
+        passportVisual.fullName === fullName || dlFront.fullName === fullName || labeledName === fullName
+          ? 0.92
+          : 0.8,
+      ),
+    )
   }
 
   const labeledNationality = extractNationality(dlBody, detectedType)
   const nationality =
-    dlFront.nationality ?? labeledNationality ?? mrz.nationality ?? null
+    passportVisual.nationality ??
+    passportMrz.nationality ??
+    dlFront.nationality ??
+    labeledNationality ??
+    mrz.nationality ??
+    null
   if (nationality) {
     fields.push(
       field(
         'nationality',
         nationality,
-        dlFront.nationality || labeledNationality ? 0.9 : 0.75,
+        passportVisual.nationality || dlFront.nationality || labeledNationality ? 0.9 : 0.75,
       ),
     )
   }
 
   let dateOfBirth =
+    passportVisual.dateOfBirth ??
+    passportMrz.dateOfBirth ??
     dlFront.dateOfBirth ??
     labeledDate(
       dlBody,
@@ -750,13 +1168,17 @@ export function parseDocumentFields(
     )
   // Issue date: ONLY from the Issuing Date label window (stops before Expiry Date).
   let issueDate =
-    dlFront.issueDate ?? labeledDate(dlBody, ISSUE_LABEL, EXPIRY_LABEL)
+    passportVisual.issueDate ??
+    dlFront.issueDate ??
+    labeledDate(dlBody, ISSUE_LABEL, EXPIRY_LABEL)
   let expiryDate =
+    passportVisual.expiryDate ??
+    passportMrz.expiryDate ??
     dlFront.expiryDate ??
     labeledDate(
       dlBody,
       EXPIRY_LABEL,
-      /sex|signature|الجنس|التوقيع|place\s*of\s*issue|مكان/i,
+      /sex|signature|الجنس|التوقيع|place\s*of\s*issue|مكان|holder/i,
     )
 
   // UAE cards often OCR as: "Issuing Date … Expiry Date" on one line, then both
@@ -796,7 +1218,10 @@ export function parseDocumentFields(
   }
 
   // DOB / expiry may still use MRZ when the printed label was unreadable.
-  if (!dateOfBirth) dateOfBirth = mrz.dateOfBirth ?? null
+  if (!dateOfBirth) dateOfBirth = passportMrz.dateOfBirth ?? mrz.dateOfBirth ?? null
+  if (!expiryDate && passportMrz.expiryDate && passportMrz.expiryDate !== dateOfBirth) {
+    expiryDate = passportMrz.expiryDate
+  }
   if (!expiryDate && mrz.expiryDate && mrz.expiryDate !== dateOfBirth) {
     expiryDate = mrz.expiryDate
   }
@@ -825,7 +1250,8 @@ export function parseDocumentFields(
   if (issueDate) fields.push(field('issueDate', issueDate, 0.85))
   if (expiryDate) fields.push(field('expiryDate', expiryDate, 0.88))
 
-  let issuePlace = dlFront.issuePlace ?? extractIssuingPlace(dlBody)
+  let issuePlace =
+    passportVisual.issuePlace ?? dlFront.issuePlace ?? extractIssuingPlace(dlBody)
   if (!issuePlace && detectedType === CUSTOMER_DOCUMENT_TYPES.DRIVING_LICENSE) {
     for (const [key, value] of Object.entries(EMIRATE_PLACES)) {
       if (new RegExp(`\\b${key}\\b`, 'i').test(dlBody)) {
@@ -840,7 +1266,8 @@ export function parseDocumentFields(
     const idNumber = emiratesIdNumber(text) ?? mrz.documentNumber ?? null
     if (idNumber) fields.push(field('documentNumber', idNumber, 0.93))
   } else if (detectedType === CUSTOMER_DOCUMENT_TYPES.PASSPORT) {
-    const number = passportNumber(text)
+    const number =
+      passportVisual.documentNumber ?? passportMrz.documentNumber ?? passportNumber(text)
     if (number) fields.push(field('documentNumber', number, 0.92))
   } else if (detectedType === CUSTOMER_DOCUMENT_TYPES.DRIVING_LICENSE) {
     const number = dlFront.documentNumber ?? licenseNumber(text)

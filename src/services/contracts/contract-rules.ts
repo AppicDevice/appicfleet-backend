@@ -41,6 +41,18 @@ export function isDraftType(type: ContractType, status: ContractStatus): boolean
   )
 }
 
+/** Draft B2C / Draft B2B stay inactive until a customer signature pad image exists. */
+export function requiresCustomerSignatureForActivation(type: ContractType): boolean {
+  return type === CONTRACT_TYPES.DRAFT_B2C || type === CONTRACT_TYPES.DRAFT_B2B
+}
+
+/** Promote draft lease types to live B2C / B2B when the signature unlocks activation. */
+export function promoteDraftLeaseType(type: ContractType): ContractType {
+  if (type === CONTRACT_TYPES.DRAFT_B2C) return CONTRACT_TYPES.B2C
+  if (type === CONTRACT_TYPES.DRAFT_B2B) return CONTRACT_TYPES.B2B
+  return type
+}
+
 /** Next slice must start where the current window ends. A later start is a gap. An earlier start overlaps. */
 export function extensionContinuity(
   currentEnd: Date,

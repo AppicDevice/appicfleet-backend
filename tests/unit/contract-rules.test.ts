@@ -11,7 +11,9 @@ import {
   freezeSnapshot,
   isDraftType,
   projectReplacement,
+  promoteDraftLeaseType,
   requiredCustomerType,
+  requiresCustomerSignatureForActivation,
   selectBillableCharges,
   type ReplacementWindow,
 } from '../../src/services/contracts/contract-rules.js'
@@ -36,6 +38,15 @@ describe('contract types and lifecycle', () => {
     assert.equal(requiredCustomerType(CONTRACT_TYPES.B2B), 'CORPORATE')
     assert.equal(requiredCustomerType(CONTRACT_TYPES.LPO), 'CORPORATE')
     assert.equal(requiredCustomerType(CONTRACT_TYPES.BORROW), undefined)
+  })
+
+  it('gates draft B2C/B2B activation on signature and promotes type after signature', () => {
+    assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.DRAFT_B2C), true)
+    assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.DRAFT_B2B), true)
+    assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.B2C), false)
+    assert.equal(promoteDraftLeaseType(CONTRACT_TYPES.DRAFT_B2C), CONTRACT_TYPES.B2C)
+    assert.equal(promoteDraftLeaseType(CONTRACT_TYPES.DRAFT_B2B), CONTRACT_TYPES.B2B)
+    assert.equal(promoteDraftLeaseType(CONTRACT_TYPES.B2C), CONTRACT_TYPES.B2C)
   })
 
   it('allows the contract lifecycle and rejects a closed contract becoming active', () => {

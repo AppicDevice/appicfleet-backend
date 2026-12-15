@@ -714,7 +714,15 @@ export async function listPriceRules(ctx: AccessContext, organizationIdInput?: s
 /** D024 — fleet-wide occupancy calendar feed. */
 export async function getFleetCalendar(
   ctx: AccessContext,
-  query: { from: string; to: string; organizationId?: string; branchId?: string },
+  query: {
+    from: string
+    to: string
+    organizationId?: string
+    branchId?: string
+    category?: string
+    status?: string
+    search?: string
+  },
 ) {
   assertPermission(ctx, PERMISSIONS.VEHICLE_CHECK_AVAILABILITY)
   const organizationId = query.organizationId ?? ctx.organizationId
@@ -728,60 +736,358 @@ export async function getFleetCalendar(
     deletedAt: null,
   }
   if (query.branchId) vehicleFilter.branchId = oid(query.branchId)
-  const vehicles = await Vehicle.find(vehicleFilter).select({ _id: 1, plateNumber: 1, status: 1 }).lean()
+  if (query.category?.trim()) {
+    vehicleFilter.category = { $regex: `^${escapeRegex(query.category.trim())}$`, $options: 'i' }
+  }
+  if (query.status?.trim()) {
+    vehicleFilter.status = query.status.trim().toUpperCase()
+  }
+  if (query.search?.trim()) {
+    const pattern = { $regex: escapeRegex(query.search.trim()), $options: 'i' }
+    vehicleFilter.$or = [
+      { plateNumber: pattern },
+      { make: pattern },
+      { model: pattern },
+      { category: pattern },
+    ]
+  }
+
+  const vehicles = await Vehicle.find(vehicleFilter)
+    .select({
+      _id: 1,
+      plateNumber: 1,
+      status: 1,
+      make: 1,
+      model: 1,
+      year: 1,
+      category: 1,
+      branchId: 1,
+      photoStorageKey: 1,
+    })
+    .lean()
   const vehicleIds = vehicles.map((v) => v._id)
+  const vehicleById = new Map(vehicles.map((v) => [v._id.toString(), v]))
+
+  const branchIds = [
+    ...new Set(vehicles.map((v) => String(v.branchId)).filter(Boolean)),
+  ]
+  const branches = await Promise.all(branchIds.map((id) => findBranchById(id)))
+  const branchNameById = new Map(
+    branches
+      .filter((branch): branch is NonNullable<typeof branch> => Boolean(branch))
+      .map((branch) => [branch.id, branch.name]),
+  )
 
   const { VehicleAssignment } = await import('../../models/vehicle-assignment.model.js')
-  const assignments = await VehicleAssignment.find({
-    organizationId: oid(organizationId),
-    vehicleId: { $in: vehicleIds },
-    startsAt: { $lt: to },
-    endsAt: { $gt: from },
-  })
-    .lean()
+  const { Contract } = await import('../../models/contract.model.js')
+  const { CONTRACT_STATUSES } = await import('../../constants/contracts.js')
 
-  const transfers = await VehicleTransfer.find({
-    organizationId: oid(organizationId),
-    vehicleId: { $in: vehicleIds },
-    status: { $in: [TRANSFER_STATUSES.REQUESTED, TRANSFER_STATUSES.IN_TRANSIT] },
-  }).lean()
+  const [assignments, transfers, contractsInWindow] = await Promise.all([
+    vehicleIds.length === 0
+      ? Promise.resolve([])
+      : VehicleAssignment.find({
+          organizationId: oid(organizationId),
+          vehicleId: { $in: vehicleIds },
+          startsAt: { $lt: to },
+          endsAt: { $gt: from },
+        }).lean(),
+    vehicleIds.length === 0
+      ? Promise.resolve([])
+      : VehicleTransfer.find({
+          organizationId: oid(organizationId),
+          vehicleId: { $in: vehicleIds },
+          status: { $in: [TRANSFER_STATUSES.REQUESTED, TRANSFER_STATUSES.IN_TRANSIT] },
+        }).lean(),
+    vehicleIds.length === 0
+      ? Promise.resolve([])
+      : Contract.find({
+          organizationId: oid(organizationId),
+          currentVehicleId: { $in: vehicleIds },
+          startsAt: { $lt: to },
+          endsAt: { $gt: from },
+          status: {
+            $in: [
+              CONTRACT_STATUSES.DRAFT,
+              CONTRACT_STATUSES.PENDING_APPROVAL,
+              CONTRACT_STATUSES.APPROVED,
+              CONTRACT_STATUSES.ACTIVE,
+              CONTRACT_STATUSES.SUSPENDED,
+            ],
+          },
+        })
+          .select({
+            _id: 1,
+            contractNumber: 1,
+            status: 1,
+            type: 1,
+            customerId: 1,
+            customerSnapshot: 1,
+            currentVehicleId: 1,
+            currentPlate: 1,
+            currentVehicleName: 1,
+            startsAt: 1,
+            endsAt: 1,
+            driverName: 1,
+            branchId: 1,
+            details: 1,
+          })
+          .lean(),
+  ])
 
-  const maintenance = vehicles
-    .filter((v) => v.status === VEHICLE_STATUSES.MAINTENANCE || v.status === VEHICLE_STATUSES.INSPECTION)
-    .map((v) => ({
-      id: `status-${v._id.toString()}`,
-      vehicleId: v._id.toString(),
-      plateNumber: String(v.plateNumber),
-      kind: String(v.status).toLowerCase(),
+  const contractById = new Map(
+    contractsInWindow.map((contract) => [contract._id.toString(), contract]),
+  )
+  const assignmentContractIds = assignments
+    .map((row) => (row.contractId ? String(row.contractId) : ''))
+    .filter((id) => id && !contractById.has(id))
+  if (assignmentContractIds.length > 0) {
+    const extraContracts = await Contract.find({
+      _id: { $in: assignmentContractIds.map((id) => oid(id)).filter(Boolean) },
+    })
+      .select({
+        _id: 1,
+        contractNumber: 1,
+        status: 1,
+        type: 1,
+        customerId: 1,
+        customerSnapshot: 1,
+        currentVehicleId: 1,
+        currentPlate: 1,
+        currentVehicleName: 1,
+        startsAt: 1,
+        endsAt: 1,
+        driverName: 1,
+        branchId: 1,
+        details: 1,
+      })
+      .lean()
+    for (const contract of extraContracts) {
+      contractById.set(contract._id.toString(), contract)
+    }
+  }
+
+  type CalendarEvent = {
+    id: string
+    kind: 'in_use' | 'available' | 'maintenance' | 'blocked'
+    vehicleId: string
+    vehicleName: string
+    plateNumber: string
+    category: string
+    vehicleStatus: string
+    year?: number
+    hasPhoto: boolean
+    branchId?: string
+    branchName?: string
+    startsAt: string
+    endsAt: string
+    contractId?: string
+    contractNumber?: string
+    contractStatus?: string
+    customerId?: string
+    customerName?: string
+    driverName?: string
+    dailyRate?: string
+    rentalPeriod?: string
+    totalAmount?: string
+    currency?: string
+    title: string
+  }
+
+  const events: CalendarEvent[] = []
+
+  function vehicleLabel(vehicleId: string): {
+    vehicleName: string
+    plateNumber: string
+    category: string
+    vehicleStatus: string
+    year?: number
+    hasPhoto: boolean
+    branchId?: string
+    branchName?: string
+  } {
+    const vehicle = vehicleById.get(vehicleId)
+    if (!vehicle) {
+      return {
+        vehicleName: 'Vehicle',
+        plateNumber: '',
+        category: '',
+        vehicleStatus: 'unknown',
+        hasPhoto: false,
+      }
+    }
+    const branchId = vehicle.branchId ? String(vehicle.branchId) : undefined
+    return {
+      vehicleName: `${vehicle.make ?? ''} ${vehicle.model ?? ''}`.trim() || String(vehicle.plateNumber),
+      plateNumber: String(vehicle.plateNumber ?? ''),
+      category: String(vehicle.category ?? ''),
+      vehicleStatus: String(vehicle.status ?? '').toLowerCase(),
+      year: typeof vehicle.year === 'number' ? vehicle.year : undefined,
+      hasPhoto: Boolean(vehicle.photoStorageKey),
+      branchId,
+      branchName: branchId ? branchNameById.get(branchId) : undefined,
+    }
+  }
+
+  function detailString(details: unknown, key: string): string | undefined {
+    if (!details || typeof details !== 'object') return undefined
+    const value = (details as Record<string, unknown>)[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+    return undefined
+  }
+
+  for (const contract of contractsInWindow) {
+    const vehicleId = contract.currentVehicleId ? String(contract.currentVehicleId) : ''
+    if (!vehicleId || !vehicleById.has(vehicleId)) continue
+    const vehicle = vehicleLabel(vehicleId)
+    const status = String(contract.status)
+    const kind: CalendarEvent['kind'] =
+      status === CONTRACT_STATUSES.ACTIVE || status === CONTRACT_STATUSES.SUSPENDED
+        ? 'in_use'
+        : 'available'
+    const customerName =
+      contract.customerSnapshot?.displayName ||
+      contract.customerSnapshot?.companyName ||
+      detailString(contract.details, 'custName') ||
+      undefined
+    const titleParts = [vehicle.vehicleName]
+    if (customerName) titleParts.push(customerName)
+    events.push({
+      id: `contract-${contract._id.toString()}`,
+      kind,
+      vehicleId,
+      ...vehicle,
+      startsAt: (contract.startsAt as Date).toISOString(),
+      endsAt: (contract.endsAt as Date).toISOString(),
+      contractId: contract._id.toString(),
+      contractNumber: String(contract.contractNumber ?? ''),
+      contractStatus: status.toLowerCase(),
+      customerId: contract.customerId ? String(contract.customerId) : undefined,
+      customerName,
+      driverName: contract.driverName || undefined,
+      dailyRate:
+        detailString(contract.details, 'dailyRate') ||
+        detailString(contract.details, 'rate') ||
+        undefined,
+      rentalPeriod: detailString(contract.details, 'rentalPeriod'),
+      totalAmount:
+        detailString(contract.details, 'grandTotal') ||
+        detailString(contract.details, 'totalAmount') ||
+        undefined,
+      currency: detailString(contract.details, 'currency') || 'AED',
+      title: titleParts.join(' · '),
+    })
+  }
+
+  for (const assignment of assignments) {
+    const contractId = assignment.contractId ? String(assignment.contractId) : undefined
+    if (contractId && contractById.has(contractId)) continue
+    const vehicleId = String(assignment.vehicleId)
+    if (!vehicleById.has(vehicleId)) continue
+    const vehicle = vehicleLabel(vehicleId)
+    const contract = contractId ? contractById.get(contractId) : undefined
+    const customerName =
+      contract?.customerSnapshot?.displayName ||
+      contract?.customerSnapshot?.companyName ||
+      undefined
+    events.push({
+      id: `assignment-${assignment._id.toString()}`,
+      kind: 'in_use',
+      vehicleId,
+      ...vehicle,
+      startsAt: (assignment.startsAt as Date).toISOString(),
+      endsAt: (assignment.endsAt as Date).toISOString(),
+      contractId,
+      contractNumber: contract ? String(contract.contractNumber ?? '') : undefined,
+      contractStatus: contract ? String(contract.status).toLowerCase() : String(assignment.status).toLowerCase(),
+      customerId: contract?.customerId ? String(contract.customerId) : undefined,
+      customerName,
+      driverName: contract?.driverName || undefined,
+      dailyRate: detailString(contract?.details, 'dailyRate'),
+      rentalPeriod: detailString(contract?.details, 'rentalPeriod'),
+      totalAmount: detailString(contract?.details, 'grandTotal'),
+      currency: detailString(contract?.details, 'currency') || 'AED',
+      title: [vehicle.vehicleName, customerName].filter(Boolean).join(' · '),
+    })
+  }
+
+  for (const transfer of transfers) {
+    const vehicleId = String(transfer.vehicleId)
+    if (!vehicleById.has(vehicleId)) continue
+    const vehicle = vehicleLabel(vehicleId)
+    events.push({
+      id: `transfer-${transfer._id.toString()}`,
+      kind: 'blocked',
+      vehicleId,
+      ...vehicle,
+      startsAt: (transfer.createdAt as Date).toISOString(),
+      endsAt: to.toISOString(),
+      title: `${vehicle.vehicleName} · Transfer`,
+    })
+  }
+
+  for (const vehicle of vehicles) {
+    const status = String(vehicle.status)
+    if (status !== VEHICLE_STATUSES.MAINTENANCE && status !== VEHICLE_STATUSES.INSPECTION) {
+      if (status === VEHICLE_STATUSES.OUT_OF_SERVICE) {
+        const label = vehicleLabel(vehicle._id.toString())
+        events.push({
+          id: `blocked-${vehicle._id.toString()}`,
+          kind: 'blocked',
+          vehicleId: vehicle._id.toString(),
+          ...label,
+          startsAt: from.toISOString(),
+          endsAt: to.toISOString(),
+          title: `${label.vehicleName} · Blocked`,
+        })
+      }
+      continue
+    }
+    const label = vehicleLabel(vehicle._id.toString())
+    events.push({
+      id: `maintenance-${vehicle._id.toString()}`,
+      kind: 'maintenance',
+      vehicleId: vehicle._id.toString(),
+      ...label,
       startsAt: from.toISOString(),
       endsAt: to.toISOString(),
-    }))
+      title: `${label.vehicleName} · Maintenance`,
+    })
+  }
+
+  const now = new Date()
+  const total = vehicles.length
+  const inUse = vehicles.filter((v) => String(v.status) === VEHICLE_STATUSES.RENTED).length
+  const available = vehicles.filter((v) => String(v.status) === VEHICLE_STATUSES.AVAILABLE).length
+  const maintenance = vehicles.filter(
+    (v) =>
+      String(v.status) === VEHICLE_STATUSES.MAINTENANCE ||
+      String(v.status) === VEHICLE_STATUSES.INSPECTION,
+  ).length
+  const upcomingReservations = events.filter(
+    (event) =>
+      event.kind === 'available' &&
+      new Date(event.startsAt).getTime() >= now.getTime(),
+  ).length
 
   return {
     from: from.toISOString(),
     to: to.toISOString(),
-    items: [
-      ...assignments.map((a) => ({
-        id: a._id.toString(),
-        vehicleId: String(a.vehicleId),
-        plateNumber: vehicles.find((v) => v._id.toString() === String(a.vehicleId))?.plateNumber ?? '',
-        kind: 'assignment',
-        startsAt: (a.startsAt as Date).toISOString(),
-        endsAt: (a.endsAt as Date).toISOString(),
-        status: String(a.status).toLowerCase(),
-      })),
-      ...transfers.map((t) => ({
-        id: t._id.toString(),
-        vehicleId: String(t.vehicleId),
-        plateNumber: vehicles.find((v) => v._id.toString() === String(t.vehicleId))?.plateNumber ?? '',
-        kind: 'transfer',
-        startsAt: (t.createdAt as Date).toISOString(),
-        endsAt: to.toISOString(),
-        status: String(t.status).toLowerCase(),
-      })),
-      ...maintenance,
-    ],
+    summary: {
+      total,
+      inUse,
+      available,
+      maintenance,
+      upcomingReservations,
+    },
+    events,
+    // Backward-compatible alias used by older clients.
+    items: events,
   }
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 /** D030 — vehicle 360 summary (earned/costs/fuel/claims drilldown hooks). */

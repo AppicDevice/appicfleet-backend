@@ -268,6 +268,9 @@ export const fleetCalendarHandler = asyncHandler(async (req, res) => {
       to: query.to.toISOString(),
       organizationId: query.organizationId,
       branchId: query.branchId,
+      category: query.category,
+      status: query.status,
+      search: query.search,
     }),
   )
 })

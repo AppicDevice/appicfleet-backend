@@ -466,9 +466,20 @@ export type ContractStatsInput = {
 /** Counts contract statuses and customer segments within the directory's access scope. */
 export async function countContractsByStatusAndType(
   input: ContractStatsInput,
-): Promise<{ total: number; byStatus: Record<string, number>; byType: Record<string, number> }> {
+): Promise<{
+  total: number
+  byStatus: Record<string, number>
+  byType: Record<string, number>
+  draftSchedule: { today: number; tomorrow: number; upcoming: number; other: number }
+}> {
+  const empty = {
+    total: 0,
+    byStatus: {},
+    byType: {},
+    draftSchedule: { today: 0, tomorrow: 0, upcoming: 0, other: 0 },
+  }
   const organizationId = toObjectId(input.organizationId)
-  if (!organizationId) return { total: 0, byStatus: {}, byType: {} }
+  if (!organizationId) return empty
 
   const filter: FilterQuery<unknown> = { organizationId }
   if (input.branchIds) {
@@ -515,13 +526,65 @@ export async function countContractsByStatusAndType(
     ]
   }
 
+  const now = new Date()
+  const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
+  const startOfTomorrow = new Date(startOfToday)
+  startOfTomorrow.setUTCDate(startOfTomorrow.getUTCDate() + 1)
+  const startOfDayAfter = new Date(startOfToday)
+  startOfDayAfter.setUTCDate(startOfDayAfter.getUTCDate() + 2)
+
   try {
-    const rows = await Contract.aggregate<{
-      _id: { status: string; type: string }
-      count: number
-    }>([
-      { $match: filter },
-      { $group: { _id: { status: '$status', type: '$type' }, count: { $sum: 1 } } },
+    const [rows, scheduleRows] = await Promise.all([
+      Contract.aggregate<{
+        _id: { status: string; type: string }
+        count: number
+      }>([
+        { $match: filter },
+        { $group: { _id: { status: '$status', type: '$type' }, count: { $sum: 1 } } },
+      ]),
+      Contract.aggregate<{ _id: string; count: number }>([
+        {
+          $match: {
+            ...filter,
+            status: CONTRACT_STATUSES.DRAFT,
+            type: { $in: [CONTRACT_TYPES.DRAFT_B2C, CONTRACT_TYPES.DRAFT_B2B] },
+          },
+        },
+        {
+          $group: {
+            _id: {
+              $switch: {
+                branches: [
+                  {
+                    case: {
+                      $and: [
+                        { $gte: ['$startsAt', startOfToday] },
+                        { $lt: ['$startsAt', startOfTomorrow] },
+                      ],
+                    },
+                    then: 'today',
+                  },
+                  {
+                    case: {
+                      $and: [
+                        { $gte: ['$startsAt', startOfTomorrow] },
+                        { $lt: ['$startsAt', startOfDayAfter] },
+                      ],
+                    },
+                    then: 'tomorrow',
+                  },
+                  {
+                    case: { $gte: ['$startsAt', startOfDayAfter] },
+                    then: 'upcoming',
+                  },
+                ],
+                default: 'other',
+              },
+            },
+            count: { $sum: 1 },
+          },
+        },
+      ]),
     ])
     const byStatus: Record<string, number> = {}
     const byType: Record<string, number> = {}
@@ -531,7 +594,14 @@ export async function countContractsByStatusAndType(
       byType[row._id.type] = (byType[row._id.type] ?? 0) + row.count
       total += row.count
     }
-    return { total, byStatus, byType }
+    const draftSchedule = { today: 0, tomorrow: 0, upcoming: 0, other: 0 }
+    for (const row of scheduleRows) {
+      if (row._id === 'today') draftSchedule.today = row.count
+      if (row._id === 'tomorrow') draftSchedule.tomorrow = row.count
+      if (row._id === 'upcoming') draftSchedule.upcoming = row.count
+      if (row._id === 'other') draftSchedule.other = row.count
+    }
+    return { total, byStatus, byType, draftSchedule }
   } catch (error) {
     rethrowDatabaseError(error, 'Contract stats could not be loaded.')
   }

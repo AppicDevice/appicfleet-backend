@@ -458,6 +458,12 @@ const s = StyleSheet.create({
     marginBottom: 6,
     minHeight: 32,
   },
+  signatureImage: {
+    width: '100%',
+    height: 42,
+    objectFit: 'contain',
+    marginBottom: 6,
+  },
   signatureLabel: {
     fontSize: 9,
     fontFamily: 'Helvetica-Bold',
@@ -533,6 +539,7 @@ export type ContractPdfDriver = {
   licenseIssuedOn?: string
   licenseExpiresOn?: string
   phone?: string
+  additionalDriverSelected?: boolean
   additionalName?: string
   additionalPhone?: string
   additionalLicense?: string
@@ -591,6 +598,7 @@ export type ContractPdfData = {
   chargesSummary?: ContractPdfChargesSummary
   damages?: ContractPdfDamage[]
   attachments?: ContractPdfAttachment[]
+  hirerSignatureSrc?: string
 }
 
 function display(value?: string) {
@@ -675,6 +683,86 @@ function DetailCard({
       <CardHeader title={title} mark={mark} />
       <View style={s.body}>{children}</View>
     </View>
+  )
+}
+
+function VehicleDetailsBody({
+  vehicle,
+  compact = false,
+}: {
+  vehicle: ContractPdfVehicle
+  compact?: boolean
+}) {
+  if (compact) {
+    return (
+      <>
+        <FieldRow label="Vehicle Type" value={vehicle.category} />
+        <FieldRow label="Plate No." value={vehicle.plate} />
+        <FieldRow label="Model" value={vehicle.model || vehicle.label} />
+        <FieldRow label="KM Limit" value={vehicle.kmLimit} />
+        <FieldRow
+          label="OUT"
+          value={[vehicle.outDate, vehicle.outTime, vehicle.kmOut ? `${vehicle.kmOut} km` : '']
+            .filter(Boolean)
+            .join(' · ')}
+        />
+        <FieldRow
+          label="IN"
+          value={[vehicle.inDate, vehicle.inTime, vehicle.kmIn ? `${vehicle.kmIn} km` : '']
+            .filter(Boolean)
+            .join(' · ')}
+          last
+        />
+      </>
+    )
+  }
+
+  return (
+    <>
+      <View style={s.specsRow}>
+        <View style={s.specCell}>
+          <Text style={s.specLabel}>Vehicle Type</Text>
+          <Text style={s.specValue}>{display(vehicle.category)}</Text>
+        </View>
+        <View style={s.specCell}>
+          <Text style={s.specLabel}>Plate No.</Text>
+          <Text style={s.specValue}>{display(vehicle.plate)}</Text>
+        </View>
+        <View style={s.specCell}>
+          <Text style={s.specLabel}>KM Limit</Text>
+          <Text style={s.specValue}>{display(vehicle.kmLimit)}</Text>
+        </View>
+        <View style={s.specCell}>
+          <Text style={s.specLabel}>Model</Text>
+          <Text style={s.specValue}>{display(vehicle.model)}</Text>
+        </View>
+        <View style={[s.specCell, s.specCellLast]}>
+          <Text style={s.specLabel}>Fuel</Text>
+          <FuelMeter percent={vehicle.fuelPercent} />
+        </View>
+      </View>
+
+      <View style={s.tripRow}>
+        <TripCard
+          title="OUT"
+          date={vehicle.outDate}
+          time={vehicle.outTime}
+          kmLabel="KM Out:"
+          kmValue={vehicle.kmOut}
+          personLabel="Given By:"
+          personValue={vehicle.givenBy}
+        />
+        <TripCard
+          title="IN"
+          date={vehicle.inDate}
+          time={vehicle.inTime}
+          kmLabel="KM In:"
+          kmValue={vehicle.kmIn}
+          personLabel="Rec By:"
+          personValue={vehicle.receivedBy}
+        />
+      </View>
+    </>
   )
 }
 
@@ -808,60 +896,54 @@ function ContractDetailsPage({ branding, data }: { branding: PdfBranding; data: 
           </DetailCard>
         </View>
 
-        {(data.vehicleSections?.length ? data.vehicleSections : [{ title: 'Vehicle Details', vehicle }]).map(
-          (section, index) => (
-            <DetailCard
-              key={`vehicle-${index}-${section.vehicle.plate ?? index}`}
-              title={section.title}
-              mark="V"
-              style={s.fullCard}
-            >
-              <View style={s.specsRow}>
-                <View style={s.specCell}>
-                  <Text style={s.specLabel}>Vehicle Type</Text>
-                  <Text style={s.specValue}>{display(section.vehicle.category)}</Text>
-                </View>
-                <View style={s.specCell}>
-                  <Text style={s.specLabel}>Plate No.</Text>
-                  <Text style={s.specValue}>{display(section.vehicle.plate)}</Text>
-                </View>
-                <View style={s.specCell}>
-                  <Text style={s.specLabel}>KM Limit</Text>
-                  <Text style={s.specValue}>{display(section.vehicle.kmLimit)}</Text>
-                </View>
-                <View style={s.specCell}>
-                  <Text style={s.specLabel}>Model</Text>
-                  <Text style={s.specValue}>{display(section.vehicle.model)}</Text>
-                </View>
-                <View style={[s.specCell, s.specCellLast]}>
-                  <Text style={s.specLabel}>Fuel</Text>
-                  <FuelMeter percent={section.vehicle.fuelPercent} />
-                </View>
-              </View>
+        {(() => {
+          const vehicleBlocks = data.vehicleSections?.length
+            ? data.vehicleSections
+            : [{ title: 'Vehicle Details', vehicle }]
+          const hasAdditionalDriver =
+            Boolean(driver.additionalDriverSelected) || Boolean(display(driver.additionalName))
+          const singleVehicle = vehicleBlocks.length === 1
 
-              <View style={s.tripRow}>
-                <TripCard
-                  title="OUT"
-                  date={section.vehicle.outDate}
-                  time={section.vehicle.outTime}
-                  kmLabel="KM Out:"
-                  kmValue={section.vehicle.kmOut}
-                  personLabel="Given By:"
-                  personValue={section.vehicle.givenBy}
-                />
-                <TripCard
-                  title="IN"
-                  date={section.vehicle.inDate}
-                  time={section.vehicle.inTime}
-                  kmLabel="KM In:"
-                  kmValue={section.vehicle.kmIn}
-                  personLabel="Rec By:"
-                  personValue={section.vehicle.receivedBy}
-                />
+          if (singleVehicle && hasAdditionalDriver) {
+            const section = vehicleBlocks[0]!
+            return (
+              <View style={s.twinRow} wrap={false}>
+                <DetailCard title={section.title} mark="V" style={s.halfCard}>
+                  <VehicleDetailsBody vehicle={section.vehicle} compact />
+                </DetailCard>
+                <DetailCard title="Additional Driver Details" mark="A" style={s.halfCard}>
+                  <FieldRow label="Name" value={driver.additionalName} />
+                  <FieldRow label="Contact No" value={driver.additionalPhone} />
+                  <FieldRow label="Driving Lic. No" value={driver.additionalLicense} />
+                  <FieldRow label="Date of Expiry" value={driver.additionalLicenseExpiresOn} last />
+                </DetailCard>
               </View>
-            </DetailCard>
-          ),
-        )}
+            )
+          }
+
+          return (
+            <>
+              {vehicleBlocks.map((section, index) => (
+                <DetailCard
+                  key={`vehicle-${index}-${section.vehicle.plate ?? index}`}
+                  title={section.title}
+                  mark="V"
+                  style={s.fullCard}
+                >
+                  <VehicleDetailsBody vehicle={section.vehicle} />
+                </DetailCard>
+              ))}
+              {hasAdditionalDriver ? (
+                <DetailCard title="Additional Driver Details" mark="A" style={s.fullCard}>
+                  <FieldRow label="Name" value={driver.additionalName} />
+                  <FieldRow label="Contact No" value={driver.additionalPhone} />
+                  <FieldRow label="Driving Lic. No" value={driver.additionalLicense} />
+                  <FieldRow label="Date of Expiry" value={driver.additionalLicenseExpiresOn} last />
+                </DetailCard>
+              ) : null}
+            </>
+          )
+        })()}
 
         <View style={s.twinRow} wrap={false}>
           <DetailCard title="Charges Details" mark="$" style={s.halfCard}>
@@ -940,7 +1022,7 @@ function ContractDetailsPage({ branding, data }: { branding: PdfBranding; data: 
         </View>
 
         <View style={s.signatureRow} wrap={false}>
-          <SignatureBlock label="Sign of Hirer" />
+          <SignatureBlock label="Sign of Hirer" imageSrc={data.hirerSignatureSrc} />
           <SignatureBlock label="Sign of Driver" />
           <SignatureBlock label="Sign of Employee" />
         </View>
@@ -1067,10 +1149,14 @@ function ConditionMap({
   )
 }
 
-function SignatureBlock({ label }: { label: string }) {
+function SignatureBlock({ label, imageSrc }: { label: string; imageSrc?: string }) {
   return (
     <View style={s.signatureBlock}>
-      <View style={s.signatureLine} />
+      {imageSrc ? (
+        <Image src={imageSrc} style={s.signatureImage} />
+      ) : (
+        <View style={s.signatureLine} />
+      )}
       <Text style={s.signatureLabel}>{label}</Text>
     </View>
   )

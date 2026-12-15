@@ -276,4 +276,109 @@ Sharjah
     assert.equal(map.issueDate, '2025-05-06')
     assert.equal(map.expiryDate, '2027-05-05')
   })
+
+  it('extracts UK passport biodata page (visual labels + TD3 MRZ)', () => {
+    const text = `
+UNITED KINGDOM OF GREAT BRITAIN AND NORTHERN IRELAND
+PASSPORT / PASSEPORT
+Type/Type P
+Country code/Code du pays GBR
+Passport No. 152394542
+Surname/Nom HUSSAIN
+Given names/Prénoms IBRAR
+Nationality/Nationalité BRITISH CITIZEN
+Date of birth/Date de naissance 01 JAN / JAN 82
+Sex/Sexe M
+Place of birth/Lieu de naissance KURRAM
+Date of issue/Date de délivrance 24 SEP / SEPT 24
+Authority/Autorité HMPO
+Date of expiry/Date d'expiration 24 SEP / SEPT 34
+P<GBRHUSSAIN<<IBRAR<<<<<<<<<<<<<<<<<<<<<<<<<<<
+1523945425GBR8201010M3409246<<<<<<<<<<<<<<<08
+`
+    const parsed = parseDocumentFields(text, CUSTOMER_DOCUMENT_TYPES.PASSPORT)
+    const map = Object.fromEntries(parsed.fields.map((field) => [field.key, field.value]))
+    assert.equal(parsed.detectedType, CUSTOMER_DOCUMENT_TYPES.PASSPORT)
+    assert.equal(map.documentNumber, '152394542')
+    assert.equal(map.fullName, 'IBRAR HUSSAIN')
+    assert.equal(map.nationality, 'British Citizen')
+    assert.equal(map.dateOfBirth, '1982-01-01')
+    assert.equal(map.issueDate, '2024-09-24')
+    assert.equal(map.expiryDate, '2034-09-24')
+    assert.equal(map.issuePlace, 'HMPO')
+  })
+
+  it('extracts passport fields from TD3 MRZ alone when labels are garbled', () => {
+    const text = `
+PASSPORT
+P<GBRHUSSAIN<<IBRAR<<<<<<<<<<<<<<<<<<<<<<<<<<<
+1523945425GBR8201010M3409246<<<<<<<<<<<<<<<08
+`
+    const parsed = parseDocumentFields(text, CUSTOMER_DOCUMENT_TYPES.PASSPORT)
+    const map = Object.fromEntries(parsed.fields.map((field) => [field.key, field.value]))
+    assert.equal(map.documentNumber, '152394542')
+    assert.equal(map.fullName, 'IBRAR HUSSAIN')
+    assert.equal(map.nationality, 'British Citizen')
+    assert.equal(map.dateOfBirth, '1982-01-01')
+    assert.equal(map.expiryDate, '2034-09-24')
+  })
+
+  it('keeps passport biodata when merged with observations back page', () => {
+    const front = `
+Passport No. 152394542
+Surname HUSSAIN
+Given names IBRAR
+Nationality BRITISH CITIZEN
+Date of birth 01 JAN 82
+Date of issue 24 SEP 24
+Date of expiry 24 SEP 34
+Authority HMPO
+P<GBRHUSSAIN<<IBRAR<<<<<<<<<<<<<<<<<<<<<<<<<<<
+1523945425GBR8201010M3409246<<<<<<<<<<<<<<<08
+`
+    const back = `
+THIS PAGE IS RESERVED FOR OFFICIAL OBSERVATIONS
+THERE ARE NO OFFICIAL OBSERVATIONS
+Holder's signature
+`
+    const parsed = parseDocumentFields(`${front}\n${back}`, CUSTOMER_DOCUMENT_TYPES.PASSPORT)
+    const map = Object.fromEntries(parsed.fields.map((field) => [field.key, field.value]))
+    assert.equal(map.documentNumber, '152394542')
+    assert.equal(map.fullName, 'IBRAR HUSSAIN')
+    assert.equal(map.dateOfBirth, '1982-01-01')
+    assert.equal(map.expiryDate, '2034-09-24')
+  })
+
+  it('recovers UK passport fields from noisy Tesseract output', () => {
+    const text = `
+UNITED KINGDOM OF GREAT BRITAIN AND NORTHERN IRELAND
+PASSPORT            Type/Type             Code/Code            Passport No./Passeport No.
+PASSEPORT      Pp          GBR        152394542
+Surname/Nom (1)
+HUSSAIN
+Given names/Prenoms (2)
+IBRAR
+Nationality/Nationalite (3)
+BRITISH CITIZEN
+Date of birth/Date de naissance (4)
+01 JAN /JAN 82
+Sex/Sexe (5) Place of birth/Lieu de naissance (6)
+M      KURRAM
+Date of issue/Date de delivrance (7) Authority/Autorite (8)
+24 SEP /SEPT 24 HMPO
+Date of expiry/Date d'expiration (9)
+24 SEP /SEPT 34
+P<GBRHUSSAIN<K<KIBRARKLLLLLLLLLLLLLLLLLLLLKLKKLKLKL
+1523945425GBR8201010M3409246<<<<<<K<<<K<K<LL<K<08
+`
+    const parsed = parseDocumentFields(text, CUSTOMER_DOCUMENT_TYPES.PASSPORT)
+    const map = Object.fromEntries(parsed.fields.map((field) => [field.key, field.value]))
+    assert.equal(map.documentNumber, '152394542')
+    assert.equal(map.fullName, 'IBRAR HUSSAIN')
+    assert.equal(map.nationality, 'British Citizen')
+    assert.equal(map.dateOfBirth, '1982-01-01')
+    assert.equal(map.issueDate, '2024-09-24')
+    assert.equal(map.expiryDate, '2034-09-24')
+    assert.equal(map.issuePlace, 'HMPO')
+  })
 })

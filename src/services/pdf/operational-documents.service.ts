@@ -191,7 +191,7 @@ async function collectContractAttachments(input: {
   contract: ContractRecord
   vehicleId?: string
   customerId: string
-}): Promise<ContractPdfAttachment[]> {
+}): Promise<{ attachments: ContractPdfAttachment[]; hirerSignatureSrc?: string }> {
   const attachments: ContractPdfAttachment[] = []
   const seen = new Set<string>()
 
@@ -225,6 +225,7 @@ async function collectContractAttachments(input: {
       : Promise.resolve({ items: [], total: 0 }),
   ])
 
+  let hirerSignatureSrc: string | undefined
   for (const doc of contractDocs) {
     if (
       doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_CONTRACT ||
@@ -234,8 +235,16 @@ async function collectContractAttachments(input: {
       continue
     }
     if (!IMAGE_MIME.has(doc.mimeType)) continue
+    const typeKey = String(doc.documentType || '').trim().toUpperCase()
+    const isCustomerSignature = typeKey === CONTRACT_DOCUMENT_TYPES.CUSTOMER_SIGNATURE
+    if (isCustomerSignature && !hirerSignatureSrc) {
+      const image = await storageToDataUri(doc.storageKey, doc.mimeType)
+      if (image) hirerSignatureSrc = image.src
+    }
     await push(
-      `Contract · ${toPublicEnum(doc.documentType).replace(/_/g, ' ')}`,
+      isCustomerSignature
+        ? 'Customer signature'
+        : `Contract · ${toPublicEnum(doc.documentType).replace(/_/g, ' ')}`,
       doc.storageKey,
       doc.mimeType,
     )
@@ -269,7 +278,7 @@ async function collectContractAttachments(input: {
     )
   }
 
-  return attachments
+  return { attachments, hirerSignatureSrc }
 }
 
 export async function generateContractPdfDocument(
@@ -303,7 +312,7 @@ export async function generateContractPdfDocument(
     vehicle,
     handover,
     vehicleReturn,
-    attachments,
+    attachmentBundle,
     replacements,
     staffDriverEmployee,
   ] = await Promise.all([
@@ -323,6 +332,8 @@ export async function generateContractPdfDocument(
     listReplacements(contract.id),
     staffDriverIdLooksValid ? findEmployeeById(staffDriverId!) : Promise.resolve(null),
   ])
+  const attachments = attachmentBundle.attachments
+  const hirerSignatureSrc = attachmentBundle.hirerSignatureSrc
 
   const hirerName =
     textOf(details.custName) ||
@@ -559,6 +570,7 @@ export async function generateContractPdfDocument(
           phone: driverPhone,
           authorizedContactName: contract.authorizedContactName,
           staffDriverName: staffDriverNameSnap,
+          additionalDriverSelected: flagOf(details.addDriver),
           additionalName: textOf(details.addDriverName),
           additionalPhone: textOf(details.addDriverMobile),
           additionalLicense: textOf(details.addDriverLicense),
@@ -595,6 +607,7 @@ export async function generateContractPdfDocument(
         },
         damages: mappedDamages,
         attachments,
+        hirerSignatureSrc,
       },
     }),
   )
@@ -787,4 +800,45 @@ export async function generateOperationalPdfsOnActivation(
   } catch {
     // PDF generation must not block activation.
   }
+}
+
+/**
+ * Staff-triggered refresh: regenerate rental agreement PDF and linked invoice PDF.
+ */
+export async function regenerateContractOperationalDocuments(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  meta: RequestMeta,
+): Promise<{ contractDocumentId?: string; invoiceId?: string }> {
+  let contractDocumentId: string | undefined
+  try {
+    const document = await generateContractPdfDocument(ctx, contract, meta, { reason: 'updated' })
+    contractDocumentId = document?.id
+  } catch {
+    // Soft-fail contract PDF.
+  }
+
+  let invoiceId: string | undefined
+  try {
+    const {
+      ensureInvoiceOnContractActivation,
+      syncInvoiceOnContractUpdate,
+    } = await import('../finance/contract-invoice.service.js')
+    const synced = await syncInvoiceOnContractUpdate(ctx, contract, meta, { reason: 'updated' })
+    invoiceId = synced.invoiceId
+    if (!invoiceId) {
+      const ensured = await ensureInvoiceOnContractActivation(ctx, contract, meta)
+      invoiceId = ensured.invoiceId
+      if (invoiceId) {
+        const invoice = await findInvoiceById(invoiceId)
+        if (invoice) {
+          await generateInvoicePdfDocument(ctx, contract, invoice, meta, { reason: 'updated' })
+        }
+      }
+    }
+  } catch {
+    // Soft-fail invoice PDF.
+  }
+
+  return { contractDocumentId, invoiceId }
 }

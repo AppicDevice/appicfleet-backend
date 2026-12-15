@@ -20,6 +20,12 @@ import type { AccessContext, RequestMeta } from '../../../types/access.js'
 import { conflict, invalidField } from '../../../utils/httpErrors.js'
 import { assertPermission } from '../../authorization/authorization.service.js'
 import { resolveContractOrganization } from '../../contracts/contract-access.js'
+import {
+  computeContractTotals,
+  money as formatMoney,
+  periodUnits,
+  type RentalPeriod,
+} from '../../contracts/contract-pricing.js'
 import { createDraft } from '../../contracts/contract.service.js'
 import { addVehicle } from '../../vehicles/vehicle.service.js'
 import { createChatCompletion, isOpenAiConfigured } from '../openai.client.js'
@@ -238,7 +244,10 @@ function vatFlagsFromMode(mode: ContractAssistantDraft['vatMode']): {
   return { addVat: false, amountContainsVat: false }
 }
 
-function buildContractDetails(draft: ContractAssistantDraft): Record<string, unknown> {
+function buildContractDetails(
+  draft: ContractAssistantDraft,
+  options?: { startsAt?: Date; endsAt?: Date },
+): Record<string, unknown> {
   const vat = vatFlagsFromMode(draft.vatMode)
   const details: Record<string, unknown> = {
     rentalPeriod: draft.rentalPeriod ?? 'daily',
@@ -259,12 +268,15 @@ function buildContractDetails(draft: ContractAssistantDraft): Record<string, unk
 
   const customAddons: Record<string, { enabled: boolean; fee: string; qty: string; address: string }> =
     {}
+  let extrasTotal = 0
   if (draft.wantAddons && draft.selectedAddons?.length) {
     for (const addon of draft.selectedAddons) {
       const code = addon.code.trim().toUpperCase()
       if (!code) continue
       const fee = addon.fee?.trim() ?? ''
       const qty = addon.qty?.trim() || '1'
+      const lineTotal = Number.parseFloat(fee || '0') * Math.max(1, Number.parseFloat(qty) || 1)
+      if (Number.isFinite(lineTotal)) extrasTotal += lineTotal
       if (code === 'DELIVER') {
         details.deliver = true
         details.deliveryFee = fee
@@ -285,6 +297,30 @@ function buildContractDetails(draft: ContractAssistantDraft): Record<string, unk
     }
   }
   details.customAddons = customAddons
+
+  const start = options?.startsAt
+  const end = options?.endsAt
+  if (start && end && !Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime()) && end > start) {
+    const MS_PER_DAY = 86_400_000
+    const days = Math.max(1, Math.ceil((end.getTime() - start.getTime()) / MS_PER_DAY))
+    const period = (draft.rentalPeriod ?? 'daily') as RentalPeriod
+    const units = periodUnits(days, period)
+    const totals = computeContractTotals({
+      rate: Number.parseFloat(draft.dailyRate ?? '0') || 0,
+      units,
+      amountOverride: '',
+      extrasTotal,
+      addVat: vat.addVat,
+      amountContainsVat: vat.amountContainsVat,
+    })
+    details.rentalDays = days
+    details.rentalUnits = units
+    details.currency = 'AED'
+    details.netAmount = formatMoney(totals.net)
+    details.vatAmount = formatMoney(totals.vat)
+    details.grandTotal = formatMoney(totals.total)
+  }
+
   return details
 }
 
@@ -841,7 +877,7 @@ export async function createContractFromAssistantDraft(
   }
 
   const type = toContractType(draft.type)
-  const details = buildContractDetails(draft)
+  const details = buildContractDetails(draft, { startsAt, endsAt })
 
   if (draft.customerId && !draft.createNewCustomer) {
     return createDraft(

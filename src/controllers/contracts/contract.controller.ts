@@ -24,6 +24,7 @@ import {
   quoteForCaller,
   recordHandover,
   recordReturn,
+  regenerateContractDocuments,
   rejectContract,
   replaceVehicle,
   resumeContract,
@@ -122,7 +123,15 @@ export const tradeLicenseOcrHandler = asyncHandler(async (req, res) => {
 export const createContractHandler = asyncHandler(async (req, res) => {
   const { body } = getValidated<ValidatedRequest<CreateContractBody>>(req)
   const contract = await createDraft(requireAccess(req), body, getRequestMeta(req))
-  sendSuccess(res, 'Contract saved and activated successfully.', contract, 201)
+  const activated = contract.status === 'active'
+  sendSuccess(
+    res,
+    activated
+      ? 'Contract saved and activated successfully.'
+      : 'Contract draft saved successfully. Add a signature to activate.',
+    contract,
+    201,
+  )
 })
 
 export const uploadContractDocumentHandler = asyncHandler(async (req, res) => {
@@ -317,6 +326,16 @@ export const signHandler = asyncHandler(async (req, res) => {
   const { body, params } = getValidated<ValidatedRequest<SignatureBody, unknown, CustomerIdParams>>(req)
   const contract = await signContract(requireAccess(req), params.id, body, getRequestMeta(req))
   sendSuccess(res, 'Signature recorded successfully.', contract)
+})
+
+export const regenerateDocumentsHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  const contract = await regenerateContractDocuments(
+    requireAccess(req),
+    params.id,
+    getRequestMeta(req),
+  )
+  sendSuccess(res, 'Contract PDF and invoice regenerated successfully.', contract)
 })
 
 export const getContractClosureHandler = asyncHandler(async (req, res) => {

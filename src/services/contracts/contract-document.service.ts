@@ -1,4 +1,8 @@
-import { CONTRACT_DOCUMENT_TYPES, CONTRACT_STATUSES } from '../../constants/contracts.js'
+import {
+  CONTRACT_DOCUMENT_TYPES,
+  CONTRACT_STATUSES,
+  CONTRACT_TYPES,
+} from '../../constants/contracts.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 import {
@@ -114,6 +118,22 @@ export async function uploadContractDocument(
     },
     meta,
   })
+
+  // Draft B2C / Draft B2B activate (and promote to B2C / B2B) once the pad signature lands.
+  if (
+    input.documentType === CONTRACT_DOCUMENT_TYPES.CUSTOMER_SIGNATURE &&
+    document.byteSize > 0 &&
+    contract.status === CONTRACT_STATUSES.DRAFT &&
+    (contract.type === CONTRACT_TYPES.DRAFT_B2C || contract.type === CONTRACT_TYPES.DRAFT_B2B) &&
+    hasPermission(ctx, PERMISSIONS.CONTRACT_ACTIVATE)
+  ) {
+    try {
+      const { activateDraftContractAfterSignature } = await import('./contract.service.js')
+      await activateDraftContractAfterSignature(ctx, contract.id, meta)
+    } catch {
+      // Keep the uploaded signature even if activation fails; a later save/retry can activate.
+    }
+  }
 
   return toResource(document)
 }

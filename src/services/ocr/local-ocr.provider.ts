@@ -43,9 +43,10 @@ async function runRecognize(
     await worker.setParameters({
       tessedit_pageseg_mode: psm,
       preserve_interword_spaces: '1',
+      // Include `<` so passport / Emirates ID MRZ lines survive OCR.
       tessedit_char_whitelist: digitsOnly
         ? '0123456789-./: '
-        : "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-./:#&%'() ",
+        : "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-./:#&%'()<> ",
     })
     const recognized = await worker.recognize(prepared)
     return recognized.data.text?.trim() ?? ''
@@ -257,6 +258,47 @@ export class LocalOcrProvider implements OcrProvider {
         detectedType: CUSTOMER_DOCUMENT_TYPES.DRIVING_LICENSE,
         typeConfidence: confidenceFor(fields),
         fields,
+      }
+    }
+
+    // Passport / Emirates ID: dual-pass + combined re-parse so MRZ + visual labels merge.
+    if (
+      hint === CUSTOMER_DOCUMENT_TYPES.PASSPORT ||
+      hint === CUSTOMER_DOCUMENT_TYPES.EMIRATES_ID
+    ) {
+      const primaryText = await recognizeText(bytes, '6', 'full')
+      const softText = await recognizeText(bytes, '4', 'soft').catch(() => '')
+      const texts = [primaryText, softText].filter(
+        (text, index, all) => text && all.indexOf(text) === index,
+      )
+      let parsed = parseDocumentFields(texts.join('\n'), hint)
+      const coreMissing =
+        !parsed.fields.some((field) => field.key === 'documentNumber') ||
+        !parsed.fields.some((field) => field.key === 'fullName') ||
+        !parsed.fields.some((field) => field.key === 'dateOfBirth')
+      if (coreMissing) {
+        const extra = await recognizeText(bytes, '6', 'soft').catch(() => '')
+        if (extra && !texts.includes(extra)) {
+          texts.push(extra)
+          const reparsed = parseDocumentFields(texts.join('\n'), hint)
+          parsed = {
+            detectedType:
+              parsed.detectedType !== CUSTOMER_DOCUMENT_TYPES.OTHER
+                ? parsed.detectedType
+                : reparsed.detectedType,
+            typeConfidence: Math.max(parsed.typeConfidence, reparsed.typeConfidence),
+            fields: mergeOcrFields([parsed.fields, reparsed.fields]),
+          }
+        }
+      }
+
+      return {
+        provider: LOCAL_OCR_PROVIDER,
+        modelVersion: LOCAL_OCR_MODEL_VERSION,
+        detectedType:
+          parsed.detectedType === CUSTOMER_DOCUMENT_TYPES.OTHER ? hint : parsed.detectedType,
+        typeConfidence: confidenceFor(parsed.fields),
+        fields: parsed.fields,
       }
     }
 
