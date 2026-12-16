@@ -23,8 +23,12 @@ export function canAccessContract(ctx: AccessContext, contract: ContractRecord):
   )
 }
 
-export async function loadAccessibleContract(ctx: AccessContext, id: string): Promise<ContractRecord> {
-  const contract = await findContractById(id)
+export async function loadAccessibleContract(
+  ctx: AccessContext,
+  id: string,
+  options?: { includeDeleted?: boolean },
+): Promise<ContractRecord> {
+  const contract = await findContractById(id, options)
   if (!contract || !canAccessContract(ctx, contract)) throw notFound('Contract was not found.')
   return contract
 }

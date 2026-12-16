@@ -62,6 +62,8 @@ import {
   listTerms,
   patchContractClosure,
   releaseContractKey,
+  restoreContract as restoreContractRecord,
+  softDeleteContract,
   supersedeCharge,
   transitionContract,
   updateActiveContract as updateActiveContractRecord,
@@ -70,6 +72,8 @@ import {
   type ContractRecord,
   type CustomerSnapshot,
 } from '../../repositories/contracts/contract.repository.js'
+import { listDeposits } from '../../repositories/finance/finance.repository.js'
+import { DEPOSIT_STATUSES } from '../../constants/finance.js'
 import { recomputeClosureState } from './contract-closure.service.js'
 import { listAgreementHistory } from '../../repositories/contracts/contract-agreement-history.repository.js'
 import { listContractDamages } from '../../repositories/contracts/contract-damage.repository.js'
@@ -126,7 +130,7 @@ import { billableDays } from '../bookings/booking-rules.js'
 import { canAccessCustomer } from '../customers/customer-access.js'
 import { addCustomer, changeCustomer } from '../customers/customer.service.js'
 import { decideAssignment } from '../vehicles/availability-rules.js'
-import { isNonOperationalStatus } from '../vehicles/status-rules.js'
+import { canTransition as canTransitionVehicleStatus, isNonOperationalStatus } from '../vehicles/status-rules.js'
 import { withVehicleLock } from '../vehicles/vehicle-lock.service.js'
 import { canAccessContract, isOrganizationWide, loadAccessibleContract, resolveContractOrganization } from './contract-access.js'
 // import { quoteContractWindow } from '../../services/contracts/contract-pricing.js'
@@ -537,6 +541,7 @@ export async function listContractDirectory(ctx: AccessContext, query: ListContr
     startsFrom: query.startsFrom,
     startsTo: query.startsTo,
     activeOnly: query.activeOnly,
+    deletedScope: query.deletedScope === 'trash' ? 'trash' : 'active',
     sort: query.sort ?? 'createdAt',
     order: query.order ?? 'desc',
   })
@@ -608,7 +613,8 @@ export async function getContractRegisterStats(ctx: AccessContext, query: Contra
 
 export async function getContract(ctx: AccessContext, id: string): Promise<ContractDetail> {
   assertPermission(ctx, PERMISSIONS.CONTRACT_VIEW)
-  return detail(await loadAccessibleContract(ctx, id))
+  // Include trashed contracts so Trash detail / restore still works.
+  return detail(await loadAccessibleContract(ctx, id, { includeDeleted: true }))
 }
 
 export async function quoteForCaller(
@@ -951,6 +957,198 @@ export async function cancelContract(ctx: AccessContext, id: string, reason: str
     // Cancel must succeed even if invoice void / GL reverse fails.
   }
   return detail(saved)
+}
+
+/**
+ * Soft-delete → Trash (reversible).
+ * Keeps contract status and finance as-is. Releases the open vehicle window and
+ * stores a trashSnapshot so restore can re-rent the same vehicle when still available.
+ * Held deposits still block trash.
+ */
+export async function deleteContract(ctx: AccessContext, id: string, meta: RequestMeta): Promise<void> {
+  assertPermission(ctx, PERMISSIONS.CONTRACT_DELETE)
+  const contract = await loadAccessibleContract(ctx, id)
+  if (contract.deletedAt) throw conflict('Contract is already in trash.')
+
+  const heldDeposits = await listDeposits({
+    organizationId: contract.organizationId,
+    contractId: contract.id,
+    status: DEPOSIT_STATUSES.HELD,
+    skip: 0,
+    take: 1,
+    sort: 'createdAt',
+    order: 'desc',
+  })
+  if (heldDeposits.total > 0) {
+    throw conflict('Cannot trash a contract with a held security deposit. Release or apply it first.')
+  }
+
+  const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
+  const open = openAssignment(rows)
+  const vehicleId = open?.vehicleId ?? contract.currentVehicleId
+  const trashSnapshot = {
+    vehicleId,
+    assignmentStartsAt: open?.startsAt,
+    assignmentEndsAt: open?.endsAt,
+    hadOpenAssignment: Boolean(open),
+  }
+
+  if (open) {
+    await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
+  }
+  if (vehicleId) {
+    await freeContractVehicle(vehicleId, contract.organizationId)
+  }
+
+  const deleted = await softDeleteContract(
+    contract.id,
+    contract.organizationId,
+    ctx.userId,
+    trashSnapshot,
+  )
+  if (!deleted) throw notFound('Contract was not found.')
+
+  await insertStatusEvent({
+    contractId: deleted.id,
+    organizationId: deleted.organizationId,
+    branchId: deleted.branchId,
+    fromStatus: deleted.status,
+    toStatus: deleted.status,
+    reason: 'moved_to_trash',
+    actorUserId: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.CONTRACT_DELETE,
+    entityType: AUDIT_ENTITY_TYPES.CONTRACT,
+    entityId: deleted.id,
+    actorUserId: ctx.userId,
+    organizationId: deleted.organizationId,
+    branchId: deleted.branchId,
+    metadata: {
+      softDelete: true,
+      contractNumber: deleted.contractNumber,
+      status: deleted.status,
+      trashSnapshot,
+    },
+    meta,
+  })
+}
+
+/**
+ * Restore from Trash as the same contract (status unchanged).
+ * If the previous vehicle is still Available and the rental window is still open,
+ * recreates the assignment and sets the vehicle to Rented.
+ */
+export async function restoreContract(ctx: AccessContext, id: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.CONTRACT_DELETE)
+  const existing = await loadAccessibleContract(ctx, id, { includeDeleted: true })
+  if (!existing.deletedAt) throw conflict('Contract is not in trash.')
+
+  const snapshot = existing.trashSnapshot
+  const restored = await restoreContractRecord(existing.id, existing.organizationId)
+  if (!restored) throw notFound('Contract was not found.')
+
+  let vehicleReassigned = false
+  const vehicleId = snapshot?.vehicleId ?? restored.currentVehicleId
+  const endsAt = snapshot?.assignmentEndsAt ?? restored.endsAt
+  const startsAt = snapshot?.assignmentStartsAt ?? restored.startsAt
+  const shouldReRent =
+    Boolean(snapshot?.hadOpenAssignment || restored.status === CONTRACT_STATUSES.ACTIVE || restored.status === CONTRACT_STATUSES.SUSPENDED) &&
+    Boolean(vehicleId) &&
+    endsAt.getTime() > Date.now()
+
+  if (shouldReRent && vehicleId) {
+    vehicleReassigned = await reassignVehicleAfterRestore({
+      contract: restored,
+      vehicleId,
+      startsAt,
+      endsAt,
+      actorUserId: ctx.userId,
+    })
+  }
+
+  await insertStatusEvent({
+    contractId: restored.id,
+    organizationId: restored.organizationId,
+    branchId: restored.branchId,
+    fromStatus: restored.status,
+    toStatus: restored.status,
+    reason: 'restored_from_trash',
+    actorUserId: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.CONTRACT_RESTORE,
+    entityType: AUDIT_ENTITY_TYPES.CONTRACT,
+    entityId: restored.id,
+    actorUserId: ctx.userId,
+    organizationId: restored.organizationId,
+    branchId: restored.branchId,
+    metadata: {
+      softDelete: false,
+      contractNumber: restored.contractNumber,
+      status: restored.status,
+      vehicleReassigned,
+      vehicleId: vehicleId ?? null,
+    },
+    meta,
+  })
+  return detail(restored)
+}
+
+/** Re-opens the rental window on restore when the same vehicle is free. */
+async function reassignVehicleAfterRestore(input: {
+  contract: ContractRecord
+  vehicleId: string
+  startsAt: Date
+  endsAt: Date
+  actorUserId: string
+}): Promise<boolean> {
+  const { contract, vehicleId, startsAt, endsAt, actorUserId } = input
+  const vehicle = await findVehicleById(vehicleId)
+  if (!vehicle || vehicle.organizationId !== contract.organizationId) return false
+  if (vehicle.status !== VEHICLE_STATUSES.AVAILABLE) return false
+  if (!canTransitionVehicleStatus(vehicle.status, VEHICLE_STATUSES.RENTED)) return false
+
+  try {
+    await withVehicleLock(vehicle.id, async () => {
+      const live = await findVehicleById(vehicle.id)
+      if (!live || live.status !== VEHICLE_STATUSES.AVAILABLE) {
+        throw conflict('Vehicle is no longer available.')
+      }
+      const overlapping = await findActiveAssignmentsOverlapping(
+        live.id,
+        live.organizationId,
+        startsAt,
+        endsAt,
+      )
+      if (!decideAssignment(overlapping, { startsAt, endsAt }).accepted) {
+        throw conflict('Vehicle window is no longer free.')
+      }
+      await insertVehicleAssignment({
+        vehicleId: live.id,
+        organizationId: live.organizationId,
+        branchId: live.branchId,
+        startsAt,
+        endsAt,
+        reason: `Contract ${contract.contractNumber} (restored)`,
+        createdBy: actorUserId,
+        contractId: contract.id,
+        assignmentType: ASSIGNMENT_TYPES.CONTRACT,
+        vehiclePlate: live.plateNumber,
+      })
+      const moved = await transitionVehicleStatus(
+        live.id,
+        live.organizationId,
+        live.status,
+        VEHICLE_STATUSES.RENTED,
+      )
+      if (!moved) throw conflict('Vehicle status changed while restoring.')
+    })
+    return true
+  } catch {
+    // Contract is still restored; vehicle simply stays free for another booking.
+    return false
+  }
 }
 
 async function ensureWindow(

@@ -69,6 +69,8 @@ export const AUDIT_ACTIONS = {
   CONTRACT_APPROVE: 'contract.approve',
   CONTRACT_REJECT: 'contract.reject',
   CONTRACT_CANCEL: 'contract.cancel',
+  CONTRACT_DELETE: 'contract.delete',
+  CONTRACT_RESTORE: 'contract.restore',
   CONTRACT_ACTIVATE: 'contract.activate',
   CONTRACT_SUSPEND: 'contract.suspend',
   CONTRACT_RESUME: 'contract.resume',

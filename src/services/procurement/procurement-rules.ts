@@ -44,8 +44,9 @@ export const EXPENSE_TRANSITIONS: Readonly<Record<ExpenseStatus, readonly Expens
 }
 
 export const WORK_ORDER_TRANSITIONS: Readonly<Record<WorkOrderStatus, readonly WorkOrderStatus[]>> = {
-  [W.DRAFT]: [W.REQUESTED, W.CANCELLED],
-  [W.REQUESTED]: [W.APPROVED, W.DRAFT, W.CANCELLED],
+  // Fleet service skips request/approve — draft/requested can go straight to scheduled.
+  [W.DRAFT]: [W.REQUESTED, W.SCHEDULED, W.CANCELLED],
+  [W.REQUESTED]: [W.APPROVED, W.SCHEDULED, W.DRAFT, W.CANCELLED],
   [W.APPROVED]: [W.SCHEDULED, W.CANCELLED],
   [W.SCHEDULED]: [W.IN_PROGRESS, W.WAITING_FOR_PARTS, W.CANCELLED],
   [W.IN_PROGRESS]: [W.WAITING_FOR_PARTS, W.COMPLETED, W.CANCELLED],

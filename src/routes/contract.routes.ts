@@ -9,6 +9,7 @@ import {
   convertFromBookingHandler,
   createContractDamageHandler,
   createContractHandler,
+  deleteContractHandler,
   documentOcrHandler,
   downloadAgreementHistoryHandler,
   downloadContractDamageHandler,
@@ -28,6 +29,7 @@ import {
   rejectContractHandler,
   removeContractDocumentHandler,
   replaceVehicleHandler,
+  restoreContractHandler,
   resumeContractHandler,
   returnHandler,
   signHandler,
@@ -218,6 +220,18 @@ contractRouter.post(
   requirePermission(PERMISSIONS.CONTRACT_CANCEL),
   validate({ params: idParamsSchema, body: reasonBodySchema }),
   cancelContractHandler,
+)
+contractRouter.delete(
+  '/:id',
+  requirePermission(PERMISSIONS.CONTRACT_DELETE),
+  validate({ params: idParamsSchema }),
+  deleteContractHandler,
+)
+contractRouter.post(
+  '/:id/restore',
+  requirePermission(PERMISSIONS.CONTRACT_DELETE),
+  validate({ params: idParamsSchema }),
+  restoreContractHandler,
 )
 contractRouter.post(
   '/:id/terminate',

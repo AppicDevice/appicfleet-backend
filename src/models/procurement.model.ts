@@ -314,10 +314,19 @@ const workOrderSchema = new Schema(
     downtimeStartsAt: { type: Date },
     downtimeEndsAt: { type: Date },
     assignmentId: { type: Schema.Types.ObjectId, ref: 'VehicleAssignment' },
+    /** Vehicle status before this work order took the unit offline (restored on complete/cancel). */
+    statusBeforeService: { type: String, trim: true, uppercase: true, maxlength: 32 },
     estimatedCost: { ...money, default: '0.00' },
     actualCost: { type: String, trim: true, maxlength: 20 },
     currency: { type: String, required: true, trim: true, uppercase: true, maxlength: 3 },
     notes: { type: String, trim: true, maxlength: 2000 },
+    attachments: [
+      {
+        fileName: { type: String, required: true, trim: true, maxlength: 255 },
+        dataUrl: { type: String, required: true, trim: true },
+        mimeType: { type: String, trim: true, maxlength: 120 },
+      },
+    ],
     assignedUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },

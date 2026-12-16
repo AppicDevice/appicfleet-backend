@@ -92,6 +92,14 @@ export type ContractRecord = {
   activatedAt?: Date
   closure: ContractClosureState
   createdBy: string
+  deletedAt?: Date
+  deletedBy?: string
+  trashSnapshot?: {
+    vehicleId?: string
+    assignmentStartsAt?: Date
+    assignmentEndsAt?: Date
+    hadOpenAssignment: boolean
+  }
   createdAt: Date
   updatedAt: Date
 }
@@ -161,9 +169,20 @@ type Persistable = {
     updatedBy?: { toString(): string }
   } | null
   createdBy: { toString(): string }
+  deletedAt?: Date | null
+  deletedBy?: { toString(): string } | null
+  trashSnapshot?: {
+    vehicleId?: { toString(): string }
+    assignmentStartsAt?: Date
+    assignmentEndsAt?: Date
+    hadOpenAssignment?: boolean
+  } | null
   createdAt: Date
   updatedAt: Date
 }
+
+/** Active (non-trashed) contracts only. */
+const NOT_DELETED: FilterQuery<unknown> = { deletedAt: null }
 
 function defaultClosure(): ContractClosureState {
   return {
@@ -226,6 +245,16 @@ function toContract(doc: Persistable): ContractRecord {
     activatedAt: doc.activatedAt,
     closure: toClosure(doc.closure),
     createdBy: doc.createdBy.toString(),
+    deletedAt: doc.deletedAt ?? undefined,
+    deletedBy: doc.deletedBy ? doc.deletedBy.toString() : undefined,
+    trashSnapshot: doc.trashSnapshot
+      ? {
+          vehicleId: doc.trashSnapshot.vehicleId?.toString(),
+          assignmentStartsAt: doc.trashSnapshot.assignmentStartsAt,
+          assignmentEndsAt: doc.trashSnapshot.assignmentEndsAt,
+          hadOpenAssignment: Boolean(doc.trashSnapshot.hadOpenAssignment),
+        }
+      : undefined,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   }
@@ -298,17 +327,23 @@ export async function insertContract(input: {
   }
 }
 
-export async function findContractById(id: string): Promise<ContractRecord | null> {
+export async function findContractById(
+  id: string,
+  options?: { includeDeleted?: boolean },
+): Promise<ContractRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
   const doc = await Contract.findById(objectId).lean()
-  return doc ? toContract(doc as Persistable) : null
+  if (!doc) return null
+  const record = toContract(doc as Persistable)
+  if (record.deletedAt && !options?.includeDeleted) return null
+  return record
 }
 
 export async function findContractByBookingId(bookingId: string): Promise<ContractRecord | null> {
   const id = toObjectId(bookingId)
   if (!id) return null
-  const doc = await Contract.findOne({ bookingId: id }).lean()
+  const doc = await Contract.findOne({ bookingId: id, ...NOT_DELETED }).lean()
   return doc ? toContract(doc as Persistable) : null
 }
 
@@ -380,12 +415,16 @@ export async function listContracts(input: {
   startsFrom?: Date
   startsTo?: Date
   activeOnly?: boolean
+  /** `active` (default) = not trashed; `trash` = soft-deleted only. */
+  deletedScope?: 'active' | 'trash'
   sort: ContractSortField
   order?: 'asc' | 'desc'
 }): Promise<{ items: ContractRecord[]; total: number }> {
   const organizationId = toObjectId(input.organizationId)
   if (!organizationId) return { items: [], total: 0 }
   const filter: FilterQuery<unknown> = { organizationId }
+  if (input.deletedScope === 'trash') filter.deletedAt = { $ne: null }
+  else filter.deletedAt = null
   if (input.branchIds) {
     filter.branchId = { $in: input.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
   }
@@ -481,7 +520,7 @@ export async function countContractsByStatusAndType(
   const organizationId = toObjectId(input.organizationId)
   if (!organizationId) return empty
 
-  const filter: FilterQuery<unknown> = { organizationId }
+  const filter: FilterQuery<unknown> = { organizationId, ...NOT_DELETED }
   if (input.branchIds) {
     filter.branchId = { $in: input.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
   }
@@ -1193,4 +1232,66 @@ export async function insertFinalStatement(input: {
   } catch (error) {
     rethrowDatabaseError(error, 'A final statement with this number already exists.')
   }
+}
+
+export type ContractTrashSnapshotInput = {
+  vehicleId?: string
+  assignmentStartsAt?: Date
+  assignmentEndsAt?: Date
+  hadOpenAssignment: boolean
+}
+
+/**
+ * Soft-deletes a contract (sets deletedAt). History and finance links are kept.
+ * Returns null when missing, already trashed, or in another tenant.
+ */
+export async function softDeleteContract(
+  id: string,
+  organizationId: string,
+  deletedBy: string,
+  trashSnapshot?: ContractTrashSnapshotInput,
+): Promise<ContractRecord | null> {
+  const objectId = toObjectId(id)
+  const orgId = toObjectId(organizationId)
+  const actorId = toObjectId(deletedBy)
+  if (!objectId || !orgId || !actorId) return null
+  const snapshot = trashSnapshot
+    ? {
+        vehicleId: trashSnapshot.vehicleId ? toObjectId(trashSnapshot.vehicleId) : undefined,
+        assignmentStartsAt: trashSnapshot.assignmentStartsAt,
+        assignmentEndsAt: trashSnapshot.assignmentEndsAt,
+        hadOpenAssignment: trashSnapshot.hadOpenAssignment,
+      }
+    : undefined
+  const doc = await Contract.findOneAndUpdate(
+    { _id: objectId, organizationId: orgId, ...NOT_DELETED },
+    {
+      $set: {
+        deletedAt: new Date(),
+        deletedBy: actorId,
+        ...(snapshot ? { trashSnapshot: snapshot } : {}),
+      },
+    },
+    { new: true },
+  ).lean()
+  return doc ? toContract(doc as Persistable) : null
+}
+
+/** Clears soft-delete so the contract returns to the Active list. */
+export async function restoreContract(
+  id: string,
+  organizationId: string,
+): Promise<ContractRecord | null> {
+  const objectId = toObjectId(id)
+  const orgId = toObjectId(organizationId)
+  if (!objectId || !orgId) return null
+  const doc = await Contract.findOneAndUpdate(
+    { _id: objectId, organizationId: orgId, deletedAt: { $ne: null } },
+    {
+      $set: { deletedAt: null, deletedBy: null },
+      $unset: { trashSnapshot: 1 },
+    },
+    { new: true },
+  ).lean()
+  return doc ? toContract(doc as Persistable) : null
 }

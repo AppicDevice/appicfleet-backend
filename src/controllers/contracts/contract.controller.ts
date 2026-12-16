@@ -17,6 +17,7 @@ import {
   completeContract,
   convertBookingToContract,
   createDraft,
+  deleteContract,
   extendContract,
   getContract,
   getContractRegisterStats,
@@ -27,6 +28,7 @@ import {
   regenerateContractDocuments,
   rejectContract,
   replaceVehicle,
+  restoreContract,
   resumeContract,
   signContract,
   submitForApproval,
@@ -278,6 +280,18 @@ export const cancelContractHandler = asyncHandler(async (req, res) => {
   const { body, params } = getValidated<ValidatedRequest<{ reason: string }, unknown, CustomerIdParams>>(req)
   const contract = await cancelContract(requireAccess(req), params.id, reasonOf(body), getRequestMeta(req))
   sendSuccess(res, 'Contract cancelled successfully.', contract)
+})
+
+export const deleteContractHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  await deleteContract(requireAccess(req), params.id, getRequestMeta(req))
+  sendSuccess(res, 'Contract moved to trash successfully.', null)
+})
+
+export const restoreContractHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  const contract = await restoreContract(requireAccess(req), params.id, getRequestMeta(req))
+  sendSuccess(res, 'Contract restored successfully.', contract)
 })
 
 export const terminateContractHandler = asyncHandler(async (req, res) => {

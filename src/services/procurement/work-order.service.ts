@@ -6,9 +6,10 @@ import {
   type WorkOrderStatus,
 } from '../../constants/procurement.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
-import { toPublicEnum } from '../../constants/vehicles.js'
+import { VEHICLE_STATUSES, toPublicEnum, type VehicleStatus } from '../../constants/vehicles.js'
 import {
   allocateProcurementNumber,
+  countActiveServiceHolds,
   emitAccountingSourceEvent,
   insertWorkOrder,
   listStatusEvents,
@@ -25,13 +26,18 @@ import {
   insertVehicleAssignment,
   releaseVehicleAssignment,
 } from '../../repositories/vehicles/vehicle-assignment.repository.js'
-import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
+import { insertVehicleStatusEvent } from '../../repositories/vehicles/vehicle-status-event.repository.js'
+import {
+  findVehicleById,
+  transitionVehicleStatus,
+} from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { addMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
+import { canTransition } from '../vehicles/status-rules.js'
 import { withVehicleLock } from '../vehicles/vehicle-lock.service.js'
 import {
   canAccessProcurementRecord,
@@ -50,6 +56,12 @@ type LineBody = {
   unitPrice: string
 }
 
+type WorkOrderAttachmentBody = {
+  fileName: string
+  dataUrl: string
+  mimeType?: string
+}
+
 type CreateWorkOrderBody = {
   organizationId?: string
   vehicleId: string
@@ -65,6 +77,16 @@ type CreateWorkOrderBody = {
   notes?: string
   assignedUserId?: string
   lines?: LineBody[]
+  attachments?: WorkOrderAttachmentBody[]
+}
+
+function normalizeAttachments(rows?: WorkOrderAttachmentBody[]) {
+  if (!rows?.length) return []
+  return rows.slice(0, 10).map((row) => ({
+    fileName: row.fileName.trim(),
+    dataUrl: row.dataUrl.trim(),
+    mimeType: row.mimeType?.trim() || undefined,
+  }))
 }
 
 function calcLines(lines: LineBody[]) {
@@ -91,6 +113,122 @@ async function detail(order: WorkOrderRecord) {
   return toWorkOrderDetail(order, lines as Array<Record<string, unknown>>, history as Array<Record<string, unknown>>)
 }
 
+function serviceHoldStatus(serviceType: string): VehicleStatus {
+  return serviceType === SERVICE_TYPES.INSPECTION
+    ? VEHICLE_STATUSES.INSPECTION
+    : VEHICLE_STATUSES.MAINTENANCE
+}
+
+/**
+ * Takes the vehicle offline for workshop work (maintenance / inspection).
+ * Remembers the prior status so complete/cancel can restore availability.
+ */
+async function markVehicleInService(
+  order: WorkOrderRecord,
+  actorUserId: string,
+): Promise<WorkOrderRecord> {
+  return withVehicleLock(order.vehicleId, async () => {
+    const vehicle = await findVehicleById(order.vehicleId)
+    if (!vehicle) return order
+
+    const hold = serviceHoldStatus(order.serviceType)
+    // Already offline for workshop — leave prior status as recorded (do not invent one).
+    if (vehicle.status === hold) return order
+
+    // Do not override inactive / out-of-service units — those are stronger holds.
+    if (
+      vehicle.status === VEHICLE_STATUSES.INACTIVE ||
+      vehicle.status === VEHICLE_STATUSES.OUT_OF_SERVICE
+    ) {
+      return order
+    }
+
+    if (!canTransition(vehicle.status, hold)) return order
+
+    const previous = vehicle.status
+    const moved = await transitionVehicleStatus(
+      vehicle.id,
+      vehicle.organizationId,
+      previous,
+      hold,
+    )
+    if (!moved) return order
+
+    await insertVehicleStatusEvent({
+      vehicleId: moved.id,
+      organizationId: moved.organizationId,
+      branchId: moved.branchId,
+      fromStatus: previous,
+      toStatus: hold,
+      reason: `Service work order ${order.documentNumber ?? order.id}`,
+      actorUserId,
+    })
+
+    const patched = await updateWorkOrder(order.id, {
+      statusBeforeService: order.statusBeforeService ?? previous,
+    })
+    return patched ?? order
+  })
+}
+
+/**
+ * Restores the vehicle after workshop work when no other open service hold remains.
+ */
+async function restoreVehicleFromService(
+  order: WorkOrderRecord,
+  actorUserId: string,
+): Promise<void> {
+  const otherHolds = await countActiveServiceHolds(order.vehicleId, order.id)
+  if (otherHolds > 0) return
+
+  await withVehicleLock(order.vehicleId, async () => {
+    const vehicle = await findVehicleById(order.vehicleId)
+    if (!vehicle) return
+
+    const hold = serviceHoldStatus(order.serviceType)
+    const from = vehicle.status
+    if (from !== hold && from !== VEHICLE_STATUSES.MAINTENANCE && from !== VEHICLE_STATUSES.INSPECTION) {
+      return
+    }
+
+    let restoreTo = (order.statusBeforeService as VehicleStatus | undefined) ?? VEHICLE_STATUSES.AVAILABLE
+    if (
+      restoreTo === VEHICLE_STATUSES.AVAILABLE &&
+      vehicle.preparationRequired &&
+      canTransition(from, VEHICLE_STATUSES.INSPECTION)
+    ) {
+      restoreTo = VEHICLE_STATUSES.INSPECTION
+    }
+
+    if (restoreTo === from) return
+    if (!canTransition(from, restoreTo)) {
+      if (canTransition(from, VEHICLE_STATUSES.AVAILABLE)) {
+        restoreTo = VEHICLE_STATUSES.AVAILABLE
+      } else {
+        return
+      }
+    }
+
+    const moved = await transitionVehicleStatus(
+      vehicle.id,
+      vehicle.organizationId,
+      from,
+      restoreTo,
+    )
+    if (!moved) return
+
+    await insertVehicleStatusEvent({
+      vehicleId: moved.id,
+      organizationId: moved.organizationId,
+      branchId: moved.branchId,
+      fromStatus: from,
+      toStatus: restoreTo,
+      reason: `Service work order ${order.documentNumber ?? order.id} closed`,
+      actorUserId,
+    })
+  })
+}
+
 export async function listWorkOrderDirectory(ctx: AccessContext, query: Record<string, unknown>) {
   assertPermission(ctx, PERMISSIONS.SERVICE_VIEW)
   const organizationId = resolveProcurementOrganization(ctx, query.organizationId as string | undefined)
@@ -115,7 +253,22 @@ export async function listWorkOrderDirectory(ctx: AccessContext, query: Record<s
     sort: (query.sort as 'createdAt') ?? 'createdAt',
     order: (query.order as 'asc' | 'desc') ?? 'desc',
   })
-  return toPaginated(page.items.map(toWorkOrderResource), pagination.page, pagination.limit, page.total)
+  return toPaginated(
+    page.items.map((row) => {
+      const resource = toWorkOrderResource(row)
+      return {
+        ...resource,
+        // Directory lists omit heavy data URLs; detail endpoint returns full attachments.
+        attachments: resource.attachments.map(({ fileName, mimeType }) => ({
+          fileName,
+          mimeType,
+        })),
+      }
+    }),
+    pagination.page,
+    pagination.limit,
+    page.total,
+  )
 }
 
 export async function getWorkOrder(ctx: AccessContext, id: string) {
@@ -147,11 +300,14 @@ export async function createWorkOrderDraft(ctx: AccessContext, body: CreateWorkO
   const lines = body.lines?.length ? calcLines(body.lines) : []
   const estimatedFromLines = lines.reduce((sum, line) => addMoney(sum, line.lineTotal), '0.00')
   const estimatedCost = normalizeMoney(body.estimatedCost ?? estimatedFromLines)
+  // Fleet service: create ready to schedule (skip request/approve).
+  const documentNumber = await allocateProcurementNumber(vehicle.organizationId, 'work_order')
 
   const order = await insertWorkOrder({
     organizationId: vehicle.organizationId,
     legalEntityId: vehicle.legalEntityId,
     branchId: vehicle.branchId,
+    documentNumber,
     vehicleId: vehicle.id,
     vehiclePlate: vehicle.plateNumber,
     vendorId,
@@ -159,15 +315,18 @@ export async function createWorkOrderDraft(ctx: AccessContext, body: CreateWorkO
     lpoId: body.lpoId,
     serviceType,
     priority,
-    status: WORK_ORDER_STATUSES.DRAFT,
+    status: WORK_ORDER_STATUSES.APPROVED,
     description: body.description.trim(),
     issue: body.issue,
     requestedAt: body.requestedAt ?? new Date(),
     estimatedCost,
     currency: (body.currency ?? DEFAULT_CURRENCY).toUpperCase(),
     notes: body.notes,
+    attachments: normalizeAttachments(body.attachments),
     assignedUserId: body.assignedUserId,
     createdBy: ctx.userId,
+    approvedBy: ctx.userId,
+    approvedAt: new Date(),
   })
   if (lines.length) await replaceWorkOrderLines(order.id, order.organizationId, lines)
   await recordStatusEvent({
@@ -175,7 +334,7 @@ export async function createWorkOrderDraft(ctx: AccessContext, body: CreateWorkO
     entityId: order.id,
     organizationId: order.organizationId,
     branchId: order.branchId,
-    toStatus: WORK_ORDER_STATUSES.DRAFT,
+    toStatus: WORK_ORDER_STATUSES.APPROVED,
     reason: 'created',
     actorUserId: ctx.userId,
   })
@@ -186,7 +345,7 @@ export async function createWorkOrderDraft(ctx: AccessContext, body: CreateWorkO
     actorUserId: ctx.userId,
     organizationId: order.organizationId,
     branchId: order.branchId,
-    metadata: { vehicleId: order.vehicleId, serviceType },
+    metadata: { vehicleId: order.vehicleId, serviceType, documentNumber },
     meta,
   })
   return detail(order)
@@ -274,6 +433,9 @@ export async function scheduleWorkOrder(
     throw invalidField('downtimeEndsAt', 'Downtime end must be after start (half-open interval).')
   }
 
+  const documentNumber =
+    existing.documentNumber ?? (await allocateProcurementNumber(existing.organizationId, 'work_order'))
+
   const assignment = await withVehicleLock(existing.vehicleId, async () => {
     const vehicle = await findVehicleById(existing.vehicleId)
     if (!vehicle) throw notFound('Vehicle was not found.')
@@ -292,7 +454,7 @@ export async function scheduleWorkOrder(
       branchId: vehicle.branchId,
       startsAt: body.downtimeStartsAt,
       endsAt: body.downtimeEndsAt,
-      reason: `Service work order ${existing.documentNumber ?? existing.id}`,
+      reason: `Service work order ${documentNumber}`,
       createdBy: ctx.userId,
       assignmentType: 'SERVICE',
       vehiclePlate: vehicle.plateNumber,
@@ -300,12 +462,14 @@ export async function scheduleWorkOrder(
   })
 
   const scheduled = await transitionWorkOrder(existing.id, existing.status, WORK_ORDER_STATUSES.SCHEDULED, {
+    documentNumber,
     scheduledAt: body.scheduledAt,
     downtimeStartsAt: body.downtimeStartsAt,
     downtimeEndsAt: body.downtimeEndsAt,
     assignmentId: assignment.id,
   })
   if (!scheduled) throw conflict('Work order could not be scheduled.')
+  const withHold = await markVehicleInService(scheduled, ctx.userId)
   await recordStatusEvent({
     entityType: 'work_order',
     entityId: scheduled.id,
@@ -326,7 +490,7 @@ export async function scheduleWorkOrder(
     metadata: { assignmentId: assignment.id },
     meta,
   })
-  return detail(scheduled)
+  return detail(withHold)
 }
 
 export async function startWorkOrder(ctx: AccessContext, id: string, meta: RequestMeta) {
@@ -339,6 +503,7 @@ export async function startWorkOrder(ctx: AccessContext, id: string, meta: Reque
     startedAt: new Date(),
   })
   if (!started) throw conflict('Work order could not be started.')
+  const withHold = await markVehicleInService(started, ctx.userId)
   await recordStatusEvent({
     entityType: 'work_order',
     entityId: started.id,
@@ -359,7 +524,7 @@ export async function startWorkOrder(ctx: AccessContext, id: string, meta: Reque
     metadata: {},
     meta,
   })
-  return detail(started)
+  return detail(withHold)
 }
 
 export async function completeWorkOrder(
@@ -397,6 +562,7 @@ export async function completeWorkOrder(
   if (existing.assignmentId) {
     await releaseVehicleAssignment(existing.vehicleId, existing.organizationId, existing.assignmentId)
   }
+  await restoreVehicleFromService(existing, ctx.userId)
 
   await recordStatusEvent({
     entityType: 'work_order',
@@ -447,6 +613,7 @@ export async function cancelWorkOrder(ctx: AccessContext, id: string, reason: st
   if (existing.assignmentId) {
     await releaseVehicleAssignment(existing.vehicleId, existing.organizationId, existing.assignmentId)
   }
+  await restoreVehicleFromService(existing, ctx.userId)
   await recordStatusEvent({
     entityType: 'work_order',
     entityId: cancelled.id,
@@ -483,6 +650,7 @@ export async function updateWorkOrderDraft(
   if (body.description !== undefined) patch.description = body.description.trim()
   if (body.issue !== undefined) patch.issue = body.issue
   if (body.notes !== undefined) patch.notes = body.notes
+  if (body.attachments !== undefined) patch.attachments = normalizeAttachments(body.attachments)
   if (body.serviceType) patch.serviceType = body.serviceType.toUpperCase()
   if (body.priority) patch.priority = body.priority.toUpperCase()
   if (body.estimatedCost) patch.estimatedCost = normalizeMoney(body.estimatedCost)

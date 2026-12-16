@@ -230,10 +230,18 @@ export function toWorkOrderResource(order: WorkOrderRecord) {
     completedAt: iso(order.completedAt),
     downtimeStartsAt: iso(order.downtimeStartsAt),
     downtimeEndsAt: iso(order.downtimeEndsAt),
+    statusBeforeService: order.statusBeforeService
+      ? toPublicEnum(order.statusBeforeService)
+      : undefined,
     estimatedCost: order.estimatedCost,
     actualCost: order.actualCost,
     currency: order.currency,
     notes: order.notes,
+    attachments: (order.attachments ?? []).map((row) => ({
+      fileName: row.fileName,
+      dataUrl: row.dataUrl,
+      mimeType: row.mimeType,
+    })),
     createdAt: order.createdAt.toISOString(),
     updatedAt: order.updatedAt.toISOString(),
   }

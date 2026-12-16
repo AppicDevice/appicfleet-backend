@@ -34,6 +34,7 @@ import { migration033ContractClosureSettlements } from './033_contract_closure_s
 import { migration034RentalCrm } from './034_rental_crm.js'
 import { migration035Banking } from './035_banking.js'
 import { migration036PayrollOvertimeSource } from './036_payroll_overtime_source.js'
+import { migration037ContractSoftDelete } from './037_contract_soft_delete.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -77,4 +78,5 @@ export const migrations: readonly MigrationDefinition[] = [
   migration034RentalCrm,
   migration035Banking,
   migration036PayrollOvertimeSource,
+  migration037ContractSoftDelete,
 ]

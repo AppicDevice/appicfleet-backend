@@ -91,17 +91,33 @@ const contractSchema = new Schema(
       updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    deletedAt: { type: Date, default: null, index: true },
+    deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    /** Captured on soft-delete so restore can reverse vehicle release. */
+    trashSnapshot: {
+      vehicleId: { type: Schema.Types.ObjectId, ref: 'Vehicle' },
+      assignmentStartsAt: { type: Date },
+      assignmentEndsAt: { type: Date },
+      hadOpenAssignment: { type: Boolean, default: false },
+    },
   },
   { timestamps: true, collection: 'contracts' },
 )
 
-contractSchema.index({ organizationId: 1, contractNumber: 1 }, { unique: true })
-contractSchema.index({ organizationId: 1, branchId: 1, status: 1, startsAt: 1 })
-contractSchema.index({ organizationId: 1, customerId: 1, startsAt: 1 })
-contractSchema.index({ organizationId: 1, currentVehicleId: 1, startsAt: 1 })
+contractSchema.index(
+  { organizationId: 1, contractNumber: 1 },
+  { unique: true, partialFilterExpression: { deletedAt: null } },
+)
+contractSchema.index({ organizationId: 1, branchId: 1, status: 1, startsAt: 1, deletedAt: 1 })
+contractSchema.index({ organizationId: 1, customerId: 1, startsAt: 1, deletedAt: 1 })
+contractSchema.index({ organizationId: 1, currentVehicleId: 1, startsAt: 1, deletedAt: 1 })
+contractSchema.index({ organizationId: 1, deletedAt: 1 })
 contractSchema.index(
   { bookingId: 1 },
-  { unique: true, partialFilterExpression: { bookingId: { $type: 'objectId' } } },
+  {
+    unique: true,
+    partialFilterExpression: { bookingId: { $type: 'objectId' }, deletedAt: null },
+  },
 )
 
 const termsSchema = new Schema(

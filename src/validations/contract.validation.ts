@@ -104,6 +104,8 @@ export const listContractsQuerySchema = paginationQuerySchema.extend({
     .enum(['true', 'false'])
     .optional()
     .transform((value) => value === 'true'),
+  /** Active list (default) vs Trash. */
+  deletedScope: z.enum(['active', 'trash']).optional(),
   sort: z.enum(CONTRACT_SORT_FIELDS).optional(),
   order: z.enum(['asc', 'desc']).optional(),
 })

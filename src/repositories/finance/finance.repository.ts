@@ -30,8 +30,37 @@ import {
   PaymentWebhookEvent,
   Receipt,
 } from '../../models/finance.model.js'
+import { Contract } from '../../models/contract.model.js'
 import { Customer } from '../../models/customer.model.js'
 import { escapeRegex, toObjectId } from '../object-id.js'
+
+/**
+ * Contract ids currently in Trash for an organization.
+ * Used so invoice/finance directories hide rows linked to trashed contracts.
+ */
+async function trashedContractIdsForOrganization(organizationId: ReturnType<typeof toObjectId>) {
+  if (!organizationId) return []
+  const rows = await Contract.find({
+    organizationId,
+    deletedAt: { $ne: null },
+  })
+    .select({ _id: 1 })
+    .lean()
+  return rows.map((row) => row._id)
+}
+
+/**
+ * Hide directory invoices linked to trashed contracts.
+ * When filtering by a specific contractId (e.g. contract details), keep them visible.
+ * Invoices with no contract stay visible.
+ */
+function excludeTrashedContractInvoices(
+  filter: FilterQuery<unknown>,
+  trashedIds: Awaited<ReturnType<typeof trashedContractIdsForOrganization>>,
+) {
+  if (trashedIds.length === 0 || filter.contractId) return
+  filter.contractId = { $nin: trashedIds }
+}
 
 export type InvoiceRecord = {
   id: string
@@ -691,6 +720,7 @@ export async function listInvoices(input: {
       ...(ids.length ? [{ customerId: { $in: ids } }] : []),
     ]
   }
+  excludeTrashedContractInvoices(filter, await trashedContractIdsForOrganization(organizationId))
   const sort: Record<string, SortOrder> = { [input.sort]: input.order === 'asc' ? 1 : -1 }
   const [items, total] = await Promise.all([
     Invoice.find(filter).sort(sort).skip(input.skip).limit(input.take).lean(),
@@ -725,6 +755,7 @@ export async function countInvoiceStats(input: {
       ...(ids.length ? [{ customerId: { $in: ids } }] : []),
     ]
   }
+  excludeTrashedContractInvoices(filter, await trashedContractIdsForOrganization(organizationId))
   const now = new Date()
   const [total, draft, posted, overdue] = await Promise.all([
     Invoice.countDocuments(filter),

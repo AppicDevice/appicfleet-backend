@@ -62,6 +62,7 @@ export function toContractResource(contract: ContractRecord) {
     approvedAt: contract.approvedAt?.toISOString(),
     activatedAt: contract.activatedAt?.toISOString(),
     closure: toClosureResource(contract.closure),
+    deletedAt: contract.deletedAt?.toISOString(),
     createdAt: contract.createdAt.toISOString(),
     updatedAt: contract.updatedAt.toISOString(),
   }

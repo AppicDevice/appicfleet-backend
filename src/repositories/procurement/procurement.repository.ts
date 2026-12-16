@@ -1,6 +1,7 @@
 import type { FilterQuery, SortOrder } from 'mongoose'
 import {
   DEFAULT_EXPENSE_CATEGORIES,
+  WORK_ORDER_STATUSES,
   type BillSortField,
   type ExpenseSortField,
   type ExpenseStatus,
@@ -861,10 +862,20 @@ function toWorkOrder(doc: Lean) {
     downtimeStartsAt: doc.downtimeStartsAt as Date | undefined,
     downtimeEndsAt: doc.downtimeEndsAt as Date | undefined,
     assignmentId: doc.assignmentId ? sid(doc.assignmentId) : undefined,
+    statusBeforeService: doc.statusBeforeService ? String(doc.statusBeforeService) : undefined,
     estimatedCost: String(doc.estimatedCost ?? '0.00'),
     actualCost: doc.actualCost ? String(doc.actualCost) : undefined,
     currency: String(doc.currency),
     notes: doc.notes ? String(doc.notes) : undefined,
+    attachments: Array.isArray(doc.attachments)
+      ? (doc.attachments as Array<Record<string, unknown>>)
+          .map((row) => ({
+            fileName: String(row.fileName ?? ''),
+            dataUrl: String(row.dataUrl ?? ''),
+            mimeType: row.mimeType ? String(row.mimeType) : undefined,
+          }))
+          .filter((row) => row.fileName && row.dataUrl)
+      : [],
     assignedUserId: doc.assignedUserId ? sid(doc.assignedUserId) : undefined,
     createdBy: sid(doc.createdBy),
     approvedBy: doc.approvedBy ? sid(doc.approvedBy) : undefined,
@@ -888,6 +899,7 @@ export async function insertWorkOrder(input: Omit<WorkOrderRecord, 'id' | 'creat
       assignmentId: oid(input.assignmentId),
       assignedUserId: oid(input.assignedUserId),
       createdBy: oid(input.createdBy),
+      approvedBy: oid(input.approvedBy),
     })
     return toWorkOrder(doc.toObject() as Lean)
   } catch (error) {
@@ -938,6 +950,30 @@ export async function updateWorkOrder(id: string, patch: Record<string, unknown>
   if (!objectId) return null
   const doc = await WorkOrder.findByIdAndUpdate(objectId, { $set: patch }, { returnDocument: 'after' }).lean()
   return doc ? toWorkOrder(doc as Lean) : null
+}
+
+const ACTIVE_SERVICE_HOLD_STATUSES: WorkOrderStatus[] = [
+  WORK_ORDER_STATUSES.SCHEDULED,
+  WORK_ORDER_STATUSES.IN_PROGRESS,
+  WORK_ORDER_STATUSES.WAITING_FOR_PARTS,
+]
+
+/** Other open workshop holds on the same vehicle (excludes `excludeWorkOrderId`). */
+export async function countActiveServiceHolds(
+  vehicleId: string,
+  excludeWorkOrderId?: string,
+): Promise<number> {
+  const vehicleObjectId = toObjectId(vehicleId)
+  if (!vehicleObjectId) return 0
+  const filter: FilterQuery<unknown> = {
+    vehicleId: vehicleObjectId,
+    status: { $in: ACTIVE_SERVICE_HOLD_STATUSES },
+  }
+  if (excludeWorkOrderId) {
+    const excludeId = toObjectId(excludeWorkOrderId)
+    if (excludeId) filter._id = { $ne: excludeId }
+  }
+  return WorkOrder.countDocuments(filter)
 }
 
 export async function listWorkOrders(input: {

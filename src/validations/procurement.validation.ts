@@ -244,6 +244,12 @@ export const listExpensesQuerySchema = paginationQuerySchema.extend({
   order: z.enum(['asc', 'desc']).optional(),
 })
 
+const workOrderAttachmentSchema = z.object({
+  fileName: z.string().trim().min(1).max(255),
+  dataUrl: z.string().trim().min(1).max(8_000_000),
+  mimeType: optionalText(120),
+})
+
 export const createWorkOrderBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   vehicleId: objectIdSchema,
@@ -259,6 +265,7 @@ export const createWorkOrderBodySchema = z.object({
   notes: optionalText(2000),
   assignedUserId: objectIdSchema.optional(),
   lines: z.array(workOrderLineSchema).optional(),
+  attachments: z.array(workOrderAttachmentSchema).max(10).optional(),
 })
 
 export const updateWorkOrderBodySchema = createWorkOrderBodySchema.partial().refine((value) => Object.values(value).some((item) => item !== undefined), {
