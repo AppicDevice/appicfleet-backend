@@ -10,6 +10,7 @@ import {
   findChargeBySource,
   insertCharge,
   listCharges,
+  updateRentalChargeAmounts,
   type ContractRecord,
 } from '../../repositories/contracts/contract.repository.js'
 import {
@@ -23,6 +24,7 @@ import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { addMoney, compareMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { hasPermission } from '../authorization/authorization.service.js'
+import { periodUnits, type RentalPeriod } from '../contracts/contract-pricing.js'
 import { selectBillableCharges } from '../contracts/contract-rules.js'
 import { createInvoiceDraft, postInvoice, voidInvoice } from './invoice.service.js'
 
@@ -42,20 +44,77 @@ function vehicleDisplayLabel(contract: ContractRecord, vehicle?: { make?: string
   return contract.currentVehicleName?.trim() || undefined
 }
 
+function resolveRentalPeriod(details: Record<string, unknown>): RentalPeriod {
+  const raw = String(details.rentalPeriod ?? 'daily').toLowerCase()
+  if (raw === 'weekly' || raw === 'monthly') return raw
+  return 'daily'
+}
+
+function resolveRentalChargeAmounts(contract: ContractRecord): {
+  unitAmount: string
+  quantity: number
+  totalAmount: string
+  rateType: 'DAILY' | 'WEEKLY' | 'MONTHLY'
+} | null {
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  const unitAmount = normalizeMoney(String(details.dailyRate ?? details.unitAmount ?? '0'))
+  if (unitAmount === '0.00') return null
+
+  const period = resolveRentalPeriod(details)
+  const days = rentalDays(contract.startsAt, contract.endsAt)
+  const quantity = Math.max(1, periodUnits(days, period))
+  const override =
+    typeof details.amountOverride === 'string' ? details.amountOverride.trim() : ''
+  const totalAmount =
+    override !== '' ? normalizeMoney(override) : multiplyMoney(unitAmount, quantity)
+
+  return {
+    unitAmount,
+    quantity,
+    totalAmount,
+    rateType: period.toUpperCase() as 'DAILY' | 'WEEKLY' | 'MONTHLY',
+  }
+}
+
 /**
  * Ensures a RENTAL charge exists from contract.details.dailyRate when missing
  * (B2C forms store rate in details; booking convert already inserts RENTAL).
+ * Uses details.rentalPeriod so monthly/weekly rates are not treated as daily.
+ * Also repairs an existing rental line when period/quantity/total are wrong.
  */
-async function ensureRentalCharge(contract: ContractRecord, actorUserId: string) {
+export async function ensureRentalCharge(contract: ContractRecord, actorUserId: string) {
+  const priced = resolveRentalChargeAmounts(contract)
+  if (!priced) return
+
   const existing = await findChargeBySource(contract.id, CHARGE_KINDS.RENTAL, contract.id)
-  if (existing) return
+  if (existing) {
+    const rows = await listCharges(contract.id)
+    const current = rows.find(
+      (row) =>
+        String(row._id) === existing.id ||
+        (String(row.kind) === CHARGE_KINDS.RENTAL &&
+          String(row.sourceId) === contract.id &&
+          !row.supersededBy),
+    )
+    if (!current || current.supersededBy) return
 
-  const details = (contract.details ?? {}) as Record<string, unknown>
-  const dailyRate = normalizeMoney(String(details.dailyRate ?? details.unitAmount ?? '0'))
-  if (dailyRate === '0.00') return
+    const sameUnit = normalizeMoney(String(current.unitAmount ?? '0')) === priced.unitAmount
+    const sameQty = Number(current.quantityDays) === priced.quantity
+    const sameTotal = normalizeMoney(String(current.totalAmount ?? '0')) === priced.totalAmount
+    const sameRate = String(current.rateType ?? '').toUpperCase() === priced.rateType
+    if (sameUnit && sameQty && sameTotal && sameRate) return
 
-  const days = rentalDays(contract.startsAt, contract.endsAt)
-  const totalAmount = multiplyMoney(dailyRate, days)
+    await updateRentalChargeAmounts(existing.id, {
+      unitAmount: priced.unitAmount,
+      quantityDays: priced.quantity,
+      totalAmount: priced.totalAmount,
+      rateType: priced.rateType,
+      periodStart: contract.startsAt,
+      periodEnd: contract.endsAt,
+    })
+    return
+  }
+
   try {
     await insertCharge({
       contractId: contract.id,
@@ -63,10 +122,10 @@ async function ensureRentalCharge(contract: ContractRecord, actorUserId: string)
       kind: CHARGE_KINDS.RENTAL,
       sourceId: contract.id,
       currency: (contract.currency ?? DEFAULT_CURRENCY).toUpperCase(),
-      unitAmount: dailyRate,
-      quantityDays: days,
-      totalAmount,
-      rateType: 'DAILY',
+      unitAmount: priced.unitAmount,
+      quantityDays: priced.quantity,
+      totalAmount: priced.totalAmount,
+      rateType: priced.rateType,
       periodStart: contract.startsAt,
       periodEnd: contract.endsAt,
       createdBy: actorUserId,

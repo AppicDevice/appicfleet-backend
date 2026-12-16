@@ -599,6 +599,8 @@ export type ContractPdfData = {
   damages?: ContractPdfDamage[]
   attachments?: ContractPdfAttachment[]
   hirerSignatureSrc?: string
+  /** Replacement agreement: omit Charges Details and Terms sections. */
+  hideChargesAndTerms?: boolean
 }
 
 function display(value?: string) {
@@ -857,6 +859,7 @@ function ContractDetailsPage({ branding, data }: { branding: PdfBranding; data: 
   const summary = data.chargesSummary
   const summaryCurrency = summary?.currency || data.currency
   const { hirer, driver, vehicle } = data
+  const showChargesAndTerms = !data.hideChargesAndTerms
 
   return (
     <Page size="A4" style={pageStyle(branding)} wrap={false}>
@@ -945,81 +948,83 @@ function ContractDetailsPage({ branding, data }: { branding: PdfBranding; data: 
           )
         })()}
 
-        <View style={s.twinRow} wrap={false}>
-          <DetailCard title="Charges Details" mark="$" style={s.halfCard}>
-            {charges.length ? (
-              <>
-                <View style={s.chargeHeader}>
-                  <Text style={[s.chargeHeaderText, { width: '55%' }]}>Kind</Text>
-                  <Text style={[s.chargeHeaderText, { width: '45%', textAlign: 'right' }]}>
-                    Total
-                  </Text>
-                </View>
-                {charges.slice(0, 4).map((charge, index) => (
-                  <View
-                    key={`charge-${index}`}
-                    style={[s.chargeRow, index % 2 === 1 ? s.chargeRowAlt : {}]}
-                  >
-                    <Text style={[s.chargeCell, s.chargeCellBold, { width: '55%' }]}>
-                      {charge.kind}
-                      {charge.rateType ? ` (${charge.rateType})` : ''}
-                    </Text>
-                    <Text
-                      style={[
-                        s.chargeCell,
-                        s.chargeCellBold,
-                        s.chargeCellLast,
-                        { width: '45%', textAlign: 'right' },
-                      ]}
-                    >
-                      {charge.currency} {charge.totalAmount}
+        {showChargesAndTerms ? (
+          <View style={s.twinRow} wrap={false}>
+            <DetailCard title="Charges Details" mark="$" style={s.halfCard}>
+              {charges.length ? (
+                <>
+                  <View style={s.chargeHeader}>
+                    <Text style={[s.chargeHeaderText, { width: '55%' }]}>Kind</Text>
+                    <Text style={[s.chargeHeaderText, { width: '45%', textAlign: 'right' }]}>
+                      Total
                     </Text>
                   </View>
-                ))}
-              </>
-            ) : (
-              <Text style={s.emptyText}>No charges recorded.</Text>
-            )}
+                  {charges.slice(0, 4).map((charge, index) => (
+                    <View
+                      key={`charge-${index}`}
+                      style={[s.chargeRow, index % 2 === 1 ? s.chargeRowAlt : {}]}
+                    >
+                      <Text style={[s.chargeCell, s.chargeCellBold, { width: '55%' }]}>
+                        {charge.kind}
+                        {charge.rateType ? ` (${charge.rateType})` : ''}
+                      </Text>
+                      <Text
+                        style={[
+                          s.chargeCell,
+                          s.chargeCellBold,
+                          s.chargeCellLast,
+                          { width: '45%', textAlign: 'right' },
+                        ]}
+                      >
+                        {charge.currency} {charge.totalAmount}
+                      </Text>
+                    </View>
+                  ))}
+                </>
+              ) : (
+                <Text style={s.emptyText}>No charges recorded.</Text>
+              )}
 
-            {summary ? (
-              <View style={s.summaryBlock}>
-                {summary.netAmount ? (
+              {summary ? (
+                <View style={s.summaryBlock}>
+                  {summary.netAmount ? (
+                    <SummaryRow
+                      label="Subtotal"
+                      value={moneyLabel(summaryCurrency, summary.netAmount)}
+                    />
+                  ) : null}
                   <SummaryRow
-                    label="Subtotal"
-                    value={moneyLabel(summaryCurrency, summary.netAmount)}
+                    label="Tax / VAT"
+                    value={moneyLabel(summaryCurrency, summary.taxAmount || '0.00')}
                   />
-                ) : null}
-                <SummaryRow
-                  label="Tax / VAT"
-                  value={moneyLabel(summaryCurrency, summary.taxAmount || '0.00')}
-                />
-                {summary.grandTotal ? (
+                  {summary.grandTotal ? (
+                    <SummaryRow
+                      label="Grand Total"
+                      value={moneyLabel(summaryCurrency, summary.grandTotal)}
+                      strong
+                    />
+                  ) : null}
                   <SummaryRow
-                    label="Grand Total"
-                    value={moneyLabel(summaryCurrency, summary.grandTotal)}
+                    label="Advance Received"
+                    value={moneyLabel(summaryCurrency, summary.advanceReceived || '0.00')}
+                  />
+                  <SummaryRow
+                    label="Deposit"
+                    value={moneyLabel(summaryCurrency, summary.deposit || '0.00')}
+                  />
+                  <SummaryRow
+                    label="Balance"
+                    value={moneyLabel(summaryCurrency, summary.balanceDue || '0.00')}
                     strong
+                    last
                   />
-                ) : null}
-                <SummaryRow
-                  label="Advance Received"
-                  value={moneyLabel(summaryCurrency, summary.advanceReceived || '0.00')}
-                />
-                <SummaryRow
-                  label="Deposit"
-                  value={moneyLabel(summaryCurrency, summary.deposit || '0.00')}
-                />
-                <SummaryRow
-                  label="Balance"
-                  value={moneyLabel(summaryCurrency, summary.balanceDue || '0.00')}
-                  strong
-                  last
-                />
-              </View>
-            ) : null}
-          </DetailCard>
+                </View>
+              ) : null}
+            </DetailCard>
 
-          <TermsPreviewCard branding={branding} style={s.halfCard} />
-        </View>
+            <TermsPreviewCard branding={branding} style={s.halfCard} />
+          </View>
+        ) : null}
 
         <View style={s.signatureRow} wrap={false}>
           <SignatureBlock label="Sign of Hirer" imageSrc={data.hirerSignatureSrc} />
@@ -1343,7 +1348,7 @@ export function ContractPdfDocument({
   branding: PdfBranding
   data: ContractPdfData
 }) {
-  const hasTerms = Boolean(branding.termsAndConditions?.trim())
+  const hasTerms = Boolean(branding.termsAndConditions?.trim()) && !data.hideChargesAndTerms
   const damages = data.damages ?? []
   const attachments = data.attachments ?? []
   return (

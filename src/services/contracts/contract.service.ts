@@ -1599,6 +1599,19 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
   const next = await requireVehicle(ctx, input.vehicleId, contract.organizationId, contract.type)
   if (next.id === open.vehicleId) throw invalidField('vehicleId', 'Choose a different vehicle.')
 
+  const newMileageKm = input.newMileageKm ?? input.mileageKm
+  const newFuelPercent = input.newFuelPercent
+  if (newMileageKm == null) throw invalidField('newMileageKm', 'Enter KM Out for the new vehicle.')
+  if (newFuelPercent == null) throw invalidField('newFuelPercent', 'Enter fuel level for the new vehicle.')
+
+  const handover = await findHandover(contract.id)
+  if (handover && input.previousMileageKm < Number(handover.mileageKm)) {
+    throw invalidField(
+      'previousMileageKm',
+      'KM In on the previous vehicle cannot be lower than KM Out from handover.',
+    )
+  }
+
   const created = await withVehicleLock(next.id, async () => {
     const current = await findVehicleById(next.id)
     if (!current || isNonOperationalStatus(current.status)) {
@@ -1648,6 +1661,26 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
       ? ('TEMPORARY' as const)
       : ('PERMANENT' as const)
 
+  const otherNotes = input.previousOtherNotes?.trim() || input.notes?.trim() || undefined
+  const damageNotes = input.previousDamageNotes?.trim() || undefined
+  const otherCharges = (
+    input.otherCharges?.length
+      ? input.otherCharges
+      : input.otherChargeType && input.otherChargeAmount
+        ? [{ type: input.otherChargeType, amount: input.otherChargeAmount }]
+        : []
+  )
+    .map((row) => ({
+      type: String(row.type ?? '').trim(),
+      amount: String(row.amount ?? '').trim(),
+    }))
+    .filter((row) => row.type && row.amount && !isZeroMoney(row.amount))
+  const otherChargeType = otherCharges[0]?.type
+  const otherChargeAmount = otherCharges[0]?.amount
+  const otherChargesTotal = otherCharges.reduce((sum, row) => sum + (Number(row.amount) || 0), 0)
+  const otherChargesTotalMoney =
+    otherChargesTotal > 0 ? formatMoney(otherChargesTotal) : undefined
+
   const replacement = await insertReplacement({
     contractId: contract.id,
     organizationId: contract.organizationId,
@@ -1658,15 +1691,35 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     previousPlate: open.vehiclePlate ?? contract.currentPlate ?? '',
     replacementPlate: next.plateNumber,
     reason: input.reason,
-    notes: input.notes,
+    notes: otherNotes,
     status: REPLACEMENT_STATUSES.COMPLETED,
     occurredAt: input.occurredAt,
     replacementKind,
-    mileageKm: input.mileageKm,
+    mileageKm: newMileageKm,
+    newMileageKm,
+    newFuelPercent,
+    previousMileageKm: input.previousMileageKm,
+    previousFuelPercent: input.previousFuelPercent,
+    previousDamageNotes: damageNotes,
+    previousOtherNotes: otherNotes,
+    otherChargeType,
+    otherChargeAmount,
+    otherCharges,
     requestedBy: ctx.userId,
     approvedBy: ctx.userId,
   })
   const replacementId = String(replacement._id)
+
+  // Persist odometer on both vehicles when the reading advances.
+  const previousVehicleLive = await findVehicleById(open.vehicleId)
+  if (previousVehicleLive && input.previousMileageKm > previousVehicleLive.mileageKm) {
+    await updateVehicle(previousVehicleLive.id, previousVehicleLive.organizationId, {
+      mileageKm: input.previousMileageKm,
+    })
+  }
+  if (newMileageKm > next.mileageKm) {
+    await updateVehicle(next.id, next.organizationId, { mileageKm: newMileageKm })
+  }
 
   // Pending amounts stay on this contract and carry forward under the replacement vehicle.
   const details = (contract.details ?? {}) as Record<string, unknown>
@@ -1725,6 +1778,32 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     }
   }
 
+  for (const [index, row] of otherCharges.entries()) {
+    const normalized = row.type.toLowerCase()
+    const otherKind =
+      normalized === 'fuel' || normalized.includes('fuel')
+        ? CHARGE_KINDS.FUEL
+        : normalized === 'mileage' || normalized.includes('mileage')
+          ? CHARGE_KINDS.MILEAGE
+          : normalized === 'toll' || normalized.includes('toll')
+            ? CHARGE_KINDS.TOLL_RECOVERY
+            : CHARGE_KINDS.ADDON
+    await insertCharge({
+      contractId: contract.id,
+      organizationId: contract.organizationId,
+      kind: otherKind,
+      sourceId: `replacement:${replacementId}:other:${index}:${normalized.slice(0, 40)}`,
+      currency: String(contract.currency || 'AED'),
+      unitAmount: row.amount,
+      quantityDays: 1,
+      totalAmount: row.amount,
+      rateType: 'FIXED',
+      periodStart: input.occurredAt,
+      periodEnd: input.occurredAt,
+      createdBy: ctx.userId,
+    })
+  }
+
   if (adjustmentTotal) {
     await insertCharge({
       contractId: contract.id,
@@ -1752,9 +1831,12 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     ? balanceFromDetails
     : Math.round((chargeTotal - advancePaid) * 100) / 100
   // When balanceDue was already on the contract, fold in this adjustment once.
-  // When recomputed from charges, the new VEHICLE_ADJUSTMENT row is already included.
+  // When recomputed from charges, the new charge rows are already included.
   if (adjustmentTotal && Number.isFinite(balanceFromDetails)) {
     pendingBase += Number(adjustmentTotal) || 0
+  }
+  if (otherChargesTotalMoney && Number.isFinite(balanceFromDetails)) {
+    pendingBase += otherChargesTotal || 0
   }
   const pendingAmount = Math.round(pendingBase * 100) / 100
   const pendingMoney = pendingAmount.toFixed(2)
@@ -1773,6 +1855,23 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     replacementChargeAmount: cumulativeAdjustment,
     // Keep balance due on the same contract after the vehicle swap (may be negative = credit).
     balanceDue: pendingMoney,
+    lastReplacementCloseout: {
+      replacementId,
+      previousVehicleId: open.vehicleId,
+      previousPlate: open.vehiclePlate ?? contract.currentPlate ?? '',
+      previousMileageKm: input.previousMileageKm,
+      previousFuelPercent: input.previousFuelPercent,
+      previousDamageNotes: damageNotes ?? '',
+      previousOtherNotes: otherNotes ?? '',
+      otherChargeType: otherChargeType ?? '',
+      otherChargeAmount: otherChargeAmount ?? '',
+      otherCharges,
+      newVehicleId: next.id,
+      newPlate: next.plateNumber,
+      newMileageKm,
+      newFuelPercent,
+      occurredAt: input.occurredAt.toISOString(),
+    },
   }
   if (adjustmentTotal) {
     nextDetails.dailyRate = formatMoney(newRate)
@@ -1786,6 +1885,17 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
       typeof details.grandTotal === 'string' ? details.grandTotal.replace(/,/g, '').trim() : ''
     if (/^-?\d+(\.\d+)?$/.test(priorGrandRaw)) {
       nextDetails.grandTotal = addMoney(priorGrandRaw, adjustmentTotal)
+    }
+  }
+  if (otherChargesTotalMoney) {
+    const priorGrandRaw =
+      typeof nextDetails.grandTotal === 'string'
+        ? String(nextDetails.grandTotal).replace(/,/g, '').trim()
+        : typeof details.grandTotal === 'string'
+          ? details.grandTotal.replace(/,/g, '').trim()
+          : ''
+    if (/^-?\d+(\.\d+)?$/.test(priorGrandRaw)) {
+      nextDetails.grandTotal = addMoney(priorGrandRaw, otherChargesTotalMoney)
     }
   }
 
@@ -1824,7 +1934,16 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     previousAssignmentId: open.id,
     replacementAssignmentId: created.id,
     replacementKind,
-    mileageKm: input.mileageKm ?? null,
+    mileageKm: newMileageKm,
+    newMileageKm,
+    newFuelPercent,
+    previousMileageKm: input.previousMileageKm,
+    previousFuelPercent: input.previousFuelPercent,
+    previousDamageNotes: damageNotes ?? null,
+    previousOtherNotes: otherNotes ?? null,
+    otherChargeType: otherChargeType ?? null,
+    otherChargeAmount: otherChargeAmount ?? null,
+    otherCharges,
     pendingAmount: pendingMoney,
     rateAdjustmentKind: kind ?? null,
     rateAdjustmentAmount: rateAdjAmount,
@@ -1850,7 +1969,7 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     } catch {
       // Replacement must succeed even if PDF regeneration fails.
     }
-    if (adjustmentTotal) {
+    if (adjustmentTotal || otherChargesTotalMoney) {
       try {
         const {
           syncInvoiceOnContractUpdate,

@@ -164,7 +164,28 @@ export const replaceVehicleBodySchema = z
     notes: optionalText(2000),
     /** D037 — temporary keeps original vehicle held (reserved) for return. */
     replacementKind: z.enum(['temporary', 'permanent', 'TEMPORARY', 'PERMANENT']).optional(),
+    /** New vehicle KM Out (also accepted as mileageKm for older clients). */
     mileageKm: z.coerce.number().int().min(0).max(5_000_000).optional(),
+    newMileageKm: z.coerce.number().int().min(0).max(5_000_000).optional(),
+    newFuelPercent: z.coerce.number().int().min(0).max(100).optional(),
+    /** Previous vehicle recover / close-out. */
+    previousMileageKm: z.coerce.number().int().min(0).max(5_000_000),
+    previousFuelPercent: z.coerce.number().int().min(0).max(100),
+    previousDamageNotes: optionalText(2000),
+    previousOtherNotes: optionalText(2000),
+    /** Optional one-off charge while closing the previous vehicle (legacy single). */
+    otherChargeType: z.string().trim().min(1).max(80).optional(),
+    otherChargeAmount: moneySchema.optional(),
+    /** Optional multiple other charges; type may be a preset or free text. */
+    otherCharges: z
+      .array(
+        z.object({
+          type: z.string().trim().min(1).max(80),
+          amount: moneySchema,
+        }),
+      )
+      .max(20)
+      .optional(),
     /**
      * Adjust the contract period rate (daily / weekly / monthly in details.dailyRate).
      * `additional` adds the amount to the rate; `discount` subtracts it.
@@ -174,6 +195,48 @@ export const replaceVehicleBodySchema = z
     rateAdjustmentAmount: moneySchema.optional(),
   })
   .superRefine((value, ctx) => {
+    const newKm = value.newMileageKm ?? value.mileageKm
+    if (newKm == null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['newMileageKm'],
+        message: 'Enter KM Out for the new vehicle.',
+      })
+    }
+    if (value.newFuelPercent == null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['newFuelPercent'],
+        message: 'Enter fuel level for the new vehicle.',
+      })
+    }
+    const hasOtherType = Boolean(value.otherChargeType)
+    const hasOtherAmount = value.otherChargeAmount != null && value.otherChargeAmount !== ''
+    if (hasOtherType && !hasOtherAmount && !(value.otherCharges && value.otherCharges.length)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['otherChargeAmount'],
+        message: 'Enter the other charge amount.',
+      })
+    }
+    if (hasOtherAmount && !hasOtherType && !(value.otherCharges && value.otherCharges.length)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['otherChargeType'],
+        message: 'Enter or choose the other charge type.',
+      })
+    }
+    if (value.otherCharges) {
+      value.otherCharges.forEach((row, index) => {
+        if (!row.amount || row.amount === '') {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['otherCharges', index, 'amount'],
+            message: 'Enter the other charge amount.',
+          })
+        }
+      })
+    }
     const hasKind = Boolean(value.rateAdjustmentKind)
     const hasAmount = value.rateAdjustmentAmount != null && value.rateAdjustmentAmount !== ''
     if (hasKind && !hasAmount) {

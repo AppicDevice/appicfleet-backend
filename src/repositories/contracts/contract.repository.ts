@@ -744,6 +744,36 @@ export async function supersedeCharge(chargeId: string, supersededBy: string) {
   ).lean()
 }
 
+/** Patch the primary rental charge when period/rate math was wrong (e.g. monthly stored as daily). */
+export async function updateRentalChargeAmounts(
+  chargeId: string,
+  input: {
+    unitAmount: string
+    quantityDays: number
+    totalAmount: string
+    rateType: string
+    periodStart: Date
+    periodEnd: Date
+  },
+) {
+  const id = toObjectId(chargeId)
+  if (!id) return null
+  return ContractCharge.findOneAndUpdate(
+    { _id: id, kind: 'RENTAL', supersededBy: { $exists: false } },
+    {
+      $set: {
+        unitAmount: input.unitAmount,
+        quantityDays: input.quantityDays,
+        totalAmount: input.totalAmount,
+        rateType: input.rateType,
+        periodStart: input.periodStart,
+        periodEnd: input.periodEnd,
+      },
+    },
+    { new: true },
+  ).lean()
+}
+
 export async function insertAmendment(input: {
   contractId: string
   organizationId: string
@@ -838,6 +868,15 @@ export async function insertReplacement(input: {
   occurredAt: Date
   replacementKind?: 'TEMPORARY' | 'PERMANENT'
   mileageKm?: number
+  newMileageKm?: number
+  newFuelPercent?: number
+  previousMileageKm?: number
+  previousFuelPercent?: number
+  previousDamageNotes?: string
+  previousOtherNotes?: string
+  otherChargeType?: string
+  otherChargeAmount?: string
+  otherCharges?: Array<{ type: string; amount: string }>
   requestedBy: string
   approvedBy: string
 }) {
@@ -855,7 +894,16 @@ export async function insertReplacement(input: {
     status: input.status,
     occurredAt: input.occurredAt,
     replacementKind: input.replacementKind ?? 'PERMANENT',
-    mileageKm: input.mileageKm,
+    mileageKm: input.mileageKm ?? input.newMileageKm,
+    newMileageKm: input.newMileageKm ?? input.mileageKm,
+    newFuelPercent: input.newFuelPercent,
+    previousMileageKm: input.previousMileageKm,
+    previousFuelPercent: input.previousFuelPercent,
+    previousDamageNotes: input.previousDamageNotes,
+    previousOtherNotes: input.previousOtherNotes,
+    otherChargeType: input.otherChargeType,
+    otherChargeAmount: input.otherChargeAmount,
+    otherCharges: input.otherCharges,
     requestedBy: toObjectId(input.requestedBy),
     approvedBy: toObjectId(input.approvedBy),
   })

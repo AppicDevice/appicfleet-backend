@@ -207,6 +207,23 @@ const replacementSchema = new Schema(
       default: 'PERMANENT',
     },
     mileageKm: { type: Number, min: 0 },
+    newMileageKm: { type: Number, min: 0 },
+    newFuelPercent: { type: Number, min: 0, max: 100 },
+    previousMileageKm: { type: Number, min: 0 },
+    previousFuelPercent: { type: Number, min: 0, max: 100 },
+    previousDamageNotes: { type: String, maxlength: 2000 },
+    previousOtherNotes: { type: String, maxlength: 2000 },
+    otherChargeType: { type: String, maxlength: 80 },
+    otherChargeAmount: { type: String, maxlength: 40 },
+    otherCharges: {
+      type: [
+        {
+          type: { type: String, maxlength: 80 },
+          amount: { type: String, maxlength: 40 },
+        },
+      ],
+      default: undefined,
+    },
     requestedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },

@@ -2,7 +2,7 @@ import { CHARGE_KINDS } from '../../constants/contracts.js'
 import type { ContractRecord } from '../../repositories/contracts/contract.repository.js'
 import type { InvoiceLineRecord, InvoiceRecord } from '../../repositories/finance/finance.repository.js'
 import { addMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
-import { VAT_PORTION } from '../contracts/contract-pricing.js'
+import { periodUnits, VAT_PORTION, type RentalPeriod } from '../contracts/contract-pricing.js'
 import type { InvoicePdfData, InvoicePdfLine } from './invoice-pdf.js'
 
 function textOf(value: unknown): string | undefined {
@@ -117,10 +117,27 @@ function finalizeLine(line: DraftLine): InvoicePdfLine {
   }
 }
 
-function friendlyChargeDescription(kind: string, sourceId?: string): string {
+function rentalPeriodLabel(details: Record<string, unknown>): string {
+  const raw = String(details.rentalPeriod ?? 'daily').toLowerCase()
+  if (raw === 'weekly') return 'Weekly'
+  if (raw === 'monthly') return 'Monthly'
+  return 'Daily'
+}
+
+function resolveRentalPeriod(details: Record<string, unknown>): RentalPeriod {
+  const raw = String(details.rentalPeriod ?? 'daily').toLowerCase()
+  if (raw === 'weekly' || raw === 'monthly') return raw
+  return 'daily'
+}
+
+function friendlyChargeDescription(
+  kind: string,
+  sourceId?: string,
+  details?: Record<string, unknown>,
+): string {
   switch (kind) {
     case CHARGE_KINDS.RENTAL:
-      return 'Rental Fee'
+      return details ? `Rental Fee (${rentalPeriodLabel(details)})` : 'Rental Fee'
     case CHARGE_KINDS.EXTENSION:
       return 'Extension Fee'
     case CHARGE_KINDS.AMENDMENT:
@@ -148,21 +165,36 @@ function friendlyChargeDescription(kind: string, sourceId?: string): string {
   }
 }
 
-function buildDetailLines(details: Record<string, unknown>, inclusiveDefault: boolean): DraftLine[] {
+function buildDetailLines(
+  details: Record<string, unknown>,
+  inclusiveDefault: boolean,
+  contractDays?: number,
+): DraftLine[] {
   const rows: DraftLine[] = []
+  const period = resolveRentalPeriod(details)
   const rental =
     moneyOf(details.amountOverride) ||
     moneyOf(details.netAmount) ||
     (() => {
       const rate = moneyOf(details.dailyRate)
-      const days = Number(details.rentalDays) || Number(details.rentalUnits) || 0
-      if (!rate || days <= 0) return undefined
-      return roundMoney(Number(rate) * days)
+      if (!rate) return undefined
+      const storedUnits = Number(details.rentalUnits) || 0
+      const days =
+        Number(details.rentalDays) ||
+        (contractDays && contractDays > 0 ? contractDays : 0)
+      const units =
+        storedUnits > 0
+          ? storedUnits
+          : days > 0
+            ? Math.max(1, periodUnits(days, period))
+            : 0
+      if (units <= 0) return undefined
+      return roundMoney(Number(rate) * units)
     })()
   if (rental) {
     pushLine(rows, {
       key: 'rental',
-      description: 'Rental Fee',
+      description: `Rental Fee (${rentalPeriodLabel(details)})`,
       amount: rental,
       taxable: true,
       inclusive: inclusiveDefault,
@@ -411,11 +443,12 @@ export function buildInvoicePdfData(input: {
   const details = (contract.details ?? {}) as Record<string, unknown>
   const amountContainsVat = flagOf(details.amountContainsVat)
   const inclusiveDefault = amountContainsVat
+  const contractDays = rentalDays(contract.startsAt, contract.endsAt)
 
   const draft: DraftLine[] = []
 
   // Prefer rich contract/details lines so add-ons & closing charges appear like the Tax Invoice.
-  for (const row of buildDetailLines(details, amountContainsVat)) {
+  for (const row of buildDetailLines(details, amountContainsVat, contractDays)) {
     pushLine(draft, row)
   }
 
@@ -455,7 +488,7 @@ export function buildInvoicePdfData(input: {
     // Pass gross as amount with inclusive=true so finalize extracts via 5/105 only when no tax stored.
     pushLine(draft, {
       key,
-      description: friendlyChargeDescription(String(charge.kind), charge.sourceId),
+      description: friendlyChargeDescription(String(charge.kind), charge.sourceId, details),
       amount: tax && tax !== '0.00' ? net : gross,
       taxable:
         charge.kind !== CHARGE_KINDS.VEHICLE_ADJUSTMENT &&
@@ -478,7 +511,7 @@ export function buildInvoicePdfData(input: {
     if (rentalCharge?.totalAmount) {
       pushLine(draft, {
         key: 'rental',
-        description: 'Rental Fee',
+        description: `Rental Fee (${rentalPeriodLabel(details)})`,
         amount: normalizeMoney(String(rentalCharge.totalAmount)),
         taxable: true,
         inclusive: inclusiveDefault,

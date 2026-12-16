@@ -305,6 +305,14 @@ export async function generateContractPdfDocument(
     undefined
   const staffDriverIdLooksValid = Boolean(staffDriverId && /^[a-f\d]{24}$/i.test(staffDriverId))
 
+  // Repair rental charge if it was stored as daily while the contract period is weekly/monthly.
+  try {
+    const { ensureRentalCharge } = await import('../finance/contract-invoice.service.js')
+    await ensureRentalCharge(contract, ctx.userId)
+  } catch {
+    // PDF generation should still proceed if charge repair fails.
+  }
+
   const [
     charges,
     damages,
@@ -582,29 +590,34 @@ export async function generateContractPdfDocument(
           vin: contract.currentVin,
         }),
         vehicleSections,
-        charges: pdfCharges.map((row) => ({
-          kind: titleCase(toPublicEnum(String(row.kind))) ?? toPublicEnum(String(row.kind)),
-          unitAmount: String(row.unitAmount),
-          totalAmount: String(row.totalAmount),
-          taxAmount: row.taxAmount != null ? String(row.taxAmount) : undefined,
-          currency: String(row.currency),
-          quantityDays: Number(row.quantityDays) || undefined,
-          rateType: row.rateType
-            ? titleCase(toPublicEnum(String(row.rateType)))
-            : undefined,
-          periodStart: moneyDate(row.periodStart instanceof Date ? row.periodStart : undefined),
-          periodEnd: moneyDate(row.periodEnd instanceof Date ? row.periodEnd : undefined),
-        })),
-        chargesSummary: {
-          currency: summaryCurrency,
-          netAmount,
-          taxAmount,
-          grandTotal,
-          advanceReceived,
-          deposit,
-          paidTotal,
-          balanceDue,
-        },
+        hideChargesAndTerms: asReplacementDocument,
+        charges: asReplacementDocument
+          ? []
+          : pdfCharges.map((row) => ({
+              kind: titleCase(toPublicEnum(String(row.kind))) ?? toPublicEnum(String(row.kind)),
+              unitAmount: String(row.unitAmount),
+              totalAmount: String(row.totalAmount),
+              taxAmount: row.taxAmount != null ? String(row.taxAmount) : undefined,
+              currency: String(row.currency),
+              quantityDays: Number(row.quantityDays) || undefined,
+              rateType: row.rateType
+                ? titleCase(toPublicEnum(String(row.rateType)))
+                : undefined,
+              periodStart: moneyDate(row.periodStart instanceof Date ? row.periodStart : undefined),
+              periodEnd: moneyDate(row.periodEnd instanceof Date ? row.periodEnd : undefined),
+            })),
+        chargesSummary: asReplacementDocument
+          ? undefined
+          : {
+              currency: summaryCurrency,
+              netAmount,
+              taxAmount,
+              grandTotal,
+              advanceReceived,
+              deposit,
+              paidTotal,
+              balanceDue,
+            },
         damages: mappedDamages,
         attachments,
         hirerSignatureSrc,
@@ -692,6 +705,15 @@ export async function generateInvoicePdfDocument(
     organization?.name ?? 'Fleet',
     organization?.pdfBranding,
   )
+
+  // Keep rental charge period/amount aligned before invoice PDF uses charge rows.
+  try {
+    const { ensureRentalCharge } = await import('../finance/contract-invoice.service.js')
+    await ensureRentalCharge(contract, ctx.userId)
+  } catch {
+    // Invoice PDF should still render if charge repair fails.
+  }
+
   const [lines, charges, customer, vehicle, taxConfig, legalEntity] = await Promise.all([
     listInvoiceLines(invoice.id),
     listCharges(contract.id),
