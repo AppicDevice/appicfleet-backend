@@ -63,10 +63,18 @@ function resolveRentalChargeAmounts(contract: ContractRecord): {
   const period = resolveRentalPeriod(details)
   const days = rentalDays(contract.startsAt, contract.endsAt)
   const quantity = Math.max(1, periodUnits(days, period))
+  const fromRate = multiplyMoney(unitAmount, quantity)
   const override =
     typeof details.amountOverride === 'string' ? details.amountOverride.trim() : ''
+  const netRaw = details.netAmount != null ? String(details.netAmount).trim() : ''
+  // Prefer rate × units. Ignore amountOverride when it equals package netAmount
+  // (that value is rental+addons excl. VAT and must not become the RENTAL charge).
+  const overrideAmount = override !== '' ? normalizeMoney(override) : ''
+  const netAmount = netRaw !== '' ? normalizeMoney(netRaw) : ''
   const totalAmount =
-    override !== '' ? normalizeMoney(override) : multiplyMoney(unitAmount, quantity)
+    overrideAmount && overrideAmount !== '0.00' && overrideAmount !== netAmount
+      ? overrideAmount
+      : fromRate
 
   return {
     unitAmount,

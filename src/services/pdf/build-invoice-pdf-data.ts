@@ -2,7 +2,12 @@ import { CHARGE_KINDS } from '../../constants/contracts.js'
 import type { ContractRecord } from '../../repositories/contracts/contract.repository.js'
 import type { InvoiceLineRecord, InvoiceRecord } from '../../repositories/finance/finance.repository.js'
 import { addMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
-import { periodUnits, VAT_PORTION, type RentalPeriod } from '../contracts/contract-pricing.js'
+import {
+  periodUnits,
+  VAT_PORTION,
+  VAT_RATE,
+  type RentalPeriod,
+} from '../contracts/contract-pricing.js'
 import type { InvoicePdfData, InvoicePdfLine } from './invoice-pdf.js'
 
 function textOf(value: unknown): string | undefined {
@@ -106,7 +111,8 @@ function finalizeLine(line: DraftLine): InvoicePdfLine {
     }
   }
 
-  const tax = vatFromAmount(taxableBase)
+  // Exclusive amount: add standard 5% VAT (not the inclusive 5/105 extract).
+  const tax = roundMoney(Number(taxableBase) * VAT_RATE)
   return {
     description: line.description,
     amount,
@@ -128,6 +134,41 @@ function resolveRentalPeriod(details: Record<string, unknown>): RentalPeriod {
   const raw = String(details.rentalPeriod ?? 'daily').toLowerCase()
   if (raw === 'weekly' || raw === 'monthly') return raw
   return 'daily'
+}
+
+/**
+ * Gross rental line amount (before add-ons), matching the lease form:
+ * Amount override if set, otherwise period rate × units.
+ * Never use details.netAmount — that is the whole-package net (rental + add-ons)
+ * and would double-count when add-on lines are listed separately.
+ */
+function resolveRentalLineGross(
+  details: Record<string, unknown>,
+  contractDays?: number,
+): string | undefined {
+  const period = resolveRentalPeriod(details)
+  const rate = moneyOf(details.dailyRate) || moneyOf(details.unitAmount)
+  const storedUnits = Number(details.rentalUnits)
+  const days =
+    Number(details.rentalDays) ||
+    (contractDays && contractDays > 0 ? contractDays : 0)
+  const units =
+    Number.isFinite(storedUnits) && storedUnits > 0
+      ? storedUnits
+      : days > 0
+        ? Math.max(1, periodUnits(days, period))
+        : 0
+  const fromRate = rate && units > 0 ? roundMoney(Number(rate) * units) : undefined
+
+  const overrideRaw =
+    typeof details.amountOverride === 'string' ? details.amountOverride.trim() : ''
+  const override = overrideRaw !== '' ? moneyOf(overrideRaw) : undefined
+  const net = moneyOf(details.netAmount)
+
+  // Ignore override when it was mistakenly stored as the package net.
+  if (override && override !== net) return override
+  if (fromRate) return fromRate
+  return undefined
 }
 
 function friendlyChargeDescription(
@@ -171,26 +212,7 @@ function buildDetailLines(
   contractDays?: number,
 ): DraftLine[] {
   const rows: DraftLine[] = []
-  const period = resolveRentalPeriod(details)
-  const rental =
-    moneyOf(details.amountOverride) ||
-    moneyOf(details.netAmount) ||
-    (() => {
-      const rate = moneyOf(details.dailyRate)
-      if (!rate) return undefined
-      const storedUnits = Number(details.rentalUnits) || 0
-      const days =
-        Number(details.rentalDays) ||
-        (contractDays && contractDays > 0 ? contractDays : 0)
-      const units =
-        storedUnits > 0
-          ? storedUnits
-          : days > 0
-            ? Math.max(1, periodUnits(days, period))
-            : 0
-      if (units <= 0) return undefined
-      return roundMoney(Number(rate) * units)
-    })()
+  const rental = resolveRentalLineGross(details, contractDays)
   if (rental) {
     pushLine(rows, {
       key: 'rental',
@@ -452,7 +474,9 @@ export function buildInvoicePdfData(input: {
     pushLine(draft, row)
   }
 
-  // Fill gaps from persisted contract charges (amounts already include tax when taxAmount is set).
+  // Fill gaps from persisted contract charges.
+  // When the contract is VAT-inclusive, always keep charge totals as gross (do not strip taxAmount
+  // into a net rental line — that produces package-net figures like 14,300 instead of 15,000).
   for (const charge of charges.filter((row) => !row.supersededBy)) {
     const gross = moneyOf(charge.totalAmount)
     if (!gross) continue
@@ -474,29 +498,43 @@ export function buildInvoicePdfData(input: {
             : charge.kind === CHARGE_KINDS.VEHICLE_ADJUSTMENT
               ? 'vehicle-adjustment'
               : `charge:${charge.kind}:${charge.sourceId || ''}`
-    const tax = moneyOf(charge.taxAmount)
-    const net =
-      tax && tax !== '0.00'
-        ? (() => {
-            try {
-              return subtractMoney(gross, tax, true)
-            } catch {
-              return gross
-            }
-          })()
-        : gross
-    // Pass gross as amount with inclusive=true so finalize extracts via 5/105 only when no tax stored.
+
+    let amount = gross
+    let inclusive = inclusiveDefault
+    if (!inclusiveDefault) {
+      const tax = moneyOf(charge.taxAmount)
+      if (tax && tax !== '0.00') {
+        try {
+          amount = subtractMoney(gross, tax, true)
+          inclusive = false
+        } catch {
+          amount = gross
+        }
+      }
+    }
+
+    // Skip a rental charge that is clearly the package net (same as details.netAmount)
+    // while add-ons are already listed — that would double-count extras.
+    if (
+      charge.kind === CHARGE_KINDS.RENTAL &&
+      moneyOf(details.netAmount) === amount &&
+      draft.some((row) => row.key !== 'rental')
+    ) {
+      const repaired = resolveRentalLineGross(details, contractDays)
+      if (repaired) amount = repaired
+    }
+
     pushLine(draft, {
       key,
       description: friendlyChargeDescription(String(charge.kind), charge.sourceId, details),
-      amount: tax && tax !== '0.00' ? net : gross,
+      amount,
       taxable:
         charge.kind !== CHARGE_KINDS.VEHICLE_ADJUSTMENT &&
-        (Boolean(tax && tax !== '0.00') ||
-          charge.kind === CHARGE_KINDS.RENTAL ||
+        (charge.kind === CHARGE_KINDS.RENTAL ||
           charge.kind === CHARGE_KINDS.PROTECTION ||
-          charge.kind === CHARGE_KINDS.ADDON),
-      inclusive: false,
+          charge.kind === CHARGE_KINDS.ADDON ||
+          Boolean(moneyOf(charge.taxAmount))),
+      inclusive,
     })
   }
 
@@ -505,17 +543,60 @@ export function buildInvoicePdfData(input: {
     for (const row of linesFromInvoice(invoiceLines)) pushLine(draft, row)
   }
 
-  // Ensure rental exists from invoice/charges if details missed it.
+  // Ensure rental exists from details rate, grand−addons, or charge gross.
   if (!draft.some((row) => row.key === 'rental' || /rental/i.test(row.description))) {
+    const fromDetails = resolveRentalLineGross(details, contractDays)
+    const grand = moneyOf(details.grandTotal)
+    const otherTotal = draft.reduce((sum, row) => addMoney(sum, row.amount), '0.00')
+    const fromGrand =
+      grand && otherTotal !== '0.00'
+        ? (() => {
+            try {
+              const remainder = subtractMoney(grand, otherTotal, true)
+              return Number(remainder) > 0 ? remainder : undefined
+            } catch {
+              return undefined
+            }
+          })()
+        : undefined
     const rentalCharge = charges.find((row) => !row.supersededBy && row.kind === CHARGE_KINDS.RENTAL)
-    if (rentalCharge?.totalAmount) {
+    const fromCharge = rentalCharge?.totalAmount
+      ? normalizeMoney(String(rentalCharge.totalAmount))
+      : undefined
+    const amount = fromDetails || fromGrand || fromCharge
+    if (amount) {
       pushLine(draft, {
         key: 'rental',
         description: `Rental Fee (${rentalPeriodLabel(details)})`,
-        amount: normalizeMoney(String(rentalCharge.totalAmount)),
+        amount,
         taxable: true,
         inclusive: inclusiveDefault,
       })
+    }
+  }
+
+  // Final guard: rental must not be the package net when add-ons are separate lines.
+  {
+    const net = moneyOf(details.netAmount)
+    const rentalIdx = draft.findIndex((row) => row.key === 'rental')
+    if (rentalIdx >= 0 && net && draft[rentalIdx]!.amount === net && draft.length > 1) {
+      const repaired = resolveRentalLineGross(details, contractDays)
+      const grand = moneyOf(details.grandTotal)
+      const others = draft
+        .filter((_, index) => index !== rentalIdx)
+        .reduce((sum, row) => addMoney(sum, row.amount), '0.00')
+      let fromGrand: string | undefined
+      if (grand) {
+        try {
+          const remainder = subtractMoney(grand, others, true)
+          if (Number(remainder) > 0) fromGrand = remainder
+        } catch {
+          fromGrand = undefined
+        }
+      }
+      const next =
+        repaired && repaired !== net ? repaired : fromGrand && fromGrand !== net ? fromGrand : undefined
+      if (next) draft[rentalIdx] = { ...draft[rentalIdx]!, amount: next }
     }
   }
 
@@ -526,12 +607,17 @@ export function buildInvoicePdfData(input: {
     moneyOf(details.discount) || moneyOf(invoice.discountTotal) || '0.00'
   const securityDeposit =
     moneyOf(details.depositAmount) || moneyOf(details.deposit) || '0.00'
-  const paidAmount = moneyOf(invoice.paidAmount) || moneyOf(details.paidTotal) || moneyOf(details.advancePaid) || '0.00'
-  let balance = invoice.outstandingAmount
+  const paidAmount =
+    moneyOf(details.advancePaid) ||
+    moneyOf(details.paidTotal) ||
+    moneyOf(invoice.paidAmount) ||
+    '0.00'
+  let balance = moneyOf(details.balanceDue) || invoice.outstandingAmount || '0.00'
   try {
-    balance = subtractMoney(invoiceAmount, paidAmount, true)
+    const computed = subtractMoney(invoiceAmount, paidAmount, true)
+    balance = Number(computed) < 0 ? '0.00' : computed
   } catch {
-    balance = invoice.outstandingAmount
+    if (moneyOf(details.balanceDue)) balance = normalizeMoney(String(details.balanceDue))
   }
 
   const vehicleParts = [

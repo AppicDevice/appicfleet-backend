@@ -48,6 +48,64 @@ import { renderPdfToBuffer } from './render-pdf.js'
 
 const IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 
+type PdfChargeLine = {
+  kind: string
+  unitAmount: string
+  totalAmount: string
+  taxAmount?: string
+  currency: string
+  quantityDays?: number
+  rateType?: string
+  periodStart?: string
+  periodEnd?: string
+}
+
+/** Append common detail-based add-ons when they are not already present as charge rows. */
+function appendDetailAddonCharges(
+  charges: PdfChargeLine[],
+  details: Record<string, unknown>,
+  currency: string,
+): PdfChargeLine[] {
+  const rows = [...charges]
+  const hasKind = (pattern: RegExp) => rows.some((row) => pattern.test(row.kind))
+  const money = (value: unknown) => {
+    const text = value == null ? '' : String(value).trim().replace(/,/g, '')
+    if (!/^-?\d+(\.\d+)?$/.test(text)) return undefined
+    const amount = Number(text)
+    return Number.isFinite(amount) && amount > 0 ? amount.toFixed(2) : undefined
+  }
+  const push = (kind: string, amount: string) => {
+    rows.push({
+      kind,
+      unitAmount: amount,
+      totalAmount: amount,
+      currency,
+    })
+  }
+
+  if (!hasKind(/baby\s*seat/i)) {
+    const unit = money(details.babySeatFee)
+    const count = Math.max(1, Number(details.babySeatCount) || 1)
+    const total =
+      money(details.babySeatCharge) ||
+      (unit && (details.babySeats === true || details.babySeats === 'true')
+        ? (Number(unit) * count).toFixed(2)
+        : undefined)
+    if (total) push('Baby Seat', total)
+  }
+  if (!hasKind(/deliver/i) && !hasKind(/pickup/i)) {
+    const fee = money(details.deliveryFee) || money(details.pickupCharge)
+    if (fee && (details.deliver === true || details.deliver === 'true' || fee)) push('Delivery', fee)
+  }
+  if (!hasKind(/insurance/i)) {
+    const fee = money(details.insuranceFee) || money(details.insurance)
+    if (fee && (details.insurance === true || details.insurance === 'true' || fee)) {
+      push('Insurance', fee)
+    }
+  }
+  return rows
+}
+
 async function storageToDataUri(
   storageKey: string | undefined,
   mimeType?: string,
@@ -491,41 +549,26 @@ export async function generateContractPdfDocument(
     moneyOrFallback(details.depositAmount) ||
     moneyOrFallback(details.deposit) ||
     '0.00'
-  // Rental agreement: prefer charge rows without replacement adjustments.
-  // Replacement PDF may use full contract details (including adjustment totals).
-  const taxAmount = asReplacementDocument
-    ? moneyOrFallback(details.vatAmount) ||
-      (chargeTaxTotal > 0 ? chargeTaxTotal.toFixed(2) : '0.00')
-    : chargeTaxTotal > 0
-      ? chargeTaxTotal.toFixed(2)
-      : moneyOrFallback(details.vatAmount) || '0.00'
-  const netAmount = asReplacementDocument
-    ? moneyOrFallback(details.netAmount) ||
-      (chargeNetTotal > 0 ? chargeNetTotal.toFixed(2) : undefined)
-    : chargeNetTotal > 0
-      ? chargeNetTotal.toFixed(2)
-      : moneyOrFallback(details.netAmount)
-  const grandTotal = asReplacementDocument
-    ? moneyOrFallback(details.grandTotal) ||
-      (chargeGrandTotal > 0 ? chargeGrandTotal.toFixed(2) : undefined)
-    : chargeGrandTotal > 0
-      ? chargeGrandTotal.toFixed(2)
-      : moneyOrFallback(details.grandTotal)
+  // Prefer contract.details pricing (matches form: net / VAT / grand total).
+  // Charge rows alone miss add-ons VAT and can disagree with Including-VAT totals.
+  const taxAmount =
+    moneyOrFallback(details.vatAmount) ||
+    (chargeTaxTotal > 0 ? chargeTaxTotal.toFixed(2) : '0.00')
+  const netAmount =
+    moneyOrFallback(details.netAmount) ||
+    (chargeNetTotal > 0 ? chargeNetTotal.toFixed(2) : undefined)
+  const grandTotal =
+    moneyOrFallback(details.grandTotal) ||
+    (chargeGrandTotal > 0 ? chargeGrandTotal.toFixed(2) : undefined)
   const paidTotal = moneyOrFallback(details.paidTotal)
-  const balanceDue = asReplacementDocument
-    ? moneyOrFallback(details.balanceDue) ||
-      (() => {
-        const total = Number(grandTotal ?? 0)
-        const advance = Number(advanceReceived ?? 0)
-        if (!Number.isFinite(total)) return '0.00'
-        return Math.max(0, total - (Number.isFinite(advance) ? advance : 0)).toFixed(2)
-      })()
-    : (() => {
-        const total = Number(grandTotal ?? 0)
-        const advance = Number(advanceReceived ?? 0)
-        if (!Number.isFinite(total)) return '0.00'
-        return Math.max(0, total - (Number.isFinite(advance) ? advance : 0)).toFixed(2)
-      })()
+  const balanceDue =
+    moneyOrFallback(details.balanceDue) ||
+    (() => {
+      const total = Number(grandTotal ?? 0)
+      const advance = Number(advanceReceived ?? 0)
+      if (!Number.isFinite(total)) return '0.00'
+      return Math.max(0, total - (Number.isFinite(advance) ? advance : 0)).toFixed(2)
+    })()
 
   const renderedBytes = await renderPdfToBuffer(
     React.createElement(ContractPdfDocument, {
@@ -593,19 +636,23 @@ export async function generateContractPdfDocument(
         hideChargesAndTerms: asReplacementDocument,
         charges: asReplacementDocument
           ? []
-          : pdfCharges.map((row) => ({
-              kind: titleCase(toPublicEnum(String(row.kind))) ?? toPublicEnum(String(row.kind)),
-              unitAmount: String(row.unitAmount),
-              totalAmount: String(row.totalAmount),
-              taxAmount: row.taxAmount != null ? String(row.taxAmount) : undefined,
-              currency: String(row.currency),
-              quantityDays: Number(row.quantityDays) || undefined,
-              rateType: row.rateType
-                ? titleCase(toPublicEnum(String(row.rateType)))
-                : undefined,
-              periodStart: moneyDate(row.periodStart instanceof Date ? row.periodStart : undefined),
-              periodEnd: moneyDate(row.periodEnd instanceof Date ? row.periodEnd : undefined),
-            })),
+          : appendDetailAddonCharges(
+              pdfCharges.map((row) => ({
+                kind: titleCase(toPublicEnum(String(row.kind))) ?? toPublicEnum(String(row.kind)),
+                unitAmount: String(row.unitAmount),
+                totalAmount: String(row.totalAmount),
+                taxAmount: row.taxAmount != null ? String(row.taxAmount) : undefined,
+                currency: String(row.currency),
+                quantityDays: Number(row.quantityDays) || undefined,
+                rateType: row.rateType
+                  ? titleCase(toPublicEnum(String(row.rateType)))
+                  : undefined,
+                periodStart: moneyDate(row.periodStart instanceof Date ? row.periodStart : undefined),
+                periodEnd: moneyDate(row.periodEnd instanceof Date ? row.periodEnd : undefined),
+              })),
+              details,
+              String(summaryCurrency || contract.currency || 'AED'),
+            ),
         chargesSummary: asReplacementDocument
           ? undefined
           : {
