@@ -282,7 +282,13 @@ export async function ensureSupplementalInvoiceForContract(
   ctx: AccessContext,
   contract: ContractRecord,
   meta: RequestMeta,
-  options?: { reason?: string; chargeIds?: string[] },
+  options?: {
+    reason?: string
+    chargeIds?: string[]
+    /** When set (e.g. extension), invoice period is this window — not the full contract. */
+    rentalStartsAt?: Date
+    rentalEndsAt?: Date
+  },
 ): Promise<{ invoiceId?: string; created: boolean; posted: boolean; skippedReason?: string }> {
   if (!hasPermission(ctx, PERMISSIONS.INVOICE_CREATE)) {
     return { created: false, posted: false, skippedReason: 'missing_invoice_permission' }
@@ -306,11 +312,13 @@ export async function ensureSupplementalInvoiceForContract(
   }
 
   const vehicle = contract.currentVehicleId ? await findVehicleById(contract.currentVehicleId) : null
-  const days = rentalDays(contract.startsAt, contract.endsAt)
+  const rentalStartsAt = options?.rentalStartsAt ?? contract.startsAt
+  const rentalEndsAt = options?.rentalEndsAt ?? contract.endsAt
+  const days = rentalDays(rentalStartsAt, rentalEndsAt)
   const documentDate = new Date()
   const dueDate =
-    contract.endsAt.getTime() > documentDate.getTime()
-      ? contract.endsAt
+    rentalEndsAt.getTime() > documentDate.getTime()
+      ? rentalEndsAt
       : new Date(documentDate.getTime() + 7 * 24 * 60 * 60 * 1000)
 
   const draft = await createInvoiceDraft(
@@ -327,8 +335,8 @@ export async function ensureSupplementalInvoiceForContract(
       contractNumber: contract.contractNumber,
       vehiclePlate: contract.currentPlate ?? vehicle?.plateNumber,
       vehicleName: vehicleDisplayLabel(contract, vehicle),
-      rentalStartsAt: contract.startsAt,
-      rentalEndsAt: contract.endsAt,
+      rentalStartsAt,
+      rentalEndsAt,
       rentalDays: days,
       finesTotal,
       source: 'CONTRACT_SUPPLEMENT',

@@ -99,6 +99,18 @@ export async function listVehicleDirectory(ctx: AccessContext, query: ListVehicl
   // Legal-entity isolation, only for accounts that have assignments and are not organization-wide.
   const legalEntityIds = !orgWide && ctx.legalEntityIds.length > 0 ? [...ctx.legalEntityIds] : undefined
 
+  let excludeVehicleIds: string[] | undefined
+  if (query.availableFrom && query.availableTo) {
+    const { findBusyVehicleIdsForWindow } = await import(
+      '../../repositories/vehicles/vehicle-assignment.repository.js'
+    )
+    excludeVehicleIds = await findBusyVehicleIdsForWindow(
+      organizationId,
+      query.availableFrom,
+      query.availableTo,
+    )
+  }
+
   const result = await listVehicles({
     organizationId,
     skip: pagination.skip,
@@ -110,6 +122,7 @@ export async function listVehicleDirectory(ctx: AccessContext, query: ListVehicl
     category: query.category?.trim() ? query.category.trim() : undefined,
     branchIds,
     legalEntityIds,
+    excludeVehicleIds,
     sort: query.sort ?? 'plateNumber',
     order: query.order ?? 'asc',
   })

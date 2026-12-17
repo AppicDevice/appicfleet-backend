@@ -138,6 +138,14 @@ export const extendContractBodySchema = z
     ...windowFields,
     /** D037 — explicit consent; invoices alone must never extend rental. */
     renewalConsent: z.boolean(),
+    /** Billing basis for the extension window (defaults to contract.details.rentalPeriod). */
+    rentalPeriod: z.enum(['daily', 'weekly', 'monthly']).optional(),
+    /** Required extension unit rate — not taken from the original contract rate. */
+    unitAmount: moneySchema,
+    /** Same VAT flags as contract create — add 5% on top. */
+    addVat: z.boolean().optional(),
+    /** Amounts already include VAT — extract net for charges, invoice re-applies 5%. */
+    amountContainsVat: z.boolean().optional(),
   })
   .superRefine((value, ctx) => {
     if (value.endsAt.getTime() <= value.startsAt.getTime()) {

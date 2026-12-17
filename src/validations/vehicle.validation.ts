@@ -316,18 +316,38 @@ export const uploadVehiclePhotoBodySchema = z.object({
     .max(MAX_UPLOAD_BASE64_LENGTH, 'The file is too large (5 MB maximum)'),
 })
 
-export const listVehiclesQuerySchema = paginationQuerySchema.extend({
-  /** Only used by platform-wide accounts; ignored for organization-bound accounts. */
-  organizationId: objectIdSchema.optional(),
-  status: statusInput.optional(),
-  ownershipType: ownershipTypeInput.optional(),
-  branchId: objectIdSchema.optional(),
-  compliance: complianceStateInput.optional(),
-  /** Free-text vehicle type filter (case-insensitive exact). */
-  category: text(60).optional(),
-  sort: z.enum(VEHICLE_SORT_FIELDS).optional(),
-  order: z.enum(['asc', 'desc']).optional(),
-})
+export const listVehiclesQuerySchema = paginationQuerySchema
+  .extend({
+    /** Only used by platform-wide accounts; ignored for organization-bound accounts. */
+    organizationId: objectIdSchema.optional(),
+    status: statusInput.optional(),
+    ownershipType: ownershipTypeInput.optional(),
+    branchId: objectIdSchema.optional(),
+    compliance: complianceStateInput.optional(),
+    /** Free-text vehicle type filter (case-insensitive exact). */
+    category: text(60).optional(),
+    sort: z.enum(VEHICLE_SORT_FIELDS).optional(),
+    order: z.enum(['asc', 'desc']).optional(),
+    /** When both are set, exclude vehicles with an overlapping ACTIVE assignment. */
+    availableFrom: z.coerce.date().optional(),
+    availableTo: z.coerce.date().optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.availableFrom && value.availableTo && value.availableTo <= value.availableFrom) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['availableTo'],
+        message: 'availableTo must be after availableFrom.',
+      })
+    }
+    if ((value.availableFrom && !value.availableTo) || (!value.availableFrom && value.availableTo)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['availableFrom'],
+        message: 'Provide both availableFrom and availableTo.',
+      })
+    }
+  })
 
 /** Same filters as the register list, without pagination/status (status is aggregated). */
 export const vehicleStatsQuerySchema = z.object({

@@ -246,6 +246,8 @@ export type ListVehiclesInput = {
   branchIds?: readonly string[]
   /** Restricts the result to these legal entities (`$in`). Empty array matches nothing. */
   legalEntityIds?: readonly string[]
+  /** Exclude vehicles that are busy in the requested rental window. */
+  excludeVehicleIds?: readonly string[]
   sort: VehicleSortField
   order: 'asc' | 'desc'
 }
@@ -265,6 +267,9 @@ export async function listVehicles(
   }
   if (input.branchIds) filter.branchId = { $in: toObjectIds(input.branchIds) }
   if (input.legalEntityIds) filter.legalEntityId = { $in: toObjectIds(input.legalEntityIds) }
+  if (input.excludeVehicleIds?.length) {
+    filter._id = { $nin: toObjectIds([...input.excludeVehicleIds]) }
+  }
   if (input.search) {
     const pattern = { $regex: escapeRegex(input.search), $options: 'i' }
     filter.$or = [

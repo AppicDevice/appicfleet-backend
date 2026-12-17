@@ -83,13 +83,24 @@ function appendDetailAddonCharges(
     })
   }
 
+  const periodRaw = String(details.rentalPeriod || 'daily').trim().toLowerCase()
+  const period =
+    periodRaw === 'weekly' || periodRaw === 'monthly' ? periodRaw : 'daily'
+  const days = Math.max(1, Number(details.rentalDays) || Number(details.rentalUnits) || 1)
+  const units =
+    period === 'weekly'
+      ? Math.max(1, Math.ceil(days / 7))
+      : period === 'monthly'
+        ? Math.max(1, Math.ceil(days / 30))
+        : days
+
   if (!hasKind(/baby\s*seat/i)) {
     const unit = money(details.babySeatFee)
     const count = Math.max(1, Number(details.babySeatCount) || 1)
     const total =
       money(details.babySeatCharge) ||
       (unit && (details.babySeats === true || details.babySeats === 'true')
-        ? (Number(unit) * count).toFixed(2)
+        ? (Number(unit) * count * units).toFixed(2)
         : undefined)
     if (total) push('Baby Seat', total)
   }
@@ -100,7 +111,7 @@ function appendDetailAddonCharges(
   if (!hasKind(/insurance/i)) {
     const fee = money(details.insuranceFee) || money(details.insurance)
     if (fee && (details.insurance === true || details.insurance === 'true' || fee)) {
-      push('Insurance', fee)
+      push('Insurance', (Number(fee) * units).toFixed(2))
     }
   }
   return rows
@@ -288,7 +299,8 @@ async function collectContractAttachments(input: {
     if (
       doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_CONTRACT ||
       doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_INVOICE ||
-      doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_REPLACEMENT
+      doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_REPLACEMENT ||
+      doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_EXTENSION_INVOICE
     ) {
       continue
     }
@@ -834,6 +846,131 @@ export async function generateInvoicePdfDocument(
       invoiceId: invoice.id,
       contractDocumentId: document.id,
       invoicePdfHistoryReason: reason,
+    },
+    meta,
+  })
+
+  return document
+}
+
+/**
+ * Extension / supplement tax invoice PDF — stored separately so the original
+ * GENERATED_INVOICE is never overwritten. Only the latest extension PDF stays in
+ * Contract documents; prior versions are archived to agreement history.
+ */
+export async function generateExtensionInvoicePdfDocument(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  invoice: InvoiceRecord,
+  meta: RequestMeta,
+  options?: { reason?: string },
+) {
+  const organization = await findOrganizationById(contract.organizationId)
+  const { branding, letterheadPdfBytes } = await resolvePdfBranding(
+    organization?.name ?? 'Fleet',
+    organization?.pdfBranding,
+  )
+
+  const [lines, charges, customer, vehicle, taxConfig, legalEntity] = await Promise.all([
+    listInvoiceLines(invoice.id),
+    listCharges(contract.id),
+    findCustomerById(contract.customerId),
+    contract.currentVehicleId
+      ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
+      : Promise.resolve(null),
+    findTaxConfiguration(invoice.organizationId, invoice.legalEntityId),
+    findLegalEntityById(invoice.legalEntityId),
+  ])
+  const trn =
+    (taxConfig?.vatRegistrationNumber ? String(taxConfig.vatRegistrationNumber).trim() : '') ||
+    legalEntity?.taxIdentifier?.trim() ||
+    undefined
+  const pdfData = buildInvoicePdfData({
+    invoice,
+    contract,
+    invoiceLines: lines,
+    charges,
+    customer,
+    vehicle,
+    trn,
+    mode: 'extension',
+  })
+  const reason = options?.reason ?? 'extension_invoice'
+  // Same tax-invoice layout as the original; distinct file so the final invoice is kept.
+  const filename = `${invoice.documentNumber ?? contract.contractNumber}-tax-invoice-extension.pdf`
+
+  const renderedBytes = await renderPdfToBuffer(
+    React.createElement(InvoicePdfDocument, {
+      branding,
+      data: pdfData,
+    }),
+  )
+  const bytes = letterheadPdfBytes
+    ? await applyLetterheadPdf(renderedBytes, letterheadPdfBytes)
+    : renderedBytes
+
+  const document = await replaceGeneratedDocument({
+    contractId: contract.id,
+    organizationId: contract.organizationId,
+    branchId: contract.branchId,
+    documentType: CONTRACT_DOCUMENT_TYPES.GENERATED_EXTENSION_INVOICE,
+    filename,
+    bytes,
+    actorUserId: ctx.userId,
+  })
+
+  const storage = getStorage()
+  const historyStorage = await storage.put(bytes, { mimeType: 'application/pdf' })
+  try {
+    await insertAgreementHistory({
+      contractId: contract.id,
+      organizationId: contract.organizationId,
+      branchId: contract.branchId,
+      storageKey: historyStorage.storageKey,
+      originalFilename: filename,
+      byteSize: bytes.length,
+      mimeType: 'application/pdf',
+      reason,
+      createdBy: ctx.userId,
+    })
+  } catch (error) {
+    await storage.remove(historyStorage.storageKey).catch(() => undefined)
+    throw error
+  }
+
+  const invoiceHistoryStorage = await storage.put(bytes, { mimeType: 'application/pdf' })
+  try {
+    await insertInvoicePdfHistory({
+      invoiceId: invoice.id,
+      organizationId: invoice.organizationId,
+      branchId: invoice.branchId,
+      storageKey: invoiceHistoryStorage.storageKey,
+      originalFilename: filename,
+      byteSize: bytes.length,
+      mimeType: 'application/pdf',
+      reason,
+      createdBy: ctx.userId,
+    })
+  } catch (error) {
+    await storage.remove(invoiceHistoryStorage.storageKey).catch(() => undefined)
+    throw error
+  }
+
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.CONTRACT_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.CONTRACT,
+    entityId: contract.id,
+    actorUserId: ctx.userId,
+    organizationId: contract.organizationId,
+    branchId: contract.branchId,
+    metadata: {
+      generatedPdf: true,
+      documentType: CONTRACT_DOCUMENT_TYPES.GENERATED_EXTENSION_INVOICE,
+      invoiceId: invoice.id,
+      contractDocumentId: document.id,
+      invoicePdfHistoryReason: reason,
+      agreementHistoryReason: reason,
+      extensionInvoice: true,
     },
     meta,
   })

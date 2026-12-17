@@ -18,6 +18,9 @@ export type AddonRecord = {
   liabilityKind: AddonLiabilityKind
   includesProtection: boolean
   defaultFee?: number
+  dailyFee?: number
+  weeklyFee?: number
+  monthlyFee?: number
   vehicleTypes: string[]
   showOnContract: boolean
   sortOrder: number
@@ -38,6 +41,9 @@ type Persistable = {
   liabilityKind?: string | null
   includesProtection: boolean
   defaultFee?: number | null
+  dailyFee?: number | null
+  weeklyFee?: number | null
+  monthlyFee?: number | null
   vehicleTypes?: string[] | null
   showOnContract: boolean
   sortOrder: number
@@ -87,6 +93,9 @@ function toRecord(doc: Persistable): AddonRecord {
     liabilityKind: toLiabilityKind(doc.liabilityKind, doc.category),
     includesProtection: Boolean(doc.includesProtection),
     defaultFee: doc.defaultFee == null ? undefined : doc.defaultFee,
+    dailyFee: doc.dailyFee == null ? undefined : doc.dailyFee,
+    weeklyFee: doc.weeklyFee == null ? undefined : doc.weeklyFee,
+    monthlyFee: doc.monthlyFee == null ? undefined : doc.monthlyFee,
     vehicleTypes: normalizeVehicleTypes(doc.vehicleTypes),
     showOnContract: Boolean(doc.showOnContract),
     sortOrder: doc.sortOrder,
@@ -156,6 +165,9 @@ export async function createAddon(input: {
   liabilityKind?: AddonLiabilityKind
   includesProtection?: boolean
   defaultFee?: number
+  dailyFee?: number
+  weeklyFee?: number
+  monthlyFee?: number
   vehicleTypes?: string[]
   showOnContract?: boolean
   sortOrder?: number
@@ -167,6 +179,7 @@ export async function createAddon(input: {
       input.liabilityKind ??
       (input.category === 'PROTECTION' ? ADDON_LIABILITY_KINDS.WAIVER : ADDON_LIABILITY_KINDS.NONE)
     const vehicleTypes = normalizeVehicleTypes(input.vehicleTypes)
+    const dailyFee = input.dailyFee ?? input.defaultFee
     const doc = await ContractAddon.create({
       organizationId: toObjectId(input.organizationId),
       code: input.code.trim().toUpperCase(),
@@ -176,7 +189,10 @@ export async function createAddon(input: {
       chargeType: input.chargeType,
       liabilityKind,
       includesProtection: Boolean(input.includesProtection),
-      defaultFee: input.defaultFee,
+      defaultFee: dailyFee,
+      dailyFee,
+      weeklyFee: input.weeklyFee,
+      monthlyFee: input.monthlyFee,
       ...(vehicleTypes.length ? { vehicleTypes } : {}),
       showOnContract: input.showOnContract ?? true,
       sortOrder: input.sortOrder ?? 100,
@@ -187,6 +203,26 @@ export async function createAddon(input: {
   } catch (error) {
     rethrowDatabaseError(error, 'An add-on with this code already exists.')
   }
+}
+
+function feeUnset(
+  patch: {
+    defaultFee?: number | null
+    dailyFee?: number | null
+    weeklyFee?: number | null
+    monthlyFee?: number | null
+  },
+  unsetVehicleTypes: boolean,
+  nameArNull: boolean,
+) {
+  const unset: Record<string, 1> = {}
+  if (nameArNull) unset.nameAr = 1
+  if (patch.defaultFee === null) unset.defaultFee = 1
+  if (patch.dailyFee === null) unset.dailyFee = 1
+  if (patch.weeklyFee === null) unset.weeklyFee = 1
+  if (patch.monthlyFee === null) unset.monthlyFee = 1
+  if (unsetVehicleTypes) unset.vehicleTypes = 1
+  return Object.keys(unset).length ? { $unset: unset } : {}
 }
 
 export async function updateAddon(
@@ -200,6 +236,9 @@ export async function updateAddon(
     liabilityKind?: AddonLiabilityKind
     includesProtection?: boolean
     defaultFee?: number | null
+    dailyFee?: number | null
+    weeklyFee?: number | null
+    monthlyFee?: number | null
     vehicleTypes?: string[] | null
     showOnContract?: boolean
     sortOrder?: number
@@ -217,6 +256,16 @@ export async function updateAddon(
           ? []
           : normalizeVehicleTypes(patch.vehicleTypes)
     const unsetVehicleTypes = vehicleTypes !== undefined && vehicleTypes.length === 0
+    const dailyFee =
+      patch.dailyFee === undefined
+        ? patch.defaultFee === undefined
+          ? undefined
+          : patch.defaultFee === null
+            ? undefined
+            : patch.defaultFee
+        : patch.dailyFee === null
+          ? undefined
+          : patch.dailyFee
     const doc = await ContractAddon.findOneAndUpdate(
       { _id: objectId, organizationId: orgId },
       {
@@ -227,21 +276,16 @@ export async function updateAddon(
           chargeType: patch.chargeType,
           liabilityKind: patch.liabilityKind,
           includesProtection: patch.includesProtection,
-          defaultFee: patch.defaultFee === null ? undefined : patch.defaultFee,
+          defaultFee: dailyFee,
+          dailyFee,
+          weeklyFee: patch.weeklyFee === null ? undefined : patch.weeklyFee,
+          monthlyFee: patch.monthlyFee === null ? undefined : patch.monthlyFee,
           vehicleTypes: unsetVehicleTypes ? undefined : vehicleTypes,
           showOnContract: patch.showOnContract,
           sortOrder: patch.sortOrder,
           status: patch.status,
         }),
-        ...(patch.nameAr === null || patch.defaultFee === null || unsetVehicleTypes
-          ? {
-              $unset: {
-                ...(patch.nameAr === null ? { nameAr: 1 } : {}),
-                ...(patch.defaultFee === null ? { defaultFee: 1 } : {}),
-                ...(unsetVehicleTypes ? { vehicleTypes: 1 } : {}),
-              },
-            }
-          : {}),
+        ...feeUnset(patch, unsetVehicleTypes, patch.nameAr === null),
       },
       { new: true },
     ).lean()

@@ -223,6 +223,13 @@ function buildDetailLines(
     })
   }
 
+  const period = resolveRentalPeriod(details)
+  const units = Math.max(
+    1,
+    periodUnits(Math.max(1, contractDays || Number(details.rentalDays) || 1), period) || 1,
+  )
+  const periodLabel = rentalPeriodLabel(details)
+
   if (flagOf(details.deliver) || moneyOf(details.deliveryFee) || moneyOf(details.pickupCharge)) {
     pushLine(rows, {
       key: 'delivery',
@@ -246,20 +253,21 @@ function buildDetailLines(
     const count = Math.max(1, Number(details.babySeatCount) || 1)
     const total =
       moneyOf(details.babySeatCharge) ||
-      (unit ? roundMoney(Number(unit) * count) : undefined)
+      (unit ? roundMoney(Number(unit) * count * units) : undefined)
     pushLine(rows, {
       key: 'baby-seats',
-      description: 'Baby Seat Charges',
+      description: `Baby Seat Charges (${periodLabel} × ${units})`,
       amount: total || '0.00',
       taxable: true,
       inclusive: inclusiveDefault,
     })
   }
   if (flagOf(details.insurance) || moneyOf(details.insuranceFee)) {
+    const unit = moneyOf(details.insuranceFee) || moneyOf(details.insurance) || '0.00'
     pushLine(rows, {
       key: 'insurance',
-      description: 'Insurance',
-      amount: moneyOf(details.insuranceFee) || moneyOf(details.insurance) || '0.00',
+      description: `Insurance (${periodLabel} × ${units})`,
+      amount: roundMoney(Number(unit) * units),
       taxable: true,
       inclusive: inclusiveDefault,
     })
@@ -272,10 +280,11 @@ function buildDetailLines(
       : {}
   for (const code of protection) {
     const key = String(code)
+    const unitFee = moneyOf(protectionFees[key]) || '0.00'
     pushLine(rows, {
       key: `protection:${key}`,
-      description: key.toUpperCase(),
-      amount: moneyOf(protectionFees[key]) || '0.00',
+      description: `${key.toUpperCase()} (${periodLabel} × ${units})`,
+      amount: roundMoney(Number(unitFee) * units),
       taxable: true,
       inclusive: inclusiveDefault,
     })
@@ -283,17 +292,26 @@ function buildDetailLines(
 
   const customAddons =
     details.customAddons && typeof details.customAddons === 'object'
-      ? (details.customAddons as Record<string, { enabled?: boolean; fee?: string; qty?: string }>)
+      ? (details.customAddons as Record<
+          string,
+          { enabled?: boolean; fee?: string; qty?: string; oneTime?: boolean }
+        >)
       : {}
   for (const [code, row] of Object.entries(customAddons)) {
     if (!row?.enabled) continue
     const qty = Math.max(1, Number.parseInt(row.qty || '1', 10) || 1)
     const fee = moneyOf(row.fee)
     if (!fee) continue
+    // oneTime / address-style rows bill once; other extras bill per rental period unit.
+    const billUnits = row.oneTime ? 1 : units
+    const lineTotal = Number(fee) * qty * billUnits
     pushLine(rows, {
       key: `addon:${code}`,
-      description: code.replace(/_/g, ' '),
-      amount: qty > 1 ? roundMoney(Number(fee) * qty) : fee,
+      description:
+        billUnits > 1
+          ? `${code.replace(/_/g, ' ')} (${periodLabel} × ${billUnits}${qty > 1 ? ` · qty ${qty}` : ''})`
+          : code.replace(/_/g, ' '),
+      amount: roundMoney(lineTotal),
       taxable: true,
       inclusive: inclusiveDefault,
     })
@@ -460,24 +478,59 @@ export function buildInvoicePdfData(input: {
     plateNumber?: string
   } | null
   trn?: string
+  /**
+   * Extension invoices must look like the original tax invoice template, but only for the
+   * extension window — never rebuild the full-contract “final” package from details.
+   */
+  mode?: 'standard' | 'extension'
 }): InvoicePdfData {
   const { invoice, contract, invoiceLines, charges, customer, vehicle, trn } = input
+  const extensionMode = input.mode === 'extension'
   const details = (contract.details ?? {}) as Record<string, unknown>
   const amountContainsVat = flagOf(details.amountContainsVat)
   const inclusiveDefault = amountContainsVat
-  const contractDays = rentalDays(contract.startsAt, contract.endsAt)
+  const periodStart = invoice.rentalStartsAt ?? contract.startsAt
+  const periodEnd = invoice.rentalEndsAt ?? contract.endsAt
+  const contractDays = rentalDays(
+    periodStart instanceof Date ? periodStart : new Date(periodStart),
+    periodEnd instanceof Date ? periodEnd : new Date(periodEnd),
+  )
 
   const draft: DraftLine[] = []
 
-  // Prefer rich contract/details lines so add-ons & closing charges appear like the Tax Invoice.
-  for (const row of buildDetailLines(details, amountContainsVat, contractDays)) {
-    pushLine(draft, row)
+  if (extensionMode) {
+    // Extension tax invoice: same layout as original, lines only for this extension window.
+    const periodLabel = rentalPeriodLabel(details)
+    for (const row of linesFromInvoice(invoiceLines)) {
+      const description = /extension/i.test(row.description)
+        ? `Rental Fee (${periodLabel})`
+        : row.description
+      pushLine(draft, { ...row, description })
+    }
+  } else {
+    // Prefer rich contract/details lines so add-ons & closing charges appear like the Tax Invoice.
+    for (const row of buildDetailLines(details, amountContainsVat, contractDays)) {
+      pushLine(draft, row)
+    }
   }
 
   // Fill gaps from persisted contract charges.
   // When the contract is VAT-inclusive, always keep charge totals as gross (do not strip taxAmount
   // into a net rental line — that produces package-net figures like 14,300 instead of 15,000).
+  const invoiceSourceIds = new Set(
+    invoiceLines.map((line) => String(line.sourceId || '')).filter(Boolean),
+  )
   for (const charge of charges.filter((row) => !row.supersededBy)) {
+    if (extensionMode) {
+      const sourceId = String(charge.sourceId || '')
+      const onThisInvoice = sourceId && invoiceSourceIds.has(sourceId)
+      const isExtensionLine =
+        String(charge.kind) === CHARGE_KINDS.EXTENSION ||
+        sourceId.startsWith('extension:')
+      if (!onThisInvoice && !isExtensionLine) continue
+      // Prefer invoice lines when present.
+      if (draft.some((row) => row.key.startsWith('invoice:'))) continue
+    }
     const gross = moneyOf(charge.totalAmount)
     if (!gross) continue
     if (charge.kind === CHARGE_KINDS.RENTAL && draft.some((row) => row.key === 'rental')) continue
@@ -543,95 +596,110 @@ export function buildInvoicePdfData(input: {
     for (const row of linesFromInvoice(invoiceLines)) pushLine(draft, row)
   }
 
-  // Ensure rental exists from details rate, grand−addons, or charge gross.
-  if (!draft.some((row) => row.key === 'rental' || /rental/i.test(row.description))) {
-    const fromDetails = resolveRentalLineGross(details, contractDays)
-    const grand = moneyOf(details.grandTotal)
-    const otherTotal = draft.reduce((sum, row) => addMoney(sum, row.amount), '0.00')
-    const fromGrand =
-      grand && otherTotal !== '0.00'
-        ? (() => {
-            try {
-              const remainder = subtractMoney(grand, otherTotal, true)
-              return Number(remainder) > 0 ? remainder : undefined
-            } catch {
-              return undefined
-            }
-          })()
-        : undefined
-    const rentalCharge = charges.find((row) => !row.supersededBy && row.kind === CHARGE_KINDS.RENTAL)
-    const fromCharge = rentalCharge?.totalAmount
-      ? normalizeMoney(String(rentalCharge.totalAmount))
-      : undefined
-    const amount = fromDetails || fromGrand || fromCharge
-    if (amount) {
-      pushLine(draft, {
-        key: 'rental',
-        description: `Rental Fee (${rentalPeriodLabel(details)})`,
-        amount,
-        taxable: true,
-        inclusive: inclusiveDefault,
-      })
-    }
-  }
-
-  // Final guard: rental must not be the package net when add-ons are separate lines.
-  {
-    const net = moneyOf(details.netAmount)
-    const rentalIdx = draft.findIndex((row) => row.key === 'rental')
-    if (rentalIdx >= 0 && net && draft[rentalIdx]!.amount === net && draft.length > 1) {
-      const repaired = resolveRentalLineGross(details, contractDays)
+  if (!extensionMode) {
+    // Ensure rental exists from details rate, grand−addons, or charge gross.
+    if (!draft.some((row) => row.key === 'rental' || /rental/i.test(row.description))) {
+      const fromDetails = resolveRentalLineGross(details, contractDays)
       const grand = moneyOf(details.grandTotal)
-      const others = draft
-        .filter((_, index) => index !== rentalIdx)
-        .reduce((sum, row) => addMoney(sum, row.amount), '0.00')
-      let fromGrand: string | undefined
-      if (grand) {
-        try {
-          const remainder = subtractMoney(grand, others, true)
-          if (Number(remainder) > 0) fromGrand = remainder
-        } catch {
-          fromGrand = undefined
-        }
+      const otherTotal = draft.reduce((sum, row) => addMoney(sum, row.amount), '0.00')
+      const fromGrand =
+        grand && otherTotal !== '0.00'
+          ? (() => {
+              try {
+                const remainder = subtractMoney(grand, otherTotal, true)
+                return Number(remainder) > 0 ? remainder : undefined
+              } catch {
+                return undefined
+              }
+            })()
+          : undefined
+      const rentalCharge = charges.find((row) => !row.supersededBy && row.kind === CHARGE_KINDS.RENTAL)
+      const fromCharge = rentalCharge?.totalAmount
+        ? normalizeMoney(String(rentalCharge.totalAmount))
+        : undefined
+      const amount = fromDetails || fromGrand || fromCharge
+      if (amount) {
+        pushLine(draft, {
+          key: 'rental',
+          description: `Rental Fee (${rentalPeriodLabel(details)})`,
+          amount,
+          taxable: true,
+          inclusive: inclusiveDefault,
+        })
       }
-      const next =
-        repaired && repaired !== net ? repaired : fromGrand && fromGrand !== net ? fromGrand : undefined
-      if (next) draft[rentalIdx] = { ...draft[rentalIdx]!, amount: next }
+    }
+
+    // Final guard: rental must not be the package net when add-ons are separate lines.
+    {
+      const net = moneyOf(details.netAmount)
+      const rentalIdx = draft.findIndex((row) => row.key === 'rental')
+      if (rentalIdx >= 0 && net && draft[rentalIdx]!.amount === net && draft.length > 1) {
+        const repaired = resolveRentalLineGross(details, contractDays)
+        const grand = moneyOf(details.grandTotal)
+        const others = draft
+          .filter((_, index) => index !== rentalIdx)
+          .reduce((sum, row) => addMoney(sum, row.amount), '0.00')
+        let fromGrand: string | undefined
+        if (grand) {
+          try {
+            const remainder = subtractMoney(grand, others, true)
+            if (Number(remainder) > 0) fromGrand = remainder
+          } catch {
+            fromGrand = undefined
+          }
+        }
+        const next =
+          repaired && repaired !== net
+            ? repaired
+            : fromGrand && fromGrand !== net
+              ? fromGrand
+              : undefined
+        if (next) draft[rentalIdx] = { ...draft[rentalIdx]!, amount: next }
+      }
     }
   }
 
   const lines = draft.map(finalizeLine)
   const invoiceAmount =
     lines.reduce((sum, line) => addMoney(sum, line.balanceAfterTax), '0.00')
-  const discountTotal =
-    moneyOf(details.discount) || moneyOf(invoice.discountTotal) || '0.00'
-  const securityDeposit =
-    moneyOf(details.depositAmount) || moneyOf(details.deposit) || '0.00'
-  const paidAmount =
-    moneyOf(details.advancePaid) ||
-    moneyOf(details.paidTotal) ||
-    moneyOf(invoice.paidAmount) ||
-    '0.00'
-  let balance = moneyOf(details.balanceDue) || invoice.outstandingAmount || '0.00'
+  const discountTotal = extensionMode
+    ? moneyOf(invoice.discountTotal) || '0.00'
+    : moneyOf(details.discount) || moneyOf(invoice.discountTotal) || '0.00'
+  // Extension invoices are period supplements — do not carry original deposit / advances.
+  const securityDeposit = extensionMode
+    ? '0.00'
+    : moneyOf(details.depositAmount) || moneyOf(details.deposit) || '0.00'
+  const paidAmount = extensionMode
+    ? moneyOf(invoice.paidAmount) || '0.00'
+    : moneyOf(details.advancePaid) ||
+      moneyOf(details.paidTotal) ||
+      moneyOf(invoice.paidAmount) ||
+      '0.00'
+  let balance =
+    moneyOf(invoice.outstandingAmount) ||
+    (extensionMode ? invoiceAmount : moneyOf(details.balanceDue) || '0.00')
   try {
     const computed = subtractMoney(invoiceAmount, paidAmount, true)
     balance = Number(computed) < 0 ? '0.00' : computed
   } catch {
-    if (moneyOf(details.balanceDue)) balance = normalizeMoney(String(details.balanceDue))
+    if (!extensionMode && moneyOf(details.balanceDue)) {
+      balance = normalizeMoney(String(details.balanceDue))
+    }
   }
 
+  // Keep vehicle name clean — plate/colour are separate PDF fields.
   const vehicleParts = [
     vehicle?.make,
     vehicle?.model,
     vehicle?.year != null ? String(vehicle.year) : undefined,
-    vehicle?.color,
-    vehicle?.plateNumber || invoice.vehiclePlate || contract.currentPlate,
   ].filter(Boolean)
 
   const days =
     invoice.rentalDays ??
-    (typeof details.rentalDays === 'number' ? details.rentalDays : undefined) ??
-    rentalDays(contract.startsAt, contract.endsAt)
+    (extensionMode
+      ? contractDays
+      : (typeof details.rentalDays === 'number' ? details.rentalDays : undefined) ??
+        rentalDays(contract.startsAt, contract.endsAt))
 
   const starts = moneyDate(invoice.rentalStartsAt) || moneyDate(contract.startsAt)
   const ends = moneyDate(invoice.rentalEndsAt) || moneyDate(contract.endsAt)
@@ -661,7 +729,9 @@ export function buildInvoicePdfData(input: {
       customer?.alternatePhone ||
       contract.customerSnapshot?.phone,
     customerTrn: textOf(details.vatNumber) || textOf(details.taxRegNumber) || customer?.vatNumber,
-    remarks: textOf(details.closingNotes) || contract.notes || invoice.notes,
+    remarks: extensionMode
+      ? invoice.notes || 'Extension tax invoice'
+      : textOf(details.closingNotes) || contract.notes || invoice.notes,
     lines,
     discountTotal,
     securityDeposit,

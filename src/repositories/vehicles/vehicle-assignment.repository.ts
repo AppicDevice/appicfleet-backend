@@ -121,6 +121,23 @@ export async function findActiveAssignmentsOverlapping(
   return docs.map(toRecord)
 }
 
+/** Vehicle ids that already have an ACTIVE assignment overlapping the window. */
+export async function findBusyVehicleIdsForWindow(
+  organizationId: string,
+  startsAt: Date,
+  endsAt: Date,
+): Promise<string[]> {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return []
+  const ids = await VehicleAssignment.distinct('vehicleId', {
+    organizationId: orgId,
+    status: ASSIGNMENT_STATUSES.ACTIVE,
+    startsAt: { $lt: endsAt },
+    endsAt: { $gt: startsAt },
+  })
+  return ids.map((id) => String(id))
+}
+
 export async function insertVehicleAssignment(input: {
   vehicleId: string
   organizationId: string

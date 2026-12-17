@@ -1,6 +1,6 @@
-import { ADDON_CATEGORIES, ADDON_LIABILITY_KINDS } from '../../constants/addons.js'
+import { ADDON_CATEGORIES, ADDON_CHARGE_TYPES, ADDON_LIABILITY_KINDS } from '../../constants/addons.js'
 import { CHARGE_KINDS } from '../../constants/contracts.js'
-import { DEFAULT_TAX_RATE } from '../../constants/finance.js'
+import { DEFAULT_CURRENCY, DEFAULT_TAX_RATE } from '../../constants/finance.js'
 import { listAddons } from '../../repositories/addons/addon.repository.js'
 import {
   findChargeBySource,
@@ -9,8 +9,22 @@ import {
 } from '../../repositories/contracts/contract.repository.js'
 import { addMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
 import { conflict } from '../../utils/httpErrors.js'
+import { resolveAddonFeeString } from '../addons/addon-period-fee.js'
+import { periodUnits, type RentalPeriod } from './contract-pricing.js'
 
 type CustomAddonRow = { enabled?: boolean; fee?: string; qty?: string }
+
+function resolveRentalPeriod(details: Record<string, unknown>): RentalPeriod {
+  const raw = String(details.rentalPeriod || 'daily').trim().toLowerCase()
+  if (raw === 'weekly' || raw === 'monthly') return raw
+  return 'daily'
+}
+
+function rateTypeForPeriod(period: RentalPeriod): 'DAILY' | 'WEEKLY' | 'MONTHLY' {
+  if (period === 'weekly') return 'WEEKLY'
+  if (period === 'monthly') return 'MONTHLY'
+  return 'DAILY'
+}
 
 function taxOn(amount: string, ratePercent: string): { taxAmount: string; totalWithTax: string } {
   const rate = normalizeMoney(ratePercent || '0')
@@ -63,6 +77,10 @@ export async function syncContractProtectionCharges(
     Math.ceil((periodEnd.getTime() - periodStart.getTime()) / (24 * 60 * 60 * 1000)),
   )
 
+  const rentalPeriod = resolveRentalPeriod(details)
+  const units = Math.max(1, periodUnits(days, rentalPeriod) || 1)
+  const chargeRateType = rateTypeForPeriod(rentalPeriod)
+
   async function ensureLine(input: {
     kind: string
     sourceId: string
@@ -84,14 +102,14 @@ export async function syncContractProtectionCharges(
         organizationId: contract.organizationId,
         kind: input.kind,
         sourceId: input.sourceId,
-        currency: contract.currency,
+        currency: (contract.currency || DEFAULT_CURRENCY).toUpperCase(),
         unitAmount: unit,
         quantityDays: input.quantityDays,
         totalAmount: totalWithTax,
         taxRatePercent: normalizeMoney(taxRatePercent),
         taxAmount,
         liabilityKind: input.liabilityKind,
-        rateType: 'DAILY',
+        rateType: chargeRateType,
         periodStart,
         periodEnd,
         createdBy: actorUserId,
@@ -122,18 +140,19 @@ export async function syncContractProtectionCharges(
       typeof overrideRaw === 'string' || typeof overrideRaw === 'number'
         ? String(overrideRaw).trim()
         : ''
+    const catalogFee = resolveAddonFeeString(addon, rentalPeriod)
     const fee =
       override !== ''
         ? normalizeMoney(override)
-        : addon.defaultFee != null && addon.defaultFee > 0
-          ? normalizeMoney(String(addon.defaultFee))
+        : catalogFee
+          ? normalizeMoney(catalogFee)
           : '0.00'
     if (fee === '0.00') continue
     await ensureLine({
       kind: CHARGE_KINDS.PROTECTION,
       sourceId: `protection:${code}`,
       unitAmount: fee,
-      quantityDays: days,
+      quantityDays: units,
       liabilityKind: 'WAIVER',
     })
   }
@@ -142,10 +161,15 @@ export async function syncContractProtectionCharges(
     if (!row?.enabled) continue
     const addon = byCode.get(code.toUpperCase())
     if (!addon) continue
-    const feeRaw = row.fee?.trim() || (addon.defaultFee != null ? String(addon.defaultFee) : '0')
+    const catalogFee = resolveAddonFeeString(addon, rentalPeriod)
+    const feeRaw = row.fee?.trim() || catalogFee || '0'
     const fee = normalizeMoney(feeRaw || '0')
     if (fee === '0.00') continue
     const qty = Math.max(1, Number.parseInt(row.qty || '1', 10) || 1)
+    const isAddress = addon.chargeType === ADDON_CHARGE_TYPES.ADDRESS_FEE
+    const isPerUnit = addon.chargeType === ADDON_CHARGE_TYPES.PER_UNIT
+    // Address fees are one-shot; recurring extras bill per rental period unit.
+    const quantityDays = isAddress ? qty : isPerUnit ? qty * units : units
     const liabilityKind =
       addon.liabilityKind === ADDON_LIABILITY_KINDS.WAIVER
         ? 'WAIVER'
@@ -156,12 +180,242 @@ export async function syncContractProtectionCharges(
       kind: addon.category === ADDON_CATEGORIES.PROTECTION ? CHARGE_KINDS.PROTECTION : CHARGE_KINDS.ADDON,
       sourceId: `addon:${code.toUpperCase()}`,
       unitAmount: fee,
-      quantityDays: addon.chargeType === 'PER_UNIT' ? qty : 1,
+      quantityDays,
       liabilityKind,
     })
   }
 
   return { created, skipped }
+}
+
+export type ExtensionAddonLine = {
+  kind: string
+  sourceId: string
+  unitAmount: string
+  quantityDays: number
+  rateType: string
+  label: string
+}
+
+/**
+ * Recurring contract add-ons / protection for an extension window.
+ * Skips one-time address/delivery fees; bills period-based lines × extension units.
+ */
+export async function resolveExtensionPeriodAddonLines(input: {
+  contract: ContractRecord
+  rentalPeriod: RentalPeriod
+  units: number
+  extensionId: string
+}): Promise<ExtensionAddonLine[]> {
+  const details = (input.contract.details ?? {}) as Record<string, unknown>
+  const units = Math.max(1, input.units)
+  const chargeRateType = rateTypeForPeriod(input.rentalPeriod)
+  const lines: ExtensionAddonLine[] = []
+  const prefix = `extension:${input.extensionId}`
+
+  const catalog = await listAddons({
+    organizationId: input.contract.organizationId,
+    skip: 0,
+    take: 500,
+    showOnContract: true,
+  })
+  const byCode = new Map(catalog.items.map((row) => [row.code.toUpperCase(), row]))
+
+  const protection = Array.isArray(details.protection)
+    ? details.protection.map((row) => String(row).toUpperCase())
+    : []
+  const protectionFees =
+    details.protectionFees && typeof details.protectionFees === 'object'
+      ? (details.protectionFees as Record<string, unknown>)
+      : {}
+
+  for (const code of protection) {
+    const addon = byCode.get(code)
+    const overrideRaw = protectionFees[code] ?? protectionFees[code.toLowerCase()]
+    const override =
+      typeof overrideRaw === 'string' || typeof overrideRaw === 'number'
+        ? String(overrideRaw).trim()
+        : ''
+    const catalogFee = addon ? resolveAddonFeeString(addon, input.rentalPeriod) : undefined
+    const fee =
+      override !== ''
+        ? normalizeMoney(override)
+        : catalogFee
+          ? normalizeMoney(catalogFee)
+          : '0.00'
+    if (fee === '0.00') continue
+    lines.push({
+      kind: CHARGE_KINDS.PROTECTION,
+      sourceId: `${prefix}:protection:${code}`,
+      unitAmount: fee,
+      quantityDays: units,
+      rateType: chargeRateType,
+      label: code,
+    })
+  }
+
+  // Built-in baby seats / insurance (per period). Delivery stays one-shot — skipped.
+  if (details.babySeats === true) {
+    const catalogFee = byCode.get('BABY_SEATS')
+      ? resolveAddonFeeString(byCode.get('BABY_SEATS')!, input.rentalPeriod)
+      : undefined
+    const feeRaw = String(details.babySeatFee ?? catalogFee ?? '0').trim()
+    const fee = normalizeMoney(feeRaw || '0')
+    const qty = Math.max(1, Number.parseInt(String(details.babySeatCount || '1'), 10) || 1)
+    if (fee !== '0.00') {
+      lines.push({
+        kind: CHARGE_KINDS.ADDON,
+        sourceId: `${prefix}:baby_seats`,
+        unitAmount: fee,
+        quantityDays: qty * units,
+        rateType: chargeRateType,
+        label: 'baby_seats',
+      })
+    }
+  }
+
+  if (details.insurance === true) {
+    const catalogFee = byCode.get('INSURANCE')
+      ? resolveAddonFeeString(byCode.get('INSURANCE')!, input.rentalPeriod)
+      : undefined
+    const feeRaw = String(details.insuranceFee ?? catalogFee ?? '0').trim()
+    const fee = normalizeMoney(feeRaw || '0')
+    if (fee !== '0.00') {
+      lines.push({
+        kind: CHARGE_KINDS.ADDON,
+        sourceId: `${prefix}:insurance`,
+        unitAmount: fee,
+        quantityDays: units,
+        rateType: chargeRateType,
+        label: 'insurance',
+      })
+    }
+  }
+
+  const customAddons =
+    details.customAddons && typeof details.customAddons === 'object'
+      ? (details.customAddons as Record<string, CustomAddonRow & { oneTime?: boolean }>)
+      : {}
+
+  for (const [code, row] of Object.entries(customAddons)) {
+    if (!row?.enabled) continue
+    const addon = byCode.get(code.toUpperCase())
+    const isAddress = addon?.chargeType === ADDON_CHARGE_TYPES.ADDRESS_FEE || row.oneTime === true
+    if (isAddress) continue // one-time — not rebill on extend
+    const catalogFee = addon ? resolveAddonFeeString(addon, input.rentalPeriod) : undefined
+    const fee = normalizeMoney(String(row.fee?.trim() || catalogFee || '0'))
+    if (fee === '0.00') continue
+    const qty = Math.max(1, Number.parseInt(row.qty || '1', 10) || 1)
+    const isPerUnit = addon?.chargeType === ADDON_CHARGE_TYPES.PER_UNIT
+    lines.push({
+      kind:
+        addon?.category === ADDON_CATEGORIES.PROTECTION
+          ? CHARGE_KINDS.PROTECTION
+          : CHARGE_KINDS.ADDON,
+      sourceId: `${prefix}:addon:${code.toUpperCase()}`,
+      unitAmount: fee,
+      quantityDays: isPerUnit ? qty * units : units * qty,
+      rateType: chargeRateType,
+      label: code,
+    })
+  }
+
+  return lines
+}
+
+/**
+ * Persist extension-window addon/protection charges. Returns charge ids + net total.
+ */
+export async function insertExtensionPeriodAddonCharges(input: {
+  contract: ContractRecord
+  rentalPeriod: RentalPeriod
+  units: number
+  extensionId: string
+  startsAt: Date
+  endsAt: Date
+  actorUserId: string
+  taxRatePercent: string
+  amountContainsVat: boolean
+}): Promise<{ chargeIds: string[]; netTotal: string; taxTotal: string }> {
+  const lines = await resolveExtensionPeriodAddonLines({
+    contract: input.contract,
+    rentalPeriod: input.rentalPeriod,
+    units: input.units,
+    extensionId: input.extensionId,
+  })
+
+  const chargeIds: string[] = []
+  let netTotal = '0.00'
+  let taxTotal = '0.00'
+  const taxRate = normalizeMoney(input.taxRatePercent || '0')
+
+  for (const line of lines) {
+    const grossLine = multiplyMoney(line.unitAmount, line.quantityDays)
+    let unitAmount = line.unitAmount
+    let quantityDays = line.quantityDays
+    let lineNet = grossLine
+    let lineTax = '0.00'
+
+    if (input.amountContainsVat) {
+      const extracted = taxOnInclusive(grossLine)
+      lineNet = extracted.net
+      lineTax = extracted.vat
+      // Keep exact net as a single quantity line when inclusive rounding matters.
+      unitAmount = lineNet
+      quantityDays = 1
+    } else if (taxRate !== '0.00') {
+      const taxed = taxOn(lineNet, taxRate)
+      lineTax = taxed.taxAmount
+    }
+
+    netTotal = addMoney(netTotal, lineNet)
+    taxTotal = addMoney(taxTotal, lineTax)
+
+    try {
+      const created = await insertCharge({
+        contractId: input.contract.id,
+        organizationId: input.contract.organizationId,
+        kind: line.kind,
+        sourceId: line.sourceId,
+        currency: (input.contract.currency || DEFAULT_CURRENCY).toUpperCase(),
+        unitAmount,
+        quantityDays,
+        totalAmount: lineNet,
+        taxRatePercent: taxRate,
+        taxAmount: lineTax,
+        liabilityKind: line.kind === CHARGE_KINDS.PROTECTION ? 'WAIVER' : 'NONE',
+        rateType: line.rateType,
+        periodStart: input.startsAt,
+        periodEnd: input.endsAt,
+        createdBy: input.actorUserId,
+      })
+      if (created?._id) chargeIds.push(String(created._id))
+    } catch (error) {
+      if ((error as { code?: number | string }).code === 11000 || (error as { code?: string }).code === 'CONFLICT') {
+        continue
+      }
+      throw error
+    }
+  }
+
+  return { chargeIds, netTotal, taxTotal }
+}
+
+/** Extract VAT from inclusive gross (5/105), matching contract amountContainsVat. */
+function taxOnInclusive(gross: string): { net: string; vat: string } {
+  const normalized = normalizeMoney(gross)
+  if (normalized === '0.00' || normalized === '-0.00') return { net: '0.00', vat: '0.00' }
+  const negative = normalized.startsWith('-')
+  const absolute = negative ? normalized.slice(1) : normalized
+  const [whole = '0', fraction = '00'] = absolute.split('.')
+  const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0').slice(0, 2))
+  const vatCents = (cents * 5n + 52n) / 105n
+  const netCents = cents - vatCents
+  const fmt = (value: bigint) => `${value / 100n}.${(value % 100n).toString().padStart(2, '0')}`
+  return {
+    net: `${negative ? '-' : ''}${fmt(netCents)}`,
+    vat: `${negative ? '-' : ''}${fmt(vatCents)}`,
+  }
 }
 
 /**
@@ -187,7 +441,7 @@ export async function insertUniqueEventCharge(input: {
       organizationId: input.contract.organizationId,
       kind: input.kind,
       sourceId: input.sourceId,
-      currency: input.contract.currency,
+      currency: (input.contract.currency || DEFAULT_CURRENCY).toUpperCase(),
       unitAmount: net,
       quantityDays: 1,
       totalAmount: totalWithTax,

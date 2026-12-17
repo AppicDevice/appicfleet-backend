@@ -33,6 +33,7 @@ import {
   countContractsByStatusAndType,
   contractIdForKey,
   findContractByBookingId,
+  findContractById,
   findExtensionWindow,
   findHandover,
   findReplacementAt,
@@ -63,6 +64,7 @@ import {
   patchContractClosure,
   releaseContractKey,
   restoreContract as restoreContractRecord,
+  purgeFailedContractCreate,
   softDeleteContract,
   supersedeCharge,
   transitionContract,
@@ -73,7 +75,7 @@ import {
   type CustomerSnapshot,
 } from '../../repositories/contracts/contract.repository.js'
 import { listDeposits } from '../../repositories/finance/finance.repository.js'
-import { DEPOSIT_STATUSES } from '../../constants/finance.js'
+import { DEFAULT_CURRENCY, DEPOSIT_STATUSES } from '../../constants/finance.js'
 import { recomputeClosureState } from './contract-closure.service.js'
 import { listAgreementHistory } from '../../repositories/contracts/contract-agreement-history.repository.js'
 import { listContractDamages } from '../../repositories/contracts/contract-damage.repository.js'
@@ -100,7 +102,7 @@ import {
 } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
-import { addMoney, isZeroMoney, multiplyMoney } from '../../utils/money.js'
+import { addMoney, isZeroMoney, multiplyMoney, normalizeMoney, percentOfMoney } from '../../utils/money.js'
 import {
   computePricing,
   money as formatMoney,
@@ -617,6 +619,14 @@ export async function getContract(ctx: AccessContext, id: string): Promise<Contr
   return detail(await loadAccessibleContract(ctx, id, { includeDeleted: true }))
 }
 
+/** Contract-level ISO currency from form details, else org default. */
+function resolveContractCurrency(details?: Record<string, unknown> | null): string {
+  const raw = details?.currency
+  const text = raw == null ? '' : String(raw).trim().toUpperCase()
+  if (/^[A-Z]{3}$/.test(text)) return text
+  return DEFAULT_CURRENCY
+}
+
 export async function quoteForCaller(
   ctx: AccessContext,
   input: { vehicleId: string; startsAt: Date; endsAt: Date; organizationId?: string },
@@ -649,7 +659,11 @@ export async function createDraft(
   const vehicle = input.vehicleId
     ? await requireVehicle(ctx, input.vehicleId, organizationId, input.type)
     : undefined
-  if (vehicle) await assertVehicleWindowAvailable(vehicle, input.startsAt, input.endsAt)
+  if (!vehicle) throw invalidField('vehicleId', 'Choose a vehicle before activation.')
+  if (vehicle.status !== VEHICLE_STATUSES.AVAILABLE) {
+    throw conflict('Choose an available vehicle.')
+  }
+  await assertVehicleWindowAvailable(vehicle, input.startsAt, input.endsAt)
   let customer: Awaited<ReturnType<typeof requireCustomer>>
   if (input.newCustomer) {
     assertNewCustomerType(input.type, input.newCustomer.type)
@@ -658,7 +672,7 @@ export async function createDraft(
       {
         ...input.newCustomer,
         organizationId,
-        branchId: vehicle?.branchId ?? input.newCustomer.branchId,
+        branchId: vehicle.branchId ?? input.newCustomer.branchId,
       },
       meta,
     )
@@ -668,11 +682,11 @@ export async function createDraft(
   } else {
     throw invalidField('customerId', 'Choose a customer or provide new customer details.')
   }
-  const branchId = vehicle?.branchId ?? customer.branchId
+  const branchId = vehicle.branchId ?? customer.branchId
   if (!canAccessContract(ctx, {
     organizationId,
     branchId,
-    legalEntityId: vehicle?.legalEntityId ?? customer.legalEntityId,
+    legalEntityId: vehicle.legalEntityId ?? customer.legalEntityId,
   } as ContractRecord)) {
     throw notFound('Branch was not found.')
   }
@@ -682,45 +696,91 @@ export async function createDraft(
     details: input.details,
   })
   const contractNumber = await allocateContractNumber(organizationId)
-  const contract = await insertContract({
-    organizationId,
-    legalEntityId: vehicle?.legalEntityId ?? customer.legalEntityId,
-    branchId,
-    contractNumber,
-    type: input.type,
-    status: CONTRACT_STATUSES.DRAFT,
-    customerId: customer.id,
-    customerSnapshot: snapshotOf(customer),
-    currentVehicleId: vehicle?.id,
-    currentPlate: vehicle?.plateNumber,
-    currentVehicleName: vehicle ? vehicleDisplayName(vehicle) : undefined,
-    currentVin: vehicle?.vin,
-    startsAt: input.startsAt,
-    endsAt: input.endsAt,
-    driverName: input.driverName,
-    authorizedContactName: input.authorizedContactName,
-    additionalDriverCustomerId: linkedDrivers.additionalDriverCustomerId ?? undefined,
-    staffDriverEmployeeId: linkedDrivers.staffDriverEmployeeId ?? undefined,
-    lenderName: input.lenderName ?? vehicle?.ownership?.lenderName,
-    borrowCost: input.borrowCost,
-    notes: input.notes,
-    details: linkedDrivers.details,
-    createdBy: ctx.userId,
-  })
-  await insertTerms({
-    contractId: contract.id,
-    organizationId,
-    version: 1,
-    content: input.terms,
-    status: 'DRAFT',
-    createdBy: ctx.userId,
-  })
-  await writeHistory(contract, undefined, CONTRACT_STATUSES.DRAFT, 'created', ctx.userId)
-  await audit(AUDIT_ACTIONS.CONTRACT_CREATE, contract, ctx.userId, meta, {
-    contractNumber,
-    type: contract.type,
-  })
-  return autoActivateContract(ctx, contract, input.signerName, meta)
+  const currency = resolveContractCurrency(linkedDrivers.details)
+  let contract: ContractRecord | undefined
+  try {
+    contract = await insertContract({
+      organizationId,
+      legalEntityId: vehicle.legalEntityId ?? customer.legalEntityId,
+      branchId,
+      contractNumber,
+      type: input.type,
+      status: CONTRACT_STATUSES.DRAFT,
+      customerId: customer.id,
+      customerSnapshot: snapshotOf(customer),
+      currentVehicleId: vehicle.id,
+      currentPlate: vehicle.plateNumber,
+      currentVehicleName: vehicleDisplayName(vehicle),
+      currentVin: vehicle.vin,
+      startsAt: input.startsAt,
+      endsAt: input.endsAt,
+      currency,
+      driverName: input.driverName,
+      authorizedContactName: input.authorizedContactName,
+      additionalDriverCustomerId: linkedDrivers.additionalDriverCustomerId ?? undefined,
+      staffDriverEmployeeId: linkedDrivers.staffDriverEmployeeId ?? undefined,
+      lenderName: input.lenderName ?? vehicle.ownership?.lenderName,
+      borrowCost: input.borrowCost,
+      notes: input.notes,
+      details: {
+        ...linkedDrivers.details,
+        currency,
+      },
+      createdBy: ctx.userId,
+    })
+    await insertTerms({
+      contractId: contract.id,
+      organizationId,
+      version: 1,
+      content: input.terms,
+      status: 'DRAFT',
+      createdBy: ctx.userId,
+    })
+    await writeHistory(contract, undefined, CONTRACT_STATUSES.DRAFT, 'created', ctx.userId)
+    await audit(AUDIT_ACTIONS.CONTRACT_CREATE, contract, ctx.userId, meta, {
+      contractNumber,
+      type: contract.type,
+    })
+    return await autoActivateContract(ctx, contract, input.signerName, meta)
+  } catch (error) {
+    if (contract) {
+      await rollbackFailedContractCreate(contract, ctx.userId).catch(() => undefined)
+    }
+    throw error
+  }
+}
+
+/** Undo a create that failed after insert so no draft/orphan contract remains. */
+async function rollbackFailedContractCreate(
+  contract: ContractRecord,
+  actorUserId: string,
+): Promise<void> {
+  const live = await findContractById(contract.id, { includeDeleted: true })
+  if (!live) return
+  const rows = await listAssignmentsForContract(live.id, live.organizationId)
+  const open = openAssignment(rows)
+  if (open) {
+    await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
+  }
+  const vehicleId = open?.vehicleId ?? live.currentVehicleId
+  if (vehicleId) {
+    await freeContractVehicle(vehicleId, live.organizationId)
+  }
+  await purgeFailedContractCreate(live.id, live.organizationId)
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.CONTRACT_DELETE,
+    entityType: AUDIT_ENTITY_TYPES.CONTRACT,
+    entityId: live.id,
+    actorUserId,
+    organizationId: live.organizationId,
+    branchId: live.branchId,
+    metadata: {
+      purgedFailedCreate: true,
+      contractNumber: live.contractNumber,
+      status: live.status,
+    },
+    meta: {},
+  }).catch(() => undefined)
 }
 
 export async function updateDraft(
@@ -781,6 +841,7 @@ export async function updateDraft(
     existingAdditionalDriverCustomerId: contract.additionalDriverCustomerId,
     existingStaffDriverEmployeeId: contract.staffDriverEmployeeId,
   })
+  const currency = resolveContractCurrency(linkedDrivers.details)
   const saved = await updateDraftContract(contract.id, contract.organizationId, {
     type,
     customerId: customer.id,
@@ -793,6 +854,7 @@ export async function updateDraft(
     currentVin: vehicle?.vin ?? null,
     startsAt,
     endsAt,
+    currency,
     driverName: input.driverName,
     authorizedContactName: input.authorizedContactName,
     additionalDriverCustomerId: linkedDrivers.additionalDriverCustomerId,
@@ -800,7 +862,10 @@ export async function updateDraft(
     lenderName: input.lenderName,
     borrowCost: input.borrowCost,
     notes: input.notes,
-    details: linkedDrivers.details,
+    details: {
+      ...linkedDrivers.details,
+      currency,
+    },
   })
   if (!saved) throw conflict('Contract changed in the meantime. Reload and retry.')
   await audit(AUDIT_ACTIONS.CONTRACT_UPDATE, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
@@ -1621,15 +1686,8 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
     throw conflict(`Vehicle is ${toPublicEnum(liveVehicle.status)} and cannot be extended.`)
   }
 
-  // D008 — bill only the added interval via vehicle rate card covering the extension start.
-  const { quoteBooking } = await import('../bookings/booking-pricing.js')
-  const quote = await quoteBooking({
-    vehicleId: vehicle.id,
-    organizationId: contract.organizationId,
-    startsAt: input.startsAt,
-    endsAt: input.endsAt,
-  })
-  if (!quote) throw conflict('No rate card covers this extension interval.')
+  // Bill only the added interval: contract rate × period units, with rate-card fallback.
+  const quote = await resolveExtensionQuote(contract, vehicle.id, input)
 
   const extended = await withVehicleLock(vehicle.id, async () => {
     const fresh = (await listAssignmentsForContract(contract.id, contract.organizationId)).find((row) => row.id === open.id)
@@ -1657,6 +1715,7 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
   })
 
   let extensionId = ''
+  const billedChargeIds: string[] = []
   try {
     const extension = await insertExtension({
       contractId: contract.id,
@@ -1674,42 +1733,293 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
       createdBy: ctx.userId,
     })
     extensionId = String(extension._id)
-    await insertCharge({
+    const extensionCharge = await insertCharge({
       contractId: contract.id,
       organizationId: contract.organizationId,
       kind: CHARGE_KINDS.EXTENSION,
       sourceId: extensionId,
       currency: quote.currency,
-      unitAmount: quote.unitAmount,
-      quantityDays: quote.quantityDays,
-      totalAmount: quote.totalAmount,
+      unitAmount: quote.billUnitAmount,
+      quantityDays: quote.chargeQuantity,
+      totalAmount: quote.billTotalAmount,
       rateType: quote.rateType,
       periodStart: input.startsAt,
       periodEnd: input.endsAt,
+      taxRatePercent: quote.taxRatePercent,
+      taxAmount: quote.extensionTaxAmount,
       createdBy: ctx.userId,
     })
+    if (extensionCharge?._id) billedChargeIds.push(String(extensionCharge._id))
+
+    if (!isZeroMoney(quote.additionalCharges)) {
+      const addonCharge = await insertCharge({
+        contractId: contract.id,
+        organizationId: contract.organizationId,
+        kind: CHARGE_KINDS.ADDON,
+        sourceId: `${extensionId}:additional`,
+        currency: quote.currency,
+        unitAmount: quote.billAdditionalAmount,
+        quantityDays: 1,
+        totalAmount: quote.billAdditionalAmount,
+        rateType: 'FIXED',
+        periodStart: input.startsAt,
+        periodEnd: input.endsAt,
+        taxRatePercent: quote.taxRatePercent,
+        taxAmount: quote.additionalTaxAmount,
+        createdBy: ctx.userId,
+      })
+      if (addonCharge?._id) billedChargeIds.push(String(addonCharge._id))
+    }
+
+    // Recurring contract add-ons / protection for the extension period (skip one-time delivery).
+    const { insertExtensionPeriodAddonCharges } = await import('./contract-charges.service.js')
+    const periodAddons = await insertExtensionPeriodAddonCharges({
+      contract,
+      rentalPeriod: quote.rentalPeriod,
+      units: quote.quantityDays,
+      extensionId,
+      startsAt: input.startsAt,
+      endsAt: input.endsAt,
+      actorUserId: ctx.userId,
+      taxRatePercent: quote.taxRatePercent,
+      amountContainsVat: quote.amountContainsVat,
+    })
+    billedChargeIds.push(...periodAddons.chargeIds)
+    quote.periodAddonsNet = periodAddons.netTotal
+    quote.periodAddonsTax = periodAddons.taxTotal
   } catch (error) {
     const code = (error as { code?: number }).code
     if (code !== 11000) throw error
   }
-  const saved = await transitionContract(contract.id, contract.organizationId, CONTRACT_STATUSES.ACTIVE, CONTRACT_STATUSES.ACTIVE, {
-    endsAt: input.endsAt,
-  })
+  const nextDetails = bumpContractTotalsForExtension(
+    (contract.details ?? {}) as Record<string, unknown>,
+    quote,
+  )
+  const saved = await transitionContract(
+    contract.id,
+    contract.organizationId,
+    CONTRACT_STATUSES.ACTIVE,
+    CONTRACT_STATUSES.ACTIVE,
+    {
+      endsAt: input.endsAt,
+      details: nextDetails,
+    },
+  )
   await audit(AUDIT_ACTIONS.CONTRACT_EXTEND, saved ?? contract, ctx.userId, meta, {
     contractNumber: contract.contractNumber,
     extensionId,
     startsAt: input.startsAt.toISOString(),
     endsAt: input.endsAt.toISOString(),
     renewalConsent: true,
+    rentalPeriod: quote.rentalPeriod,
+    additionalCharges: quote.additionalCharges,
+    addVat: quote.addVat,
+    amountContainsVat: quote.amountContainsVat,
+    grandTotal: nextDetails.grandTotal,
   })
-  const extendedContract = saved ?? contract
+  const extendedContract = saved ?? { ...contract, endsAt: input.endsAt, details: nextDetails }
+
+  let extensionInvoiceId: string | undefined
   try {
     const { ensureSupplementalInvoiceForContract } = await import('../finance/contract-invoice.service.js')
-    await ensureSupplementalInvoiceForContract(ctx, extendedContract, meta, { reason: 'extension' })
+    const invoiceResult = await ensureSupplementalInvoiceForContract(ctx, extendedContract, meta, {
+      reason: 'extension',
+      chargeIds: billedChargeIds.length ? billedChargeIds : undefined,
+      rentalStartsAt: input.startsAt,
+      rentalEndsAt: input.endsAt,
+    })
+    extensionInvoiceId = invoiceResult.invoiceId
   } catch {
     // Extension must succeed even if supplemental invoicing fails.
   }
+
+  try {
+    const {
+      generateContractPdfDocument,
+      generateExtensionInvoicePdfDocument,
+    } = await import('../pdf/operational-documents.service.js')
+    // Latest agreement in Contract documents; previous generations already live in history.
+    await generateContractPdfDocument(ctx, extendedContract, meta, { reason: 'extended' })
+    if (extensionInvoiceId) {
+      const { findInvoiceById } = await import('../../repositories/finance/finance.repository.js')
+      const invoice = await findInvoiceById(extensionInvoiceId)
+      if (invoice) {
+        // Distinct from the original tax invoice PDF.
+        await generateExtensionInvoicePdfDocument(ctx, extendedContract, invoice, meta, {
+          reason: 'extension',
+        })
+      }
+    }
+  } catch {
+    // Extension must succeed even if PDF generation fails.
+  }
+
   return detail(extendedContract)
+}
+
+/** Add extension rental + period add-ons + extras (+ VAT on that combined total) onto snapshot totals. */
+function bumpContractTotalsForExtension(
+  details: Record<string, unknown>,
+  quote: {
+    totalAmount: string
+    additionalCharges: string
+    billTotalAmount: string
+    billAdditionalAmount: string
+    extensionTaxAmount: string
+    additionalTaxAmount: string
+    periodAddonsNet?: string
+    periodAddonsTax?: string
+    addVat: boolean
+    amountContainsVat: boolean
+  },
+): Record<string, unknown> {
+  const next = { ...details }
+  const moneyLike = (value: unknown) => {
+    const raw = typeof value === 'string' ? value.replace(/,/g, '').trim() : ''
+    return /^-?\d+(\.\d+)?$/.test(raw) ? normalizeMoney(raw) : null
+  }
+
+  const addonsNet = normalizeMoney(String(quote.periodAddonsNet ?? '0'))
+  // VAT always applies to the combined extension total (rental + add-ons + additional).
+  const netIncrement = addMoney(
+    addMoney(quote.billTotalAmount, quote.billAdditionalAmount),
+    addonsNet,
+  )
+  let taxIncrement: string
+  let grandIncrement: string
+  if (quote.amountContainsVat) {
+    // Inclusive: recompute VAT on the combined gross so tax is never line-sliced only.
+    const grossIncrement = addMoney(
+      addMoney(quote.totalAmount, quote.additionalCharges),
+      // addonsNet was stored net after extract; rebuild approximate gross = net + tax
+      addMoney(addonsNet, normalizeMoney(String(quote.periodAddonsTax ?? '0'))),
+    )
+    const extracted = (() => {
+      const normalized = normalizeMoney(grossIncrement)
+      if (isZeroMoney(normalized)) return { net: '0.00', vat: '0.00' }
+      const [whole = '0', fraction = '00'] = normalized.replace(/^-/, '').split('.')
+      const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0').slice(0, 2))
+      const vatCents = (cents * 5n + 52n) / 105n
+      const netCents = cents - vatCents
+      const fmt = (value: bigint) => `${value / 100n}.${(value % 100n).toString().padStart(2, '0')}`
+      return { net: fmt(netCents), vat: fmt(vatCents) }
+    })()
+    taxIncrement = extracted.vat
+    grandIncrement = grossIncrement
+  } else if (quote.addVat) {
+    taxIncrement = percentOfMoney(netIncrement, '5.00')
+    grandIncrement = addMoney(netIncrement, taxIncrement)
+  } else {
+    taxIncrement = '0.00'
+    grandIncrement = netIncrement
+  }
+
+  const priorGrand = moneyLike(details.grandTotal)
+  if (priorGrand) next.grandTotal = addMoney(priorGrand, grandIncrement)
+  else next.grandTotal = grandIncrement
+
+  const priorNet = moneyLike(details.netAmount)
+  if (priorNet) next.netAmount = addMoney(priorNet, netIncrement)
+
+  const priorVat = moneyLike(details.vatAmount)
+  if (priorVat || !isZeroMoney(taxIncrement)) {
+    next.vatAmount = addMoney(priorVat ?? '0.00', taxIncrement)
+  }
+
+  const priorBalance = moneyLike(details.balanceDue)
+  if (priorBalance) next.balanceDue = addMoney(priorBalance, grandIncrement)
+
+  return next
+}
+
+/** Price an extension from the staff-entered unit amount × period units (not the original contract rate). */
+async function resolveExtensionQuote(
+  contract: ContractRecord,
+  _vehicleId: string,
+  input: ExtendContractBody,
+): Promise<{
+  currency: string
+  unitAmount: string
+  quantityDays: number
+  totalAmount: string
+  rateType: string
+  rentalPeriod: RentalPeriod
+  additionalCharges: string
+  addVat: boolean
+  amountContainsVat: boolean
+  taxRatePercent: string
+  billUnitAmount: string
+  billTotalAmount: string
+  billAdditionalAmount: string
+  chargeQuantity: number
+  extensionTaxAmount: string
+  additionalTaxAmount: string
+  periodAddonsNet: string
+  periodAddonsTax: string
+}> {
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  const rawPeriod = String(input.rentalPeriod ?? details.rentalPeriod ?? 'daily').toLowerCase()
+  const rentalPeriod: RentalPeriod =
+    rawPeriod === 'weekly' || rawPeriod === 'monthly' ? rawPeriod : 'daily'
+  const days = Math.max(1, Math.ceil((input.endsAt.getTime() - input.startsAt.getTime()) / (24 * 60 * 60 * 1000)))
+  const quantityDays = Math.max(1, periodUnits(days, rentalPeriod))
+  const additionalCharges = '0.00'
+  const amountContainsVat = input.amountContainsVat === true
+  const addVat = !amountContainsVat && input.addVat === true
+  const taxRatePercent = amountContainsVat || addVat ? '5.00' : '0.00'
+
+  const unitAmount = normalizeMoney(String(input.unitAmount ?? '0'))
+  if (unitAmount === '0.00') {
+    throw invalidField('unitAmount', 'Enter the unit amount for this extension.')
+  }
+  const currency = (contract.currency ?? DEFAULT_CURRENCY).toUpperCase()
+
+  const grossTotal = multiplyMoney(unitAmount, quantityDays)
+
+  // Inclusive: store net so exclusive invoice tax rebuilds the same gross.
+  // Add VAT / none: store entered amounts; invoice uses taxRatePercent.
+  const rentalBilled = amountContainsVat ? netFromInclusiveGross(grossTotal) : {
+    net: grossTotal,
+    vat: addVat ? percentOfMoney(grossTotal, '5.00') : '0.00',
+  }
+
+  // Inclusive nets may not divide evenly by period units — bill as a single line amount.
+  const chargeQuantity = amountContainsVat ? 1 : quantityDays
+  const billUnitAmount = amountContainsVat ? rentalBilled.net : unitAmount
+
+  return {
+    currency,
+    unitAmount,
+    quantityDays,
+    totalAmount: grossTotal,
+    rateType: rentalPeriod.toUpperCase(),
+    rentalPeriod,
+    additionalCharges,
+    addVat,
+    amountContainsVat,
+    taxRatePercent,
+    billUnitAmount,
+    billTotalAmount: rentalBilled.net,
+    billAdditionalAmount: '0.00',
+    chargeQuantity,
+    extensionTaxAmount: rentalBilled.vat,
+    additionalTaxAmount: '0.00',
+    periodAddonsNet: '0.00',
+    periodAddonsTax: '0.00',
+  }
+}
+
+/** Extract VAT from a VAT-inclusive gross (5/105), matching contract form amountContainsVat. */
+function netFromInclusiveGross(gross: string): { net: string; vat: string } {
+  const normalized = normalizeMoney(gross)
+  if (isZeroMoney(normalized)) return { net: '0.00', vat: '0.00' }
+  const [whole = '0', fraction = '00'] = normalized.replace(/^-/, '').split('.')
+  const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0').slice(0, 2))
+  // vat = round_half_up(cents * 5 / 105)
+  const vatCents = (cents * 5n + 52n) / 105n
+  const netCents = cents - vatCents
+  const fmt = (value: bigint) => `${value / 100n}.${(value % 100n).toString().padStart(2, '0')}`
+  return { net: fmt(netCents), vat: fmt(vatCents) }
 }
 
 export async function amendPricing(ctx: AccessContext, id: string, input: AmendPricingBody, meta: RequestMeta) {
@@ -2571,6 +2881,13 @@ export async function convertBookingToContract(ctx: AccessContext, bookingId: st
     const customer = await requireCustomer(ctx, booking.customerId, booking.organizationId, type)
     const vehicle = await requireVehicle(ctx, booking.vehicleId, booking.organizationId, type)
     const contractNumber = await allocateContractNumber(booking.organizationId)
+    const currency = (
+      booking.pricing?.currency ||
+      DEFAULT_CURRENCY
+    )
+      .toString()
+      .trim()
+      .toUpperCase() || DEFAULT_CURRENCY
     const contract = await insertContract({
       organizationId: booking.organizationId,
       legalEntityId: booking.legalEntityId,
@@ -2587,6 +2904,7 @@ export async function convertBookingToContract(ctx: AccessContext, bookingId: st
       currentVin: vehicle.vin,
       startsAt: booking.startsAt,
       endsAt: booking.endsAt,
+      currency,
       createdBy: ctx.userId,
     })
     const terms = await insertTerms({
@@ -2613,7 +2931,7 @@ export async function convertBookingToContract(ctx: AccessContext, bookingId: st
         organizationId: contract.organizationId,
         kind: CHARGE_KINDS.RENTAL,
         sourceId: contract.id,
-        currency: booking.pricing.currency,
+        currency: (booking.pricing.currency || currency || DEFAULT_CURRENCY).toUpperCase(),
         unitAmount: booking.pricing.unitAmount,
         quantityDays: booking.pricing.quantityDays,
         totalAmount: booking.pricing.totalAmount,

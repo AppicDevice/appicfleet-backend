@@ -13,7 +13,14 @@ export interface IContractAddon {
   liabilityKind: AddonLiabilityKind
   /** When true, enabling this extra also shows the protection plan picker. */
   includesProtection: boolean
+  /** @deprecated Prefer dailyFee — kept for older catalog rows. */
   defaultFee?: number
+  /** Unit fee when the contract rental period is daily. */
+  dailyFee?: number
+  /** Unit fee when the contract rental period is weekly. */
+  weeklyFee?: number
+  /** Unit fee when the contract rental period is monthly. */
+  monthlyFee?: number
   /**
    * Vehicle type names this add-on applies to (matches `vehicle.category`).
    * Empty / omitted = all vehicle types.

@@ -49,6 +49,9 @@ export type AddonResource = {
   liabilityKind: 'none' | 'waiver' | 'security_deposit'
   includesProtection: boolean
   defaultFee?: number
+  dailyFee?: number
+  weeklyFee?: number
+  monthlyFee?: number
   vehicleTypes: string[]
   showOnContract: boolean
   sortOrder: number
@@ -59,6 +62,7 @@ export type AddonResource = {
 }
 
 function toResource(addon: AddonRecord): AddonResource {
+  const dailyFee = addon.dailyFee ?? addon.defaultFee
   return {
     id: addon.id,
     organizationId: addon.organizationId,
@@ -69,7 +73,10 @@ function toResource(addon: AddonRecord): AddonResource {
     chargeType: toPublicEnum(addon.chargeType) as AddonResource['chargeType'],
     liabilityKind: toPublicEnum(addon.liabilityKind) as AddonResource['liabilityKind'],
     includesProtection: addon.includesProtection,
-    defaultFee: addon.defaultFee,
+    defaultFee: dailyFee,
+    dailyFee,
+    weeklyFee: addon.weeklyFee,
+    monthlyFee: addon.monthlyFee,
     vehicleTypes: addon.vehicleTypes,
     showOnContract: addon.showOnContract,
     sortOrder: addon.sortOrder,
@@ -205,7 +212,10 @@ export async function addAddon(
       liabilityKind,
       includesProtection:
         category === ADDON_CATEGORIES.EXTRA ? Boolean(input.includesProtection) : false,
-      defaultFee: input.defaultFee,
+      dailyFee: input.dailyFee ?? input.defaultFee,
+      weeklyFee: input.weeklyFee,
+      monthlyFee: input.monthlyFee,
+      defaultFee: input.dailyFee ?? input.defaultFee,
       vehicleTypes: input.vehicleTypes,
       showOnContract: input.showOnContract ?? true,
       sortOrder: input.sortOrder ?? 200,
@@ -259,7 +269,15 @@ export async function changeAddon(
     liabilityKind: input.liabilityKind ? liabilityKind : undefined,
     includesProtection:
       category === ADDON_CATEGORIES.EXTRA ? input.includesProtection : false,
-    defaultFee: input.defaultFee,
+    dailyFee: input.dailyFee !== undefined ? input.dailyFee : input.defaultFee,
+    weeklyFee: input.weeklyFee,
+    monthlyFee: input.monthlyFee,
+    defaultFee:
+      input.dailyFee !== undefined
+        ? input.dailyFee
+        : input.defaultFee !== undefined
+          ? input.defaultFee
+          : undefined,
     vehicleTypes: input.vehicleTypes,
     showOnContract: input.showOnContract,
     sortOrder: input.sortOrder,

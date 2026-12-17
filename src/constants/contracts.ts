@@ -28,6 +28,8 @@ export const CONTRACT_DOCUMENT_TYPES = {
   GENERATED_INVOICE: 'GENERATED_INVOICE',
   /** System-generated dual-vehicle PDF after a vehicle replacement (does not replace the contract PDF). */
   GENERATED_REPLACEMENT: 'GENERATED_REPLACEMENT',
+  /** System-generated PDF for an extension / supplement invoice (does not replace the original tax invoice). */
+  GENERATED_EXTENSION_INVOICE: 'GENERATED_EXTENSION_INVOICE',
 } as const
 export type ContractDocumentType = (typeof CONTRACT_DOCUMENT_TYPES)[keyof typeof CONTRACT_DOCUMENT_TYPES]
 

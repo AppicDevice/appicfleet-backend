@@ -19,6 +19,8 @@ import {
   type SettlementStatus,
 } from '../../constants/contracts.js'
 import { rethrowDatabaseError } from '../../exceptions/mongooseError.js'
+import { ContractDamage } from '../../models/contract-damage.model.js'
+import { ContractDocument } from '../../models/contract-document.model.js'
 import {
   Contract,
   ContractCharge,
@@ -1294,4 +1296,33 @@ export async function restoreContract(
     { new: true },
   ).lean()
   return doc ? toContract(doc as Persistable) : null
+}
+
+/**
+ * Hard-remove a contract that failed mid-create so no draft/orphan remains.
+ * Best-effort: callers should also release any vehicle assignment first.
+ */
+export async function purgeFailedContractCreate(
+  id: string,
+  organizationId: string,
+): Promise<void> {
+  const objectId = toObjectId(id)
+  const orgId = toObjectId(organizationId)
+  if (!objectId || !orgId) return
+  const filter = { contractId: objectId, organizationId: orgId }
+  await Promise.all([
+    ContractTermsVersion.deleteMany(filter),
+    ContractCharge.deleteMany(filter),
+    ContractStatusEvent.deleteMany(filter),
+    ContractSignature.deleteMany(filter),
+    ContractSettlement.deleteMany(filter),
+    ContractExtension.deleteMany(filter),
+    ContractReplacement.deleteMany(filter),
+    ContractHandover.deleteMany(filter),
+    ContractReturn.deleteMany(filter),
+    ContractPricingAmendment.deleteMany(filter),
+    ContractDocument.deleteMany(filter),
+    ContractDamage.deleteMany(filter),
+  ])
+  await Contract.deleteOne({ _id: objectId, organizationId: orgId })
 }

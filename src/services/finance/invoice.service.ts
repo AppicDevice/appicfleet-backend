@@ -28,6 +28,7 @@ import {
 } from '../../repositories/finance/finance.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
+import { normalizeMoney } from '../../utils/money.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
@@ -185,12 +186,16 @@ async function resolveLines(
       const sourceId = String(charge._id)
       const existing = await findInvoiceLineBySource(organizationId, INVOICE_LINE_SOURCES.CONTRACT_CHARGE, sourceId)
       if (existing) throw conflict('This contract charge is already on an invoice.')
+      const chargeTaxRate =
+        charge.taxRatePercent != null && String(charge.taxRatePercent).trim() !== ''
+          ? normalizeMoney(String(charge.taxRatePercent))
+          : DEFAULT_TAX_RATE
       resolved.push({
         description: `${toPublicEnum(String(charge.kind))} charge`,
         quantity: Number(charge.quantityDays),
         unitPrice: String(charge.unitAmount),
         discountAmount: '0.00',
-        taxRatePercent: DEFAULT_TAX_RATE,
+        taxRatePercent: chargeTaxRate,
         sourceType: INVOICE_LINE_SOURCES.CONTRACT_CHARGE,
         sourceId,
       })

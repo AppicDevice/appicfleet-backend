@@ -28,6 +28,9 @@ const contractAddonSchema = new Schema<IContractAddon>(
     },
     includesProtection: { type: Boolean, required: true, default: false },
     defaultFee: { type: Number, min: 0 },
+    dailyFee: { type: Number, min: 0 },
+    weeklyFee: { type: Number, min: 0 },
+    monthlyFee: { type: Number, min: 0 },
     vehicleTypes: {
       type: [String],
       default: undefined,
