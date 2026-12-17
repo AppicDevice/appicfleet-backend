@@ -128,17 +128,26 @@ export async function buildReplacementVehicleSections(input: {
     .filter((damage) => !damage.vehicleId || damage.vehicleId === currentId)
     .map(mapContractPdfDamage)
 
+  const previousPlate = String(latest.previousPlate || previous?.plateNumber || '—')
+  const currentPlate = String(
+    currentVehicle?.plateNumber ?? contract.currentPlate ?? '—',
+  )
+
   return [
     {
-      title: `Replaced vehicle · ${String(latest.previousPlate || previous?.plateNumber || '—')}`,
+      title: `Replaced vehicle · ${previousPlate}`,
+      titleEn: `Replaced vehicle · ${previousPlate}`,
+      titleAr: `المركبة المستبدلة · ${previousPlate}`,
       vehicle: buildContractPdfVehicle(previous, context, {
-        plate: String(latest.previousPlate || ''),
+        plate: previousPlate,
         name: previous ? `${previous.make} ${previous.model}` : undefined,
       }),
       damages: previousDamages,
     },
     {
-      title: `Current vehicle · ${currentVehicle?.plateNumber ?? contract.currentPlate ?? '—'}`,
+      title: `Current vehicle · ${currentPlate}`,
+      titleEn: `Replacement vehicle · ${currentPlate}`,
+      titleAr: `مركبة الاستبدال · ${currentPlate}`,
       vehicle: buildContractPdfVehicle(currentVehicle, context, {
         plate: contract.currentPlate,
         name: contract.currentVehicleName,

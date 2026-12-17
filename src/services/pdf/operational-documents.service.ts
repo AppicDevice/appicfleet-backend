@@ -627,6 +627,8 @@ export async function generateContractPdfDocument(
           vin: contract.currentVin,
         }),
         vehicleSections,
+        isReplacementDocument: asReplacementDocument,
+        // Same document shell as rental; only rental charge blocks are omitted.
         hideChargesAndTerms: asReplacementDocument,
         charges: asReplacementDocument
           ? []
@@ -866,7 +868,8 @@ export async function generateOperationalPdfsOnActivation(
 }
 
 /**
- * Staff-triggered refresh: regenerate rental agreement PDF and linked invoice PDF.
+ * Staff-triggered refresh: regenerate rental agreement PDF, latest replacement PDF
+ * (when a swap exists), and linked invoice PDF.
  */
 export async function regenerateContractOperationalDocuments(
   ctx: AccessContext,
@@ -879,6 +882,18 @@ export async function regenerateContractOperationalDocuments(
     contractDocumentId = document?.id
   } catch {
     // Soft-fail contract PDF.
+  }
+
+  try {
+    const replacements = await listReplacements(contract.id)
+    if (replacements.length > 0) {
+      await generateContractPdfDocument(ctx, contract, meta, {
+        reason: AGREEMENT_HISTORY_REASON_REPLACED,
+        asReplacementDocument: true,
+      })
+    }
+  } catch {
+    // Soft-fail replacement PDF.
   }
 
   let invoiceId: string | undefined

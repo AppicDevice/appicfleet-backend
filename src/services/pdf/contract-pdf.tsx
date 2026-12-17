@@ -744,6 +744,8 @@ export type ContractPdfVehicle = {
 
 export type ContractPdfVehicleSection = {
   title: string
+  titleEn?: string
+  titleAr?: string
   vehicle: ContractPdfVehicle
   damages?: ContractPdfDamage[]
 }
@@ -766,7 +768,10 @@ export type ContractPdfData = {
   damages?: ContractPdfDamage[]
   attachments?: ContractPdfAttachment[]
   hirerSignatureSrc?: string
+  /** When true, page 1 omits rental charges (replacement PDFs). */
   hideChargesAndTerms?: boolean
+  /** Replacement agreement uses the same shell with dual-vehicle content. */
+  isReplacementDocument?: boolean
 }
 
 const BASIC_TERMS = [
@@ -1038,6 +1043,48 @@ function chargeAmount(
   return hit ? `${hit.currency} ${hit.totalAmount}` : undefined
 }
 
+function vehicleMakeModel(vehicle: ContractPdfVehicle) {
+  return joinParts(vehicle.make, vehicle.model) || display(vehicle.label)
+}
+
+function vehicleTypeYear(vehicle: ContractPdfVehicle) {
+  return joinParts(vehicle.category, vehicle.year)
+}
+
+function VehicleDetailsFields({
+  vehicle,
+  data,
+  deposit,
+  currency,
+}: {
+  vehicle: ContractPdfVehicle
+  data: ContractPdfData
+  deposit?: string
+  currency: string
+}) {
+  return (
+    <View style={s.fieldGrid}>
+      <FieldCell en="Make / model" ar="الشركة / الطراز" value={vehicleMakeModel(vehicle)} />
+      <FieldCell en="Type / year" ar="النوع / السنة" value={vehicleTypeYear(vehicle)} />
+      <FieldCell en="Plate no." ar="رقم اللوحة" value={vehicle.plate} />
+      <FieldCell en="Colour" ar="اللون" value={vehicle.color} />
+      <FieldCell en="Rental basis" ar="أساس الإيجار" value={data.type} />
+      <FieldCell en="KM allowance" ar="بدل الكيلومترات" value={vehicle.kmLimit} />
+      <FieldCell
+        en="Excess mileage"
+        ar="المسافة الزائدة"
+        value={display(data.dailyRate) ? `${currency} / extra km` : ''}
+      />
+      <FieldCell
+        en="Insurance excess"
+        ar="تحمل التأمين"
+        value={display(deposit) ? deposit : ''}
+        lastRow
+      />
+    </View>
+  )
+}
+
 function ContractDetailsPage({
   branding,
   data,
@@ -1045,19 +1092,23 @@ function ContractDetailsPage({
   branding: PdfBranding
   data: ContractPdfData
 }) {
-  const { hirer, driver, vehicle } = data
+  const { hirer, driver } = data
   const charges = data.charges ?? []
   const summary = data.chargesSummary
   const currency = summary?.currency || data.currency || 'AED'
-  const showChargesAndTerms = !data.hideChargesAndTerms
+  const isReplacement = Boolean(data.isReplacementDocument)
+  const showChargesAndTerms = !data.hideChargesAndTerms && !isReplacement
+  const vehicleSections = data.vehicleSections ?? []
+  const replacedSection = isReplacement ? vehicleSections[0] : undefined
+  const currentSection = isReplacement ? vehicleSections[1] ?? vehicleSections[0] : undefined
+  const pageVehicle = currentSection?.vehicle ?? data.vehicle
+  const replacedVehicle = replacedSection?.vehicle
   const hasAdditional =
     Boolean(driver.additionalDriverSelected) || Boolean(display(driver.additionalName))
 
-  const makeModel = joinParts(vehicle.make, vehicle.model) || display(vehicle.label)
-  const typeYear = joinParts(vehicle.category, vehicle.year)
-  const startWhen = joinParts(vehicle.outDate || data.startsAt, vehicle.outTime)
-  const endWhen = joinParts(vehicle.inDate || data.endsAt, vehicle.inTime)
-  const fuelOut = display(vehicle.fuelPercent) ? `${display(vehicle.fuelPercent)}%` : ''
+  const startWhen = joinParts(pageVehicle.outDate || data.startsAt, pageVehicle.outTime)
+  const endWhen = joinParts(pageVehicle.inDate || data.endsAt, pageVehicle.inTime)
+  const fuelOut = display(pageVehicle.fuelPercent) ? `${display(pageVehicle.fuelPercent)}%` : ''
 
   const baseRental =
     chargeAmount(charges, (k) => k.includes('rental') || k.includes('base') || k.includes('lease')) ||
@@ -1075,21 +1126,41 @@ function ContractDetailsPage({
   const deposit = moneyLabel(currency, summary?.deposit || '0.00')
 
   const partyType = display(hirer.type)?.toUpperCase() || 'B2C'
+  const fromPlate = display(replacedVehicle?.plate) || '—'
+  const toPlate = display(pageVehicle.plate) || '—'
 
   return (
     <Page size="A4" style={contractPageStyle(branding)} wrap={false}>
       <PdfHeader branding={branding} />
       <View style={contentStyle(branding)}>
       <View style={s.titleRow}>
-        <Text style={s.titleEn}>Vehicle Rental Agreement</Text>
-        <Text style={s.titleAr}>عقد إيجار مركبة</Text>
+        <Text style={s.titleEn}>
+          {isReplacement ? 'Vehicle Replacement Agreement' : 'Vehicle Rental Agreement'}
+        </Text>
+        <Text style={s.titleAr}>
+          {isReplacement ? 'اتفاقية استبدال مركبة' : 'عقد إيجار مركبة'}
+        </Text>
       </View>
       <View style={s.metaRow}>
         <Text style={s.metaText}>
-          {partyType} · Issued: {display(data.startsAt) || '—'} · Ref: {data.contractNumber}
+          {isReplacement
+            ? `${partyType} · ${fromPlate} → ${toPlate} · Ref: ${data.contractNumber}`
+            : `${partyType} · Issued: ${display(data.startsAt) || '—'} · Ref: ${data.contractNumber}`}
         </Text>
         <Text style={s.metaText}>{data.status}</Text>
       </View>
+      {isReplacement ? (
+        <View style={s.noticeBox}>
+          <Text style={s.noticeEn}>
+            This appendix records the vehicle swap under the same rental agreement. Inspection
+            pages follow for the replaced and replacement vehicles.
+          </Text>
+          <Text style={s.noticeAr}>
+            يسجّل هذا الملحق استبدال المركبة ضمن نفس عقد الإيجار. تلي صفحات الفحص للمركبة
+            المستبدلة ومركبة الاستبدال.
+          </Text>
+        </View>
+      ) : null}
 
       <View style={s.twinRow}>
         <View style={s.half}>
@@ -1189,54 +1260,97 @@ function ContractDetailsPage({
         </View>
       </Section>
 
-      <Section en="Vehicle & Rental Details" ar="بيانات المركبة والإيجار">
-        <View style={s.fieldGrid}>
-          <FieldCell en="Make / model" ar="الشركة / الطراز" value={makeModel} />
-          <FieldCell en="Type / year" ar="النوع / السنة" value={typeYear} />
-          <FieldCell en="Plate no." ar="رقم اللوحة" value={vehicle.plate} />
-          <FieldCell en="Colour" ar="اللون" value={vehicle.color} />
-          <FieldCell en="Rental basis" ar="أساس الإيجار" value={data.type} />
-          <FieldCell en="KM allowance" ar="بدل الكيلومترات" value={vehicle.kmLimit} />
-          <FieldCell
-            en="Excess mileage"
-            ar="المسافة الزائدة"
-            value={display(data.dailyRate) ? `${currency} / extra km` : ''}
-          />
-          <FieldCell
-            en="Insurance excess"
-            ar="تحمل التأمين"
-            value={display(summary?.deposit) ? deposit : ''}
-            lastRow
-          />
+      {isReplacement && replacedVehicle ? (
+        <View style={s.twinRow}>
+          <View style={s.half}>
+            <SectionHead
+              en={replacedSection?.titleEn || 'Replaced vehicle'}
+              ar={replacedSection?.titleAr || 'المركبة المستبدلة'}
+            />
+            <VehicleDetailsFields
+              vehicle={replacedVehicle}
+              data={data}
+              deposit={deposit}
+              currency={currency}
+            />
+          </View>
+          <View style={s.half}>
+            <SectionHead
+              en={currentSection?.titleEn || 'Replacement vehicle'}
+              ar={currentSection?.titleAr || 'مركبة الاستبدال'}
+            />
+            <VehicleDetailsFields
+              vehicle={pageVehicle}
+              data={data}
+              deposit={deposit}
+              currency={currency}
+            />
+          </View>
         </View>
-      </Section>
+      ) : (
+        <Section en="Vehicle & Rental Details" ar="بيانات المركبة والإيجار">
+          <VehicleDetailsFields
+            vehicle={pageVehicle}
+            data={data}
+            deposit={display(summary?.deposit) ? deposit : ''}
+            currency={currency}
+          />
+        </Section>
+      )}
 
       <View style={s.twinRow}>
         <View style={s.half}>
           <SectionHead en="Handover / OUT" ar="التسليم / الخروج" />
           <View style={s.fieldGrid}>
             <FieldCell en="Start date & time" ar="تاريخ ووقت البدء" value={startWhen} full />
-            <FieldCell en="KM OUT" ar="عداد الخروج" value={vehicle.kmOut} />
+            <FieldCell en="KM OUT" ar="عداد الخروج" value={pageVehicle.kmOut} />
             <FieldCell en="Fuel OUT" ar="الوقود عند التسليم" value={fuelOut} />
-            <FieldCell en="Given by" ar="تم التسليم بواسطة" value={vehicle.givenBy} full lastRow />
+            <FieldCell en="Given by" ar="تم التسليم بواسطة" value={pageVehicle.givenBy} full lastRow />
           </View>
         </View>
         <View style={s.half}>
           <SectionHead en="Scheduled Return / IN" ar="الإرجاع المجدول / الدخول" />
           <View style={s.fieldGrid}>
             <FieldCell en="Due date & time" ar="تاريخ ووقت الاستحقاق" value={endWhen} full />
-            <FieldCell en="KM IN" ar="عداد الإرجاع" value={vehicle.kmIn} />
+            <FieldCell en="KM IN" ar="عداد الإرجاع" value={pageVehicle.kmIn} />
             <FieldCell en="Fuel IN" ar="الوقود عند الإرجاع" value="" />
             <FieldCell
               en="Received by"
               ar="تم الاستلام بواسطة"
-              value={vehicle.receivedBy}
+              value={pageVehicle.receivedBy}
               full
               lastRow
             />
           </View>
         </View>
       </View>
+
+      {isReplacement ? (
+        <View style={s.twinRow}>
+          <View style={s.half}>
+            <SectionHead en="Replacement Summary" ar="ملخص الاستبدال" />
+            <View style={s.fieldGrid}>
+              <FieldCell en="Agreement no." ar="رقم الاتفاقية" value={data.contractNumber} />
+              <FieldCell en="From plate" ar="من اللوحة" value={fromPlate} />
+              <FieldCell en="To plate" ar="إلى اللوحة" value={toPlate} />
+              <FieldCell en="Rental period" ar="فترة الإيجار" value={joinParts(data.startsAt, data.endsAt)} lastRow />
+            </View>
+          </View>
+          <View style={{ flex: 1 }}>
+            <View style={[s.section, { marginBottom: 0 }]}>
+              <SectionHead en="Basic Terms & Conditions" ar="الشروط والأحكام الأساسية" />
+              <View style={s.termsPreviewBody}>
+                {BASIC_TERMS.slice(0, 3).map((term) => (
+                  <View key={term.en} style={s.termsPreviewItem}>
+                    <Text style={s.termsPreviewEn}>{term.en}</Text>
+                    <Text style={s.termsPreviewAr}>{term.ar}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          </View>
+        </View>
+      ) : null}
 
       {showChargesAndTerms ? (
         <View style={s.twinRow}>
@@ -1485,15 +1599,15 @@ function ConditionAndDamagePage({
   damages: ContractPdfDamage[]
   vehicleSections?: ContractPdfVehicleSection[]
 }) {
-  const vehicle =
-    vehicleSections && vehicleSections.length > 0 ? vehicleSections[0]!.vehicle : data.vehicle
+  const activeSection =
+    vehicleSections && vehicleSections.length > 0 ? vehicleSections[0] : undefined
+  const vehicle = activeSection?.vehicle ?? data.vehicle
   // Prefer explicit section damages (replacement pages); otherwise use contract damages.
-  const sectionDamages =
-    vehicleSections && vehicleSections.length > 0
-      ? (vehicleSections[0]!.damages ?? [])
-      : damages.length
-        ? damages
-        : (data.damages ?? [])
+  const sectionDamages = activeSection
+    ? (activeSection.damages ?? [])
+    : damages.length
+      ? damages
+      : (data.damages ?? [])
   const outMarked = markedPartsForDirection(sectionDamages, 'out')
   const inMarked = markedPartsForDirection(sectionDamages, 'in')
   const outNotes = damageNotesFor(sectionDamages, 'out')
@@ -1503,6 +1617,8 @@ function ConditionAndDamagePage({
   const outWhen = joinParts(vehicle.outDate || data.startsAt, vehicle.outTime)
   const inWhen = joinParts(vehicle.inDate || data.endsAt, vehicle.inTime)
   const fuelOut = display(vehicle.fuelPercent) ? `${display(vehicle.fuelPercent)}%` : ''
+  const sectionTitleEn = activeSection?.titleEn || activeSection?.title
+  const sectionTitleAr = activeSection?.titleAr
 
   return (
     <Page size="A4" style={contractPageStyle(branding)} wrap={false}>
@@ -1513,7 +1629,9 @@ function ConditionAndDamagePage({
         <Text style={s.titleAr}>سجل فحص المركبة</Text>
       </View>
       <Text style={s.subtitle}>
-        Agreement appendix · Actual condition at handover and return
+        {sectionTitleEn
+          ? `${sectionTitleEn}${sectionTitleAr ? ` · ${sectionTitleAr}` : ''}`
+          : 'Agreement appendix · Actual condition at handover and return'}
       </Text>
 
       <Section en="Vehicle Identification" ar="بيانات المركبة">
@@ -1875,26 +1993,38 @@ export function ContractPdfDocument({
   branding: PdfBranding
   data: ContractPdfData
 }) {
-  const hasTerms = !data.hideChargesAndTerms
+  // Same shell for rental + replacement: details, inspection(s), terms, attachments.
   const damages = data.damages ?? []
   const attachments = data.attachments ?? []
   const vehicleSections = data.vehicleSections
+  const isReplacement = Boolean(data.isReplacementDocument)
 
   return (
     <Document>
       <ContractDetailsPage branding={branding} data={data} />
-      <ConditionAndDamagePage
-        branding={branding}
-        data={data}
-        damages={damages}
-        vehicleSections={vehicleSections}
-      />
-      <ExtraVehicleInspectionPages
-        branding={branding}
-        data={data}
-        vehicleSections={vehicleSections ?? []}
-      />
-      {hasTerms ? <TermsAndConditionsPage branding={branding} data={data} /> : null}
+      {isReplacement && vehicleSections && vehicleSections.length > 0 ? (
+        <>
+          <ConditionAndDamagePage
+            branding={branding}
+            data={data}
+            damages={vehicleSections[0]!.damages ?? []}
+            vehicleSections={[vehicleSections[0]!]}
+          />
+          <ExtraVehicleInspectionPages
+            branding={branding}
+            data={data}
+            vehicleSections={vehicleSections}
+          />
+        </>
+      ) : (
+        <ConditionAndDamagePage
+          branding={branding}
+          data={data}
+          damages={damages}
+          vehicleSections={vehicleSections}
+        />
+      )}
+      <TermsAndConditionsPage branding={branding} data={data} />
       {attachments.length ? (
         <AttachmentsPages branding={branding} data={data} attachments={attachments} />
       ) : null}
