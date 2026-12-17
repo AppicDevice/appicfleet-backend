@@ -39,14 +39,15 @@ function moneyTime(value?: Date | string | null): string | undefined {
 }
 
 export function mapContractPdfDamage(damage: ContractDamageRecord): ContractPdfDamage {
+  // DB stores UPPERCASE enums; PDF hotspots / direction filters need lowercase keys.
+  const directionKey = toPublicEnum(String(damage.direction || '').trim())
+  const partKey = toPublicEnum(String(damage.partType || '').trim())
   return {
-    direction: titleCase(toPublicEnum(damage.direction)) ?? toPublicEnum(damage.direction),
-    directionKey: toPublicEnum(damage.direction),
-    partType:
-      titleCase(toPublicEnum(damage.partType).replace(/_/g, ' ')) ??
-      toPublicEnum(damage.partType).replace(/_/g, ' '),
-    partKey: toPublicEnum(damage.partType),
-    description: damage.description,
+    direction: titleCase(directionKey) ?? directionKey,
+    directionKey,
+    partType: titleCase(partKey.replace(/_/g, ' ')) ?? partKey.replace(/_/g, ' '),
+    partKey,
+    description: String(damage.description || '').trim(),
   }
 }
 

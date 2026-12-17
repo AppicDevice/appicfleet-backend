@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import React from 'react'
-import { Document, Image, Page, StyleSheet, Text, View } from '@react-pdf/renderer'
+import { Circle, Document, Image, Page, Rect, StyleSheet, Svg, Text, View } from '@react-pdf/renderer'
 import {
   normalizeDamageDirection,
   normalizeDamagePartKey,
@@ -10,14 +10,24 @@ import {
   PDF_DAMAGE_VIEWBOX,
   type PdfDamagePartKey,
 } from './damage-hotspots.js'
+import { LETTERHEAD_CONTENT_BOTTOM } from './apply-letterhead.js'
 import {
-  PDF_CONTENT_INSET,
-  PdfFooter,
-  PdfHeader,
   contentStyle,
+  PDF_CONTENT_INSET,
+  PdfHeader,
   pageStyle,
 } from './document-shell.js'
+import { ensurePdfFonts, pdfArabicFamily, pdfBold, pdfFontFamily } from './pdf-fonts.js'
 import type { PdfBranding } from './pdf-branding.js'
+
+ensurePdfFonts()
+
+const FONT = pdfFontFamily()
+const BOLD = pdfBold().fontFamily
+const AR = pdfArabicFamily()
+const boldStyle = { fontFamily: BOLD }
+const arStyle = { fontFamily: AR }
+const arBoldStyle = { fontFamily: AR }
 
 const carMapPath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -28,447 +38,608 @@ const carMapSrc = fs.existsSync(carMapPath)
   : undefined
 
 const colors = {
-  navy: '#0B2C5A',
-  navySoft: '#163A6B',
-  row: '#D7E6F5',
-  rowAlt: '#EAF2FA',
-  line: '#B7CBE0',
-  ink: '#0B2C5A',
-  muted: '#4A6280',
+  navy: '#1A3B61',
+  navyDeep: '#0F2A48',
+  ink: '#1A3B61',
+  muted: '#5A6F86',
+  label: '#6B7C90',
+  line: '#D1DCE8',
+  lineSoft: '#E4ECF4',
+  wash: '#EEF4FA',
+  washAlt: '#F5F8FC',
   white: '#FFFFFF',
-  fuelTrack: '#C5D8EC',
-  fuelFill: '#2F6FED',
+  black: '#111827',
   damageMark: 'rgba(220, 38, 38, 0.48)',
   signatureLine: '#94A3B8',
 }
 
 const s = StyleSheet.create({
-  page: {
-    paddingTop: 0,
-    paddingBottom: 0,
-    paddingHorizontal: 0,
-    fontSize: 9,
-    fontFamily: 'Helvetica',
-    color: colors.ink,
-    backgroundColor: 'transparent',
-  },
-  content: {
-    paddingTop: 12,
-    paddingBottom: 64,
-    paddingHorizontal: PDF_CONTENT_INSET,
-  },
-  meta: {
+  pageExtras: {
     fontSize: 8,
+    fontFamily: FONT,
+    color: colors.black,
+    lineHeight: 1.25,
+  },
+  // —— Page chrome ——
+  titleRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-end',
+    marginBottom: 2,
+  },
+  titleEn: {
+    fontSize: 13,
+    ...boldStyle,
+    color: colors.navy,
+    lineHeight: 1.2,
+  },
+  titleAr: {
+    fontSize: 13,
+    ...arBoldStyle,
+    color: colors.navy,
+    textAlign: 'right',
+    lineHeight: 1.2,
+  },
+  subtitle: {
+    fontSize: 7,
+    fontFamily: FONT,
     color: colors.muted,
-    marginBottom: 6,
+    marginBottom: 5,
+    lineHeight: 1.25,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderBottomWidth: 0.6,
+    borderBottomColor: colors.line,
+    paddingBottom: 3,
+    marginBottom: 5,
+  },
+  metaText: {
+    fontSize: 7,
+    fontFamily: FONT,
+    color: colors.muted,
+    lineHeight: 1.25,
+  },
+  noticeBox: {
+    borderWidth: 0.6,
+    borderColor: colors.line,
+    backgroundColor: colors.wash,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+    marginBottom: 5,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  noticeEn: {
+    flex: 1,
+    fontSize: 6.5,
+    fontFamily: FONT,
+    color: colors.muted,
+    lineHeight: 1.3,
+  },
+  noticeAr: {
+    flex: 1,
+    fontSize: 6.5,
+    ...arStyle,
+    color: colors.muted,
+    textAlign: 'right',
+    lineHeight: 1.3,
+  },
+  // —— Section shell ——
+  section: {
+    borderWidth: 0.6,
+    borderColor: colors.line,
+    marginBottom: 4,
+  },
+  sectionHead: {
+    backgroundColor: colors.navy,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 3,
+    paddingHorizontal: 6,
+  },
+  sectionHeadText: {
+    fontSize: 7.5,
+    ...boldStyle,
+    color: colors.white,
+    lineHeight: 1.2,
+  },
+  sectionHeadAr: {
+    fontSize: 7.5,
+    ...arBoldStyle,
+    color: colors.white,
+    textAlign: 'right',
+    lineHeight: 1.2,
   },
   twinRow: {
     flexDirection: 'row',
-    gap: 10,
-    marginBottom: 8,
+    gap: 4,
+    marginBottom: 4,
   },
-  halfCard: {
-    width: '49%',
-  },
-  fullCard: {
-    width: '100%',
-    marginBottom: 8,
-  },
-  card: {
-    borderWidth: 1,
+  half: {
+    flex: 1,
+    borderWidth: 0.6,
     borderColor: colors.line,
-    borderRadius: 8,
-    overflow: 'hidden',
   },
-  header: {
-    backgroundColor: colors.navy,
-    paddingVertical: 7,
-    paddingHorizontal: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  headerIcon: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerIconText: {
-    fontSize: 7,
-    fontFamily: 'Helvetica-Bold',
-    color: colors.navy,
-  },
-  headerTitle: {
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontFamily: 'Helvetica-Bold',
-  },
-  body: {
-    backgroundColor: colors.row,
-  },
-  fieldRow: {
-    flexDirection: 'row',
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
-    minHeight: 22,
-  },
-  fieldRowLast: {
-    borderBottomWidth: 0,
-  },
-  fieldLabel: {
-    width: '38%',
-    paddingVertical: 5,
-    paddingHorizontal: 8,
-    fontSize: 8,
-    color: colors.muted,
-    borderRightWidth: 1,
-    borderRightColor: colors.line,
-  },
-  fieldValue: {
-    width: '62%',
-    paddingVertical: 5,
-    paddingHorizontal: 8,
-    fontSize: 9,
-    fontFamily: 'Helvetica-Bold',
-    color: colors.ink,
-  },
-  splitCell: {
-    width: '50%',
-    flexDirection: 'row',
-    borderRightWidth: 1,
-    borderRightColor: colors.line,
-  },
-  splitCellLast: {
-    borderRightWidth: 0,
-  },
-  splitLabel: {
-    width: '46%',
-    paddingVertical: 5,
-    paddingHorizontal: 6,
-    fontSize: 8,
-    color: colors.muted,
-    borderRightWidth: 1,
-    borderRightColor: colors.line,
-  },
-  splitValue: {
-    width: '54%',
-    paddingVertical: 5,
-    paddingHorizontal: 6,
-    fontSize: 9,
-    fontFamily: 'Helvetica-Bold',
-    color: colors.ink,
-  },
-  specsRow: {
-    flexDirection: 'row',
-    backgroundColor: colors.row,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
-    minHeight: 42,
-  },
-  specCell: {
-    flexGrow: 1,
-    flexBasis: 0,
-    paddingVertical: 6,
-    paddingHorizontal: 6,
-    borderRightWidth: 1,
-    borderRightColor: colors.line,
-    alignItems: 'center',
-  },
-  specCellLast: {
-    borderRightWidth: 0,
-  },
-  specLabel: {
-    fontSize: 7,
-    color: colors.muted,
-    marginBottom: 3,
-    textAlign: 'center',
-  },
-  specValue: {
-    fontSize: 9,
-    fontFamily: 'Helvetica-Bold',
-    color: colors.ink,
-    textAlign: 'center',
-  },
-  fuelTrack: {
-    width: '90%',
-    height: 8,
-    backgroundColor: colors.fuelTrack,
-    borderRadius: 4,
-    marginTop: 2,
-    overflow: 'hidden',
-  },
-  fuelFill: {
-    height: 8,
-    backgroundColor: colors.fuelFill,
-  },
-  fuelText: {
-    fontSize: 7,
-    color: colors.ink,
-    marginTop: 2,
-  },
-  tripRow: {
-    flexDirection: 'row',
-    gap: 8,
-    padding: 8,
-    backgroundColor: colors.rowAlt,
-  },
-  tripCard: {
-    width: '49%',
-    flexDirection: 'row',
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 6,
-    overflow: 'hidden',
-    backgroundColor: colors.row,
-  },
-  tripTab: {
-    width: 26,
-    backgroundColor: colors.navy,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 8,
-  },
-  tripTabChar: {
-    color: '#FFFFFF',
-    fontSize: 9,
-    fontFamily: 'Helvetica-Bold',
-    lineHeight: 1.15,
-    textAlign: 'center',
-  },
-  tripBody: {
-    flexGrow: 1,
-    paddingVertical: 5,
-    paddingHorizontal: 8,
-  },
-  tripLine: {
-    flexDirection: 'row',
-    marginBottom: 2,
-  },
-  tripLabel: {
-    width: 54,
-    fontSize: 8,
-    color: colors.muted,
-  },
-  tripValue: {
-    flexGrow: 1,
-    fontSize: 8,
-    fontFamily: 'Helvetica-Bold',
-    color: colors.ink,
-  },
-  chargeHeader: {
-    flexDirection: 'row',
-    backgroundColor: colors.navy,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
-  },
-  chargeHeaderText: {
-    color: '#FFFFFF',
-    fontSize: 8,
-    fontFamily: 'Helvetica-Bold',
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-  },
-  chargeRow: {
-    flexDirection: 'row',
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
-    backgroundColor: colors.row,
-    minHeight: 22,
-  },
-  chargeRowAlt: {
-    backgroundColor: colors.rowAlt,
-  },
-  chargeCell: {
-    paddingVertical: 5,
-    paddingHorizontal: 8,
-    fontSize: 8,
-    color: colors.ink,
-    borderRightWidth: 1,
-    borderRightColor: colors.line,
-  },
-  chargeCellLast: {
-    borderRightWidth: 0,
-  },
-  chargeCellBold: {
-    fontFamily: 'Helvetica-Bold',
-  },
-  colKind: { width: '34%' },
-  colDays: { width: '12%', textAlign: 'right' },
-  colUnit: { width: '27%', textAlign: 'right' },
-  colTotal: { width: '27%', textAlign: 'right' },
-  emptyText: {
-    padding: 10,
-    fontSize: 9,
-    color: colors.muted,
-    backgroundColor: colors.row,
-  },
-  termsBody: {
-    backgroundColor: colors.row,
-  },
-  termsParagraph: {
-    fontSize: 9,
-    lineHeight: 1.45,
-    color: colors.ink,
-    paddingVertical: 6,
-    paddingHorizontal: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
-  },
-  damageHeader: {
-    flexDirection: 'row',
-    backgroundColor: colors.navy,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
-  },
-  damageRow: {
-    flexDirection: 'row',
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
-    backgroundColor: colors.row,
-    minHeight: 22,
-  },
-  damageRowAlt: {
-    backgroundColor: colors.rowAlt,
-  },
-  colDirection: { width: '18%' },
-  colPart: { width: '28%' },
-  colDesc: { width: '54%' },
-  summaryBlock: {
-    borderTopWidth: 2,
-    borderTopColor: colors.navy,
-    backgroundColor: colors.rowAlt,
-  },
-  summaryRow: {
-    flexDirection: 'row',
-    borderBottomWidth: 1,
-    borderBottomColor: colors.line,
-    minHeight: 22,
-  },
-  summaryRowLast: {
-    borderBottomWidth: 0,
-  },
-  summaryRowStrong: {
-    backgroundColor: colors.row,
-  },
-  summaryLabel: {
-    width: '62%',
-    paddingVertical: 5,
-    paddingHorizontal: 8,
-    fontSize: 8,
-    color: colors.muted,
-    borderRightWidth: 1,
-    borderRightColor: colors.line,
-  },
-  summaryLabelStrong: {
-    fontFamily: 'Helvetica-Bold',
-    color: colors.ink,
-    fontSize: 9,
-  },
-  summaryValue: {
-    width: '38%',
-    paddingVertical: 5,
-    paddingHorizontal: 8,
-    fontSize: 9,
-    fontFamily: 'Helvetica-Bold',
-    color: colors.ink,
-    textAlign: 'right',
-  },
-  attachmentGrid: {
+  // —— Fields ——
+  fieldGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
-    padding: 8,
-    backgroundColor: colors.row,
   },
-  attachmentCard: {
-    width: '48%',
+  fieldCell: {
+    width: '50%',
+    borderBottomWidth: 0.4,
+    borderBottomColor: colors.lineSoft,
+    borderRightWidth: 0.4,
+    borderRightColor: colors.lineSoft,
+    paddingVertical: 2.5,
+    paddingHorizontal: 4,
+    minHeight: 18,
   },
-  attachmentLabel: {
-    fontSize: 8,
-    fontFamily: 'Helvetica-Bold',
-    marginBottom: 4,
-    color: colors.ink,
-  },
-  attachmentImage: {
+  fieldCellFull: {
     width: '100%',
-    maxHeight: 200,
-    objectFit: 'contain',
-    borderWidth: 1,
-    borderColor: colors.line,
+    borderBottomWidth: 0.4,
+    borderBottomColor: colors.lineSoft,
+    paddingVertical: 2.5,
+    paddingHorizontal: 4,
+    minHeight: 18,
   },
-  termsPreviewNote: {
-    fontSize: 8,
-    color: colors.muted,
-    paddingVertical: 6,
-    paddingHorizontal: 10,
-    fontFamily: 'Helvetica-Oblique',
+  fieldCellLastRow: {
+    borderBottomWidth: 0,
   },
-  conditionRow: {
+  biLabelRow: {
     flexDirection: 'row',
-    gap: 10,
-    marginBottom: 8,
     justifyContent: 'space-between',
+    marginBottom: 0.5,
   },
-  conditionHalf: {
-    width: '49%',
-    alignItems: 'center',
+  fieldLabelEn: {
+    fontSize: 6,
+    fontFamily: FONT,
+    color: colors.label,
+    lineHeight: 1.2,
   },
-  conditionTitle: {
-    fontSize: 11,
-    fontFamily: 'Helvetica-Bold',
-    color: colors.navy,
-    textAlign: 'center',
-    marginBottom: 4,
+  fieldLabelAr: {
+    fontSize: 6,
+    ...arStyle,
+    color: colors.label,
+    textAlign: 'right',
+    lineHeight: 1.2,
   },
-  conditionFrame: {
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 6,
-    overflow: 'hidden',
-    backgroundColor: colors.rowAlt,
-    position: 'relative',
-  },
-  conditionEmpty: {
-    padding: 16,
+  fieldValue: {
     fontSize: 8,
-    color: colors.muted,
-    textAlign: 'center',
+    ...boldStyle,
+    color: colors.black,
+    lineHeight: 1.2,
   },
+  // —— Table ——
+  tableHead: {
+    flexDirection: 'row',
+    backgroundColor: colors.wash,
+    borderBottomWidth: 0.4,
+    borderBottomColor: colors.line,
+  },
+  tableHeadCell: {
+    paddingVertical: 2,
+    paddingHorizontal: 3,
+  },
+  tableHeadEn: {
+    fontSize: 6,
+    ...boldStyle,
+    color: colors.navy,
+    lineHeight: 1.2,
+  },
+  tableHeadAr: {
+    fontSize: 6,
+    ...arStyle,
+    color: colors.muted,
+    textAlign: 'right',
+    lineHeight: 1.2,
+  },
+  tableRow: {
+    flexDirection: 'row',
+    borderBottomWidth: 0.4,
+    borderBottomColor: colors.lineSoft,
+    minHeight: 14,
+  },
+  tableRowAlt: {
+    backgroundColor: colors.washAlt,
+  },
+  tableCell: {
+    paddingVertical: 2,
+    paddingHorizontal: 3,
+    fontSize: 7,
+    fontFamily: FONT,
+    color: colors.black,
+    lineHeight: 1.2,
+  },
+  disclaimer: {
+    backgroundColor: colors.wash,
+    paddingVertical: 2.5,
+    paddingHorizontal: 5,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  disclaimerText: {
+    flex: 1,
+    fontSize: 6,
+    fontFamily: FONT,
+    color: colors.muted,
+    lineHeight: 1.25,
+  },
+  disclaimerAr: {
+    flex: 1,
+    fontSize: 6,
+    ...arStyle,
+    color: colors.muted,
+    textAlign: 'right',
+    lineHeight: 1.25,
+  },
+  // —— Charges ——
+  chargeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 2.5,
+    paddingHorizontal: 5,
+    borderBottomWidth: 0.4,
+    borderBottomColor: colors.lineSoft,
+  },
+  chargeLabel: {
+    flex: 1,
+    paddingRight: 6,
+  },
+  chargeLabelEn: {
+    fontSize: 7,
+    fontFamily: FONT,
+    color: colors.ink,
+    lineHeight: 1.2,
+  },
+  chargeLabelAr: {
+    fontSize: 6,
+    ...arStyle,
+    color: colors.muted,
+    lineHeight: 1.15,
+  },
+  chargeValue: {
+    fontSize: 7.5,
+    ...boldStyle,
+    color: colors.black,
+    width: 78,
+    textAlign: 'right',
+    lineHeight: 1.2,
+  },
+  chargeGrand: {
+    backgroundColor: colors.navy,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 3.5,
+    paddingHorizontal: 5,
+  },
+  chargeGrandLabel: {
+    flex: 1,
+    paddingRight: 6,
+  },
+  chargeGrandText: {
+    fontSize: 7.5,
+    ...boldStyle,
+    color: colors.white,
+    lineHeight: 1.2,
+  },
+  chargeGrandTextAr: {
+    fontSize: 6,
+    ...arBoldStyle,
+    color: colors.white,
+    lineHeight: 1.15,
+  },
+  chargeGrandValue: {
+    fontSize: 8,
+    ...boldStyle,
+    color: colors.white,
+    width: 78,
+    textAlign: 'right',
+    lineHeight: 1.2,
+  },
+  // —— Terms preview (page 1) ——
+  termsPreviewBody: {
+    paddingVertical: 3,
+    paddingHorizontal: 5,
+  },
+  termsPreviewItem: {
+    marginBottom: 2,
+  },
+  termsPreviewEn: {
+    fontSize: 6,
+    fontFamily: FONT,
+    color: colors.black,
+    lineHeight: 1.25,
+  },
+  termsPreviewAr: {
+    fontSize: 5.5,
+    ...arStyle,
+    color: colors.muted,
+    textAlign: 'right',
+    lineHeight: 1.2,
+  },
+  // —— Signatures (pinned just above page footer) ——
   signatureRow: {
+    position: 'absolute',
+    left: PDF_CONTENT_INSET,
+    right: PDF_CONTENT_INSET,
     flexDirection: 'row',
     gap: 12,
-    marginTop: 8,
-    marginBottom: 0,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: colors.line,
   },
   signatureBlock: {
-    width: '32%',
+    flex: 1,
     alignItems: 'center',
   },
   signatureLine: {
     width: '100%',
-    borderBottomWidth: 1,
+    borderBottomWidth: 0.6,
     borderBottomColor: colors.signatureLine,
-    borderStyle: 'dashed',
-    marginBottom: 6,
-    minHeight: 32,
+    height: 14,
+    marginBottom: 2,
   },
   signatureImage: {
-    width: '100%',
-    height: 42,
+    width: 64,
+    height: 16,
     objectFit: 'contain',
-    marginBottom: 6,
+    marginBottom: 1,
   },
-  signatureLabel: {
-    fontSize: 9,
-    fontFamily: 'Helvetica-Bold',
-    color: colors.ink,
+  signatureLabelEn: {
+    fontSize: 7,
+    ...boldStyle,
+    color: colors.navy,
     textAlign: 'center',
+    lineHeight: 1.15,
+  },
+  signatureLabelAr: {
+    fontSize: 6,
+    ...arStyle,
+    color: colors.muted,
+    textAlign: 'center',
+    marginTop: 0.5,
+    lineHeight: 1.1,
+  },
+  // —— Inspection page ——
+  inspectTwin: {
+    flexDirection: 'row',
+  },
+  inspectCol: {
+    flex: 1,
+    borderRightWidth: 0.5,
+    borderRightColor: colors.line,
+  },
+  inspectColLast: {
+    borderRightWidth: 0,
+  },
+  inspectMetaGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  inspectMetaCell: {
+    width: '50%',
+    borderBottomWidth: 0.5,
+    borderBottomColor: colors.lineSoft,
+    borderRightWidth: 0.5,
+    borderRightColor: colors.lineSoft,
+    paddingVertical: 3,
+    paddingHorizontal: 5,
+    minHeight: 20,
+  },
+  mapWrap: {
+    alignItems: 'center',
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+    backgroundColor: colors.washAlt,
+  },
+  notesBox: {
+    marginHorizontal: 5,
+    marginBottom: 5,
+    borderWidth: 0.5,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+    padding: 5,
+    minHeight: 28,
+  },
+  notesLabel: {
+    fontSize: 6,
+    color: colors.label,
+    marginBottom: 4,
+  },
+  notesLine: {
+    borderBottomWidth: 0.4,
+    borderBottomColor: colors.lineSoft,
+    height: 10,
+    marginBottom: 2,
+  },
+  legendBar: {
+    backgroundColor: colors.wash,
+    paddingVertical: 3,
+    paddingHorizontal: 6,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 4,
+  },
+  legendItem: {
+    fontSize: 7,
+    fontFamily: FONT,
+    color: colors.muted,
+    lineHeight: 1.35,
+  },
+  checklistHead: {
+    flexDirection: 'row',
+    backgroundColor: colors.wash,
+    borderBottomWidth: 0.5,
+    borderBottomColor: colors.line,
+  },
+  checklistHeadCell: {
+    paddingVertical: 3,
+    paddingHorizontal: 4,
+    justifyContent: 'center',
+  },
+  checklistRow: {
+    flexDirection: 'row',
+    borderBottomWidth: 0.5,
+    borderBottomColor: colors.lineSoft,
+    minHeight: 18,
+    alignItems: 'stretch',
+  },
+  checklistCell: {
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+    fontSize: 7.5,
+    fontFamily: FONT,
+    color: colors.black,
+    lineHeight: 1.3,
+  },
+  checklistItemCell: {
+    width: '38%',
+    paddingVertical: 4,
+    paddingHorizontal: 5,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 4,
+  },
+  checklistItemEn: {
+    flex: 1,
+    fontSize: 7.5,
+    ...boldStyle,
+    color: colors.navy,
+    lineHeight: 1.3,
+  },
+  checklistItemAr: {
+    flexShrink: 1,
+    maxWidth: '48%',
+    fontSize: 7,
+    ...arStyle,
+    color: colors.muted,
+    textAlign: 'right',
+    lineHeight: 1.3,
+  },
+  checklistStatusCell: {
+    width: '16%',
+    paddingVertical: 4,
+    paddingHorizontal: 3,
+    fontSize: 7.5,
+    fontFamily: FONT,
+    color: colors.black,
+    textAlign: 'center',
+    lineHeight: 1.3,
+  },
+  checklistRemarksCell: {
+    width: '30%',
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+    fontSize: 7,
+    fontFamily: FONT,
+    color: colors.black,
+    lineHeight: 1.3,
+  },
+  // —— Terms page ——
+  termsColHead: {
+    backgroundColor: colors.navy,
+    flexDirection: 'row',
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+  },
+  termsColHeadText: {
+    flex: 1,
+    fontSize: 8,
+    ...boldStyle,
+    color: colors.white,
+    lineHeight: 1.35,
+  },
+  termsColHeadAr: {
+    flex: 1,
+    fontSize: 8,
+    ...arBoldStyle,
+    color: colors.white,
+    textAlign: 'right',
+    lineHeight: 1.35,
+  },
+  termsClauseRow: {
+    flexDirection: 'row',
+    borderBottomWidth: 0.5,
+    borderBottomColor: colors.line,
+    borderLeftWidth: 0.75,
+    borderRightWidth: 0.75,
+    borderColor: colors.line,
+  },
+  termsClauseCell: {
+    flex: 1,
+    paddingVertical: 6,
+    paddingHorizontal: 7,
+  },
+  termsClauseCellBorder: {
+    borderRightWidth: 0.5,
+    borderRightColor: colors.line,
+  },
+  termsClauseTitle: {
+    fontSize: 8,
+    ...boldStyle,
+    color: colors.navy,
+    marginBottom: 2,
+    lineHeight: 1.35,
+  },
+  termsClauseTitleAr: {
+    fontSize: 8,
+    ...arBoldStyle,
+    color: colors.navy,
+    textAlign: 'right',
+    marginBottom: 2,
+    lineHeight: 1.35,
+  },
+  termsClauseBody: {
+    fontSize: 7,
+    fontFamily: FONT,
+    color: colors.black,
+    lineHeight: 1.45,
+  },
+  termsClauseBodyAr: {
+    fontSize: 7,
+    ...arStyle,
+    color: colors.black,
+    textAlign: 'right',
+    lineHeight: 1.45,
+  },
+  // —— Attachments ——
+  attachmentGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    padding: 6,
+    gap: 6,
+  },
+  attachmentCard: {
+    width: '48.5%',
+    borderWidth: 0.5,
+    borderColor: colors.line,
+    padding: 5,
+  },
+  attachmentLabel: {
+    fontSize: 8,
+    ...boldStyle,
+    color: colors.navy,
+    marginBottom: 4,
+    lineHeight: 1.35,
+  },
+  attachmentImage: {
+    width: '100%',
+    height: 160,
+    objectFit: 'contain',
+    backgroundColor: colors.washAlt,
+  },
+  emptyText: {
+    fontSize: 8,
+    fontFamily: FONT,
+    color: colors.muted,
+    padding: 6,
+    lineHeight: 1.3,
   },
 })
 
@@ -497,10 +668,8 @@ export type ContractPdfChargesSummary = {
 
 export type ContractPdfDamage = {
   direction: string
-  /** Raw enum key: in | out */
   directionKey?: string
   partType: string
-  /** Raw enum key: front_bumper, door_fl, … */
   partKey?: string
   description: string
 }
@@ -573,7 +742,6 @@ export type ContractPdfVehicle = {
   receivedBy?: string
 }
 
-/** One vehicle block on replacement / multi-vehicle agreements. */
 export type ContractPdfVehicleSection = {
   title: string
   vehicle: ContractPdfVehicle
@@ -592,241 +760,161 @@ export type ContractPdfData = {
   hirer: ContractPdfParty
   driver: ContractPdfDriver
   vehicle: ContractPdfVehicle
-  /** When set (e.g. after replace), page 1/2 render each vehicle with its damages. */
   vehicleSections?: ContractPdfVehicleSection[]
   charges?: ContractPdfCharge[]
   chargesSummary?: ContractPdfChargesSummary
   damages?: ContractPdfDamage[]
   attachments?: ContractPdfAttachment[]
   hirerSignatureSrc?: string
-  /** Replacement agreement: omit Charges Details and Terms sections. */
   hideChargesAndTerms?: boolean
 }
+
+const BASIC_TERMS = [
+  {
+    en: '1. Only listed, eligible drivers may operate the vehicle.',
+    ar: '١. يُسمح فقط للسائقين المدرجين والمؤهلين بقيادة المركبة.',
+  },
+  {
+    en: '2. The hirer is responsible for tolls, fines, and fuel top-up.',
+    ar: '٢. يتحمل المستأجر رسوم الطرق والغرامات وتعبئة الوقود.',
+  },
+  {
+    en: '3. Insurance excess and damage rules apply as configured.',
+    ar: '٣. تُطبق قواعد تحمل التأمين والأضرار حسب الإعدادات.',
+  },
+  {
+    en: '4. Late return fees apply after the scheduled due time.',
+    ar: '٤. تُفرض رسوم التأخير بعد الموعد المحدد للإرجاع.',
+  },
+  {
+    en: '5. Full terms continue on the following pages.',
+    ar: '٥. تُستكمل الشروط الكاملة في الصفحات التالية.',
+  },
+] as const
+
+const FULL_TERMS = [
+  {
+    titleEn: '1. Driver eligibility & authorization',
+    bodyEn:
+      'Only drivers named on this agreement who hold a valid licence may drive. The hirer remains responsible for all authorized and unauthorized use during the rental period.',
+    titleAr: '١. أهلية السائق والتفويض',
+    bodyAr:
+      'يُسمح بالقيادة فقط للسائقين المدرجين في هذا العقد والحاصلين على رخصة سارية. يبقى المستأجر مسؤولاً عن كل استخدام مصرح أو غير مصرح خلال فترة الإيجار.',
+  },
+  {
+    titleEn: '2. Rental period & extensions',
+    bodyEn:
+      'The rental starts and ends at the times stated. Extensions require prior approval and may attract additional charges at the prevailing rate.',
+    titleAr: '٢. فترة الإيجار والتمديد',
+    bodyAr:
+      'تبدأ فترة الإيجار وتنتهي في الأوقات المحددة. يتطلب التمديد موافقة مسبقة وقد تُفرض رسوم إضافية بالأسعار السارية.',
+  },
+  {
+    titleEn: '3. Charges, deposits & payment',
+    bodyEn:
+      'All rental charges, deposits, and optional services are due as shown. Unpaid balances may be recovered from the deposit or charged to the payment method on file.',
+    titleAr: '٣. الرسوم والودائع والدفع',
+    bodyAr:
+      'تستحق جميع رسوم الإيجار والودائع والخدمات الاختيارية كما هو موضح. يمكن استرداد الأرصدة غير المدفوعة من الوديعة أو تحميلها على وسيلة الدفع المسجلة.',
+  },
+  {
+    titleEn: '4. Mileage, fuel, tolls & violations',
+    bodyEn:
+      'Excess mileage, fuel shortfalls, tolls, and traffic violations are charged to the hirer. Evidence of charges may be provided after the rental ends.',
+    titleAr: '٤. المسافة والوقود ورسوم الطرق والمخالفات',
+    bodyAr:
+      'تُحمّل على المستأجر المسافة الزائدة ونقص الوقود ورسوم الطرق والمخالفات المرورية. قد تُقدَّم أدلة الرسوم بعد انتهاء الإيجار.',
+  },
+  {
+    titleEn: '5. Insurance, accidents & damage',
+    bodyEn:
+      'Standard cover applies subject to excess. Accidents must be reported immediately. The hirer is liable for damage outside cover or caused by misuse.',
+    titleAr: '٥. التأمين والحوادث والأضرار',
+    bodyAr:
+      'يسري التأمين الأساسي مع التحمل المحدد. يجب الإبلاغ عن الحوادث فوراً. يتحمل المستأجر الأضرار خارج التغطية أو الناتجة عن سوء الاستخدام.',
+  },
+  {
+    titleEn: '6. Permitted vehicle use',
+    bodyEn:
+      'The vehicle may only be used for lawful purposes within permitted territory. Off-road use, racing, sub-hire, and carrying hazardous goods are prohibited.',
+    titleAr: '٦. الاستخدام المسموح للمركبة',
+    bodyAr:
+      'يُسمح باستخدام المركبة للأغراض المشروعة ضمن النطاق المسموح فقط. يُحظر الاستخدام خارج الطرق والسباق وإعادة التأجير ونقل المواد الخطرة.',
+  },
+  {
+    titleEn: '7. Return, condition & late charges',
+    bodyEn:
+      'Return the vehicle on time with the agreed fuel level and all accessories. Late returns and condition differences may incur additional fees.',
+    titleAr: '٧. الإرجاع والحالة ورسوم التأخير',
+    bodyAr:
+      'أعد المركبة في الموعد بمستوى الوقود المتفق عليه وجميع الملحقات. قد تُفرض رسوم إضافية على التأخير واختلاف الحالة.',
+  },
+  {
+    titleEn: '8. Post-rental settlement & disputes',
+    bodyEn:
+      'Final settlement may include post-rental adjustments for damage, tolls, or fines. Disputes should be raised promptly with supporting evidence.',
+    titleAr: '٨. التسوية بعد الإيجار والنزاعات',
+    bodyAr:
+      'قد تشمل التسوية النهائية تعديلات بعد الإيجار للأضرار أو الرسوم أو الغرامات. يُفضَّل رفع النزاعات سريعاً مع الأدلة الداعمة.',
+  },
+] as const
+
+const CHECKLIST_ITEMS: Array<{
+  en: string
+  ar: string
+  parts: PdfDamagePartKey[]
+}> = [
+  {
+    en: 'Body & paint',
+    ar: 'الهيكل والطلاء',
+    parts: [
+      'front_bumper',
+      'rear_bumper',
+      'bonnet',
+      'boot',
+      'roof',
+      'door_fl',
+      'door_fr',
+      'door_rl',
+      'door_rr',
+      'wing_fl',
+      'wing_fr',
+      'wing_rl',
+      'wing_rr',
+    ],
+  },
+  {
+    en: 'Tyres & rims',
+    ar: 'الإطارات والجنوط',
+    parts: ['cap_fl', 'cap_fr', 'cap_rl', 'cap_rr'],
+  },
+  {
+    en: 'Glass & lights',
+    ar: 'الزجاج والأنوار',
+    parts: [
+      'windscreen_front',
+      'windscreen_rear',
+      'headlight_l',
+      'headlight_r',
+      'taillight_l',
+      'taillight_r',
+    ],
+  },
+  {
+    en: 'Interior & cleanliness',
+    ar: 'المقصورة والنظافة',
+    parts: ['spare_kit'],
+  },
+  {
+    en: 'Keys, documents & accessories',
+    ar: 'المفاتيح والوثائق والملحقات',
+    parts: [],
+  },
+]
 
 function display(value?: string) {
   const trimmed = value?.trim()
   return trimmed && trimmed !== '—' ? trimmed : ''
-}
-
-function HeaderIcon({ mark }: { mark: string }) {
-  return (
-    <View style={s.headerIcon}>
-      <Text style={s.headerIconText}>{mark}</Text>
-    </View>
-  )
-}
-
-function CardHeader({ title, mark }: { title: string; mark: string }) {
-  return (
-    <View style={s.header}>
-      <HeaderIcon mark={mark} />
-      <Text style={s.headerTitle}>{title}</Text>
-    </View>
-  )
-}
-
-function FieldRow({
-  label,
-  value,
-  last = false,
-}: {
-  label: string
-  value?: string
-  last?: boolean
-}) {
-  return (
-    <View style={[s.fieldRow, last ? s.fieldRowLast : {}]}>
-      <Text style={s.fieldLabel}>{label}</Text>
-      <Text style={s.fieldValue}>{display(value)}</Text>
-    </View>
-  )
-}
-
-function SplitRow({
-  leftLabel,
-  leftValue,
-  rightLabel,
-  rightValue,
-  last = false,
-}: {
-  leftLabel: string
-  leftValue?: string
-  rightLabel: string
-  rightValue?: string
-  last?: boolean
-}) {
-  return (
-    <View style={[s.fieldRow, last ? s.fieldRowLast : {}]}>
-      <View style={s.splitCell}>
-        <Text style={s.splitLabel}>{leftLabel}</Text>
-        <Text style={s.splitValue}>{display(leftValue)}</Text>
-      </View>
-      <View style={[s.splitCell, s.splitCellLast]}>
-        <Text style={s.splitLabel}>{rightLabel}</Text>
-        <Text style={s.splitValue}>{display(rightValue)}</Text>
-      </View>
-    </View>
-  )
-}
-
-function DetailCard({
-  title,
-  mark,
-  children,
-  style,
-}: {
-  title: string
-  mark: string
-  children: React.ReactNode
-  style?: object
-}) {
-  return (
-    <View style={[s.card, style]}>
-      <CardHeader title={title} mark={mark} />
-      <View style={s.body}>{children}</View>
-    </View>
-  )
-}
-
-function VehicleDetailsBody({
-  vehicle,
-  compact = false,
-}: {
-  vehicle: ContractPdfVehicle
-  compact?: boolean
-}) {
-  if (compact) {
-    return (
-      <>
-        <FieldRow label="Vehicle Type" value={vehicle.category} />
-        <FieldRow label="Plate No." value={vehicle.plate} />
-        <FieldRow label="Model" value={vehicle.model || vehicle.label} />
-        <FieldRow label="KM Limit" value={vehicle.kmLimit} />
-        <FieldRow
-          label="OUT"
-          value={[vehicle.outDate, vehicle.outTime, vehicle.kmOut ? `${vehicle.kmOut} km` : '']
-            .filter(Boolean)
-            .join(' · ')}
-        />
-        <FieldRow
-          label="IN"
-          value={[vehicle.inDate, vehicle.inTime, vehicle.kmIn ? `${vehicle.kmIn} km` : '']
-            .filter(Boolean)
-            .join(' · ')}
-          last
-        />
-      </>
-    )
-  }
-
-  return (
-    <>
-      <View style={s.specsRow}>
-        <View style={s.specCell}>
-          <Text style={s.specLabel}>Vehicle Type</Text>
-          <Text style={s.specValue}>{display(vehicle.category)}</Text>
-        </View>
-        <View style={s.specCell}>
-          <Text style={s.specLabel}>Plate No.</Text>
-          <Text style={s.specValue}>{display(vehicle.plate)}</Text>
-        </View>
-        <View style={s.specCell}>
-          <Text style={s.specLabel}>KM Limit</Text>
-          <Text style={s.specValue}>{display(vehicle.kmLimit)}</Text>
-        </View>
-        <View style={s.specCell}>
-          <Text style={s.specLabel}>Model</Text>
-          <Text style={s.specValue}>{display(vehicle.model)}</Text>
-        </View>
-        <View style={[s.specCell, s.specCellLast]}>
-          <Text style={s.specLabel}>Fuel</Text>
-          <FuelMeter percent={vehicle.fuelPercent} />
-        </View>
-      </View>
-
-      <View style={s.tripRow}>
-        <TripCard
-          title="OUT"
-          date={vehicle.outDate}
-          time={vehicle.outTime}
-          kmLabel="KM Out:"
-          kmValue={vehicle.kmOut}
-          personLabel="Given By:"
-          personValue={vehicle.givenBy}
-        />
-        <TripCard
-          title="IN"
-          date={vehicle.inDate}
-          time={vehicle.inTime}
-          kmLabel="KM In:"
-          kmValue={vehicle.kmIn}
-          personLabel="Rec By:"
-          personValue={vehicle.receivedBy}
-        />
-      </View>
-    </>
-  )
-}
-
-function TripCard({
-  title,
-  date,
-  time,
-  kmLabel,
-  kmValue,
-  personLabel,
-  personValue,
-}: {
-  title: string
-  date?: string
-  time?: string
-  kmLabel: string
-  kmValue?: string
-  personLabel: string
-  personValue?: string
-}) {
-  return (
-    <View style={s.tripCard}>
-      <View style={s.tripTab}>
-        {title.split('').map((char, index) => (
-          <Text key={`${title}-${index}`} style={s.tripTabChar}>
-            {char}
-          </Text>
-        ))}
-      </View>
-      <View style={s.tripBody}>
-        <View style={s.tripLine}>
-          <Text style={s.tripLabel}>Date:</Text>
-          <Text style={s.tripValue}>{display(date)}</Text>
-        </View>
-        <View style={s.tripLine}>
-          <Text style={s.tripLabel}>Time:</Text>
-          <Text style={s.tripValue}>{display(time)}</Text>
-        </View>
-        <View style={s.tripLine}>
-          <Text style={s.tripLabel}>{kmLabel}</Text>
-          <Text style={s.tripValue}>{display(kmValue)}</Text>
-        </View>
-        <View style={s.tripLine}>
-          <Text style={s.tripLabel}>{personLabel}</Text>
-          <Text style={s.tripValue}>{display(personValue)}</Text>
-        </View>
-      </View>
-    </View>
-  )
-}
-
-function FuelMeter({ percent }: { percent?: string }) {
-  const raw = Number(percent)
-  const value = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : 0
-  return (
-    <View style={{ alignItems: 'center', width: '100%' }}>
-      <View style={s.fuelTrack}>
-        <View style={[s.fuelFill, { width: `${value}%` }]} />
-      </View>
-      <Text style={s.fuelText}>{percent ? `${value}%` : ''}</Text>
-    </View>
-  )
 }
 
 function moneyLabel(currency: string | undefined, amount: string | undefined) {
@@ -835,204 +923,785 @@ function moneyLabel(currency: string | undefined, amount: string | undefined) {
   return currency ? `${currency} ${value}` : value
 }
 
-function SummaryRow({
-  label,
-  value,
-  strong = false,
-  last = false,
-}: {
-  label: string
-  value?: string
-  strong?: boolean
-  last?: boolean
-}) {
+function joinParts(...parts: Array<string | undefined>) {
+  return parts.map(display).filter(Boolean).join(' · ')
+}
+
+function BiLabel({ en, ar }: { en: string; ar: string }) {
   return (
-    <View style={[s.summaryRow, strong ? s.summaryRowStrong : {}, last ? s.summaryRowLast : {}]}>
-      <Text style={[s.summaryLabel, strong ? s.summaryLabelStrong : {}]}>{label}</Text>
-      <Text style={s.summaryValue}>{display(value)}</Text>
+    <View style={s.biLabelRow}>
+      <Text style={s.fieldLabelEn}>{en}</Text>
+      <Text style={s.fieldLabelAr}>{ar}</Text>
     </View>
   )
 }
 
-function ContractDetailsPage({ branding, data }: { branding: PdfBranding; data: ContractPdfData }) {
+function FieldCell({
+  en,
+  ar,
+  value,
+  full = false,
+  lastRow = false,
+}: {
+  en: string
+  ar: string
+  value?: string
+  full?: boolean
+  lastRow?: boolean
+}) {
+  return (
+    <View
+      style={[
+        full ? s.fieldCellFull : s.fieldCell,
+        lastRow ? s.fieldCellLastRow : {},
+      ]}
+    >
+      <BiLabel en={en} ar={ar} />
+      <Text style={s.fieldValue}>{display(value) || ' '}</Text>
+    </View>
+  )
+}
+
+function SectionHead({ en, ar }: { en: string; ar: string }) {
+  return (
+    <View style={s.sectionHead}>
+      <Text style={s.sectionHeadText}>{en}</Text>
+      <Text style={s.sectionHeadAr}>{ar}</Text>
+    </View>
+  )
+}
+
+function Section({
+  en,
+  ar,
+  children,
+  style,
+}: {
+  en: string
+  ar: string
+  children: React.ReactNode
+  style?: object
+}) {
+  return (
+    <View style={[s.section, style ?? {}]}>
+      <SectionHead en={en} ar={ar} />
+      {children}
+    </View>
+  )
+}
+
+function contractPageStyle(branding: PdfBranding) {
+  const base = pageStyle(branding)
+  return Array.isArray(base) ? [...base, s.pageExtras] : [base, s.pageExtras]
+}
+
+function SignatureTrio({
+  branding,
+  left,
+  middle,
+  right,
+  hirerSignatureSrc,
+}: {
+  branding: PdfBranding
+  left: { en: string; ar: string }
+  middle: { en: string; ar: string }
+  right: { en: string; ar: string }
+  hirerSignatureSrc?: string
+}) {
+  const blocks = [left, middle, right]
+  // Page edge: signatures just above letterhead contacts.
+  const bottom = branding.reserveLetterheadSpace
+    ? LETTERHEAD_CONTENT_BOTTOM + 8
+    : 28
+  return (
+    <View style={[s.signatureRow, { bottom }]} fixed>
+      {blocks.map((block, index) => (
+        <View key={block.en} style={s.signatureBlock}>
+          {index === 0 && hirerSignatureSrc ? (
+            <Image src={hirerSignatureSrc} style={s.signatureImage} />
+          ) : (
+            <View style={s.signatureLine} />
+          )}
+          <Text style={s.signatureLabelEn}>{block.en}</Text>
+          <Text style={s.signatureLabelAr}>{block.ar}</Text>
+        </View>
+      ))}
+    </View>
+  )
+}
+
+function chargeAmount(
+  charges: ContractPdfCharge[],
+  match: (kind: string) => boolean,
+): string | undefined {
+  const hit = charges.find((c) => match(c.kind.toLowerCase()))
+  return hit ? `${hit.currency} ${hit.totalAmount}` : undefined
+}
+
+function ContractDetailsPage({
+  branding,
+  data,
+}: {
+  branding: PdfBranding
+  data: ContractPdfData
+}) {
+  const { hirer, driver, vehicle } = data
   const charges = data.charges ?? []
   const summary = data.chargesSummary
-  const summaryCurrency = summary?.currency || data.currency
-  const { hirer, driver, vehicle } = data
+  const currency = summary?.currency || data.currency || 'AED'
   const showChargesAndTerms = !data.hideChargesAndTerms
+  const hasAdditional =
+    Boolean(driver.additionalDriverSelected) || Boolean(display(driver.additionalName))
+
+  const makeModel = joinParts(vehicle.make, vehicle.model) || display(vehicle.label)
+  const typeYear = joinParts(vehicle.category, vehicle.year)
+  const startWhen = joinParts(vehicle.outDate || data.startsAt, vehicle.outTime)
+  const endWhen = joinParts(vehicle.inDate || data.endsAt, vehicle.inTime)
+  const fuelOut = display(vehicle.fuelPercent) ? `${display(vehicle.fuelPercent)}%` : ''
+
+  const baseRental =
+    chargeAmount(charges, (k) => k.includes('rental') || k.includes('base') || k.includes('lease')) ||
+    moneyLabel(currency, summary?.netAmount)
+  const addDrivers = chargeAmount(charges, (k) => k.includes('driver') || k.includes('additional'))
+  const delivery = chargeAmount(charges, (k) => k.includes('deliver') || k.includes('collect'))
+  const optional = chargeAmount(
+    charges,
+    (k) => k.includes('optional') || k.includes('cover') || k.includes('service'),
+  )
+  const vat = moneyLabel(currency, summary?.taxAmount || '0.00')
+  const grand = moneyLabel(currency, summary?.grandTotal)
+  const advance = moneyLabel(currency, summary?.advanceReceived || '0.00')
+  const balance = moneyLabel(currency, summary?.balanceDue || '0.00')
+  const deposit = moneyLabel(currency, summary?.deposit || '0.00')
+
+  const partyType = display(hirer.type)?.toUpperCase() || 'B2C'
 
   return (
-    <Page size="A4" style={pageStyle(branding)} wrap={false}>
+    <Page size="A4" style={contractPageStyle(branding)} wrap={false}>
       <PdfHeader branding={branding} />
       <View style={contentStyle(branding)}>
-        <Text style={s.meta}>
-          {data.contractNumber} · {data.status} · {data.type}
+      <View style={s.titleRow}>
+        <Text style={s.titleEn}>Vehicle Rental Agreement</Text>
+        <Text style={s.titleAr}>عقد إيجار مركبة</Text>
+      </View>
+      <View style={s.metaRow}>
+        <Text style={s.metaText}>
+          {partyType} · Issued: {display(data.startsAt) || '—'} · Ref: {data.contractNumber}
         </Text>
+        <Text style={s.metaText}>{data.status}</Text>
+      </View>
 
-        <View style={s.twinRow}>
-          <DetailCard title="Hirer Details" mark="H" style={s.halfCard}>
-            <FieldRow label="Name" value={hirer.name} />
-            <SplitRow
-              leftLabel="Nationality"
-              leftValue={hirer.nationality}
-              rightLabel="D.O.B"
-              rightValue={hirer.dateOfBirth}
+      <View style={s.twinRow}>
+        <View style={s.half}>
+          <SectionHead en="Hirer Details" ar="بيانات المستأجر" />
+          <View style={s.fieldGrid}>
+            <FieldCell en="Full name" ar="الاسم الكامل" value={hirer.name} />
+            <FieldCell en="Nationality" ar="الجنسية" value={hirer.nationality} />
+            <FieldCell en="ID / passport no." ar="رقم الهوية / جواز السفر" value={hirer.identityNumber} />
+            <FieldCell en="Date of birth" ar="تاريخ الميلاد" value={hirer.dateOfBirth} />
+            <FieldCell en="ID issue date" ar="تاريخ إصدار الهوية" value={hirer.identityIssuedOn} />
+            <FieldCell en="ID expiry date" ar="تاريخ انتهاء الهوية" value={hirer.identityExpiresOn} />
+            <FieldCell en="Contact no." ar="رقم التواصل" value={hirer.phone} />
+            <FieldCell
+              en="Address / email"
+              ar="العنوان / البريد"
+              value={joinParts(hirer.address, hirer.email)}
+              lastRow
             />
-            <FieldRow label="Passport / I.D. No." value={hirer.identityNumber} />
-            <FieldRow label="Expiry Date" value={hirer.identityExpiresOn} />
-            <FieldRow label="Date of Issue" value={hirer.identityIssuedOn} />
-            <FieldRow label="Contact No" value={hirer.phone} last />
-          </DetailCard>
-
-          <DetailCard title="Driver Details" mark="D" style={s.halfCard}>
-            <FieldRow label="Name" value={driver.name} />
-            <SplitRow
-              leftLabel="Nationality"
-              leftValue={driver.nationality}
-              rightLabel="D.O.B"
-              rightValue={driver.dateOfBirth}
-            />
-            <FieldRow label="Driving Lic. No" value={driver.licenseNumber} />
-            <FieldRow label="Place of Issue" value={driver.licenseIssuePlace} />
-            <FieldRow label="Date of Issue" value={driver.licenseIssuedOn} />
-            <FieldRow label="Date of Expiry" value={driver.licenseExpiresOn} last />
-          </DetailCard>
-        </View>
-
-        {(() => {
-          const vehicleBlocks = data.vehicleSections?.length
-            ? data.vehicleSections
-            : [{ title: 'Vehicle Details', vehicle }]
-          const hasAdditionalDriver =
-            Boolean(driver.additionalDriverSelected) || Boolean(display(driver.additionalName))
-          const singleVehicle = vehicleBlocks.length === 1
-
-          if (singleVehicle && hasAdditionalDriver) {
-            const section = vehicleBlocks[0]!
-            return (
-              <View style={s.twinRow} wrap={false}>
-                <DetailCard title={section.title} mark="V" style={s.halfCard}>
-                  <VehicleDetailsBody vehicle={section.vehicle} compact />
-                </DetailCard>
-                <DetailCard title="Additional Driver Details" mark="A" style={s.halfCard}>
-                  <FieldRow label="Name" value={driver.additionalName} />
-                  <FieldRow label="Contact No" value={driver.additionalPhone} />
-                  <FieldRow label="Driving Lic. No" value={driver.additionalLicense} />
-                  <FieldRow label="Date of Expiry" value={driver.additionalLicenseExpiresOn} last />
-                </DetailCard>
-              </View>
-            )
-          }
-
-          return (
-            <>
-              {vehicleBlocks.map((section, index) => (
-                <DetailCard
-                  key={`vehicle-${index}-${section.vehicle.plate ?? index}`}
-                  title={section.title}
-                  mark="V"
-                  style={s.fullCard}
-                >
-                  <VehicleDetailsBody vehicle={section.vehicle} />
-                </DetailCard>
-              ))}
-              {hasAdditionalDriver ? (
-                <DetailCard title="Additional Driver Details" mark="A" style={s.fullCard}>
-                  <FieldRow label="Name" value={driver.additionalName} />
-                  <FieldRow label="Contact No" value={driver.additionalPhone} />
-                  <FieldRow label="Driving Lic. No" value={driver.additionalLicense} />
-                  <FieldRow label="Date of Expiry" value={driver.additionalLicenseExpiresOn} last />
-                </DetailCard>
-              ) : null}
-            </>
-          )
-        })()}
-
-        {showChargesAndTerms ? (
-          <View style={s.twinRow} wrap={false}>
-            <DetailCard title="Charges Details" mark="$" style={s.halfCard}>
-              {charges.length ? (
-                <>
-                  <View style={s.chargeHeader}>
-                    <Text style={[s.chargeHeaderText, { width: '55%' }]}>Kind</Text>
-                    <Text style={[s.chargeHeaderText, { width: '45%', textAlign: 'right' }]}>
-                      Total
-                    </Text>
-                  </View>
-                  {charges.slice(0, 4).map((charge, index) => (
-                    <View
-                      key={`charge-${index}`}
-                      style={[s.chargeRow, index % 2 === 1 ? s.chargeRowAlt : {}]}
-                    >
-                      <Text style={[s.chargeCell, s.chargeCellBold, { width: '55%' }]}>
-                        {charge.kind}
-                        {charge.rateType ? ` (${charge.rateType})` : ''}
-                      </Text>
-                      <Text
-                        style={[
-                          s.chargeCell,
-                          s.chargeCellBold,
-                          s.chargeCellLast,
-                          { width: '45%', textAlign: 'right' },
-                        ]}
-                      >
-                        {charge.currency} {charge.totalAmount}
-                      </Text>
-                    </View>
-                  ))}
-                </>
-              ) : (
-                <Text style={s.emptyText}>No charges recorded.</Text>
-              )}
-
-              {summary ? (
-                <View style={s.summaryBlock}>
-                  {summary.netAmount ? (
-                    <SummaryRow
-                      label="Subtotal"
-                      value={moneyLabel(summaryCurrency, summary.netAmount)}
-                    />
-                  ) : null}
-                  <SummaryRow
-                    label="Tax / VAT"
-                    value={moneyLabel(summaryCurrency, summary.taxAmount || '0.00')}
-                  />
-                  {summary.grandTotal ? (
-                    <SummaryRow
-                      label="Grand Total"
-                      value={moneyLabel(summaryCurrency, summary.grandTotal)}
-                      strong
-                    />
-                  ) : null}
-                  <SummaryRow
-                    label="Advance Received"
-                    value={moneyLabel(summaryCurrency, summary.advanceReceived || '0.00')}
-                  />
-                  <SummaryRow
-                    label="Deposit"
-                    value={moneyLabel(summaryCurrency, summary.deposit || '0.00')}
-                  />
-                  <SummaryRow
-                    label="Balance"
-                    value={moneyLabel(summaryCurrency, summary.balanceDue || '0.00')}
-                    strong
-                    last
-                  />
-                </View>
-              ) : null}
-            </DetailCard>
-
-            <TermsPreviewCard branding={branding} style={s.halfCard} />
           </View>
-        ) : null}
-
-        <View style={s.signatureRow} wrap={false}>
-          <SignatureBlock label="Sign of Hirer" imageSrc={data.hirerSignatureSrc} />
-          <SignatureBlock label="Sign of Driver" />
-          <SignatureBlock label="Sign of Employee" />
+        </View>
+        <View style={s.half}>
+          <SectionHead en="Primary Driver Details" ar="بيانات السائق الرئيسي" />
+          <View style={s.fieldGrid}>
+            <FieldCell en="Full name" ar="الاسم الكامل" value={driver.name} />
+            <FieldCell en="Nationality" ar="الجنسية" value={driver.nationality} />
+            <FieldCell en="Driving licence no." ar="رقم رخصة القيادة" value={driver.licenseNumber} />
+            <FieldCell en="Date of birth" ar="تاريخ الميلاد" value={driver.dateOfBirth} />
+            <FieldCell en="Place of issue" ar="مكان الإصدار" value={driver.licenseIssuePlace} />
+            <FieldCell en="Licence issue date" ar="تاريخ إصدار الرخصة" value={driver.licenseIssuedOn} />
+            <FieldCell en="Licence expiry" ar="انتهاء الرخصة" value={driver.licenseExpiresOn} />
+            <FieldCell en="Contact no." ar="رقم التواصل" value={driver.phone} lastRow />
+          </View>
         </View>
       </View>
-      <PdfFooter branding={branding} />
+
+      <Section en="Additional Authorized Drivers" ar="السائقون الإضافيون المصرح لهم">
+        <View style={s.tableHead}>
+          <View style={[s.tableHeadCell, { width: '22%' }]}>
+            <Text style={s.tableHeadEn}>Full name</Text>
+            <Text style={s.tableHeadAr}>الاسم الكامل</Text>
+          </View>
+          <View style={[s.tableHeadCell, { width: '18%' }]}>
+            <Text style={s.tableHeadEn}>Driving licence no.</Text>
+            <Text style={s.tableHeadAr}>رقم الرخصة</Text>
+          </View>
+          <View style={[s.tableHeadCell, { width: '14%' }]}>
+            <Text style={s.tableHeadEn}>Issued in</Text>
+            <Text style={s.tableHeadAr}>مكان الإصدار</Text>
+          </View>
+          <View style={[s.tableHeadCell, { width: '14%' }]}>
+            <Text style={s.tableHeadEn}>Issue date</Text>
+            <Text style={s.tableHeadAr}>تاريخ الإصدار</Text>
+          </View>
+          <View style={[s.tableHeadCell, { width: '14%' }]}>
+            <Text style={s.tableHeadEn}>Expiry date</Text>
+            <Text style={s.tableHeadAr}>تاريخ الانتهاء</Text>
+          </View>
+          <View style={[s.tableHeadCell, { width: '18%' }]}>
+            <Text style={s.tableHeadEn}>Signature</Text>
+            <Text style={s.tableHeadAr}>التوقيع</Text>
+          </View>
+        </View>
+        {hasAdditional ? (
+          <View style={s.tableRow}>
+            <Text style={[s.tableCell, { width: '22%' }]}>{display(driver.additionalName)}</Text>
+            <Text style={[s.tableCell, { width: '18%' }]}>{display(driver.additionalLicense)}</Text>
+            <Text style={[s.tableCell, { width: '14%' }]}>{display(driver.licenseIssuePlace)}</Text>
+            <Text style={[s.tableCell, { width: '14%' }]}>{display(driver.licenseIssuedOn)}</Text>
+            <Text style={[s.tableCell, { width: '14%' }]}>
+              {display(driver.additionalLicenseExpiresOn)}
+            </Text>
+            <Text style={[s.tableCell, { width: '18%' }]}> </Text>
+          </View>
+        ) : (
+          <View style={s.tableRow}>
+            <View
+              style={{
+                width: '100%',
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                paddingVertical: 3,
+                paddingHorizontal: 4,
+              }}
+            >
+              <Text style={[s.tableCell, { color: colors.muted, paddingVertical: 0 }]}>
+                No additional drivers listed
+              </Text>
+              <Text style={[s.tableHeadAr, { color: colors.muted }]}>
+                لا يوجد سائقون إضافيون
+              </Text>
+            </View>
+          </View>
+        )}
+        <View style={s.disclaimer}>
+          <Text style={s.disclaimerText}>Only listed, eligible drivers may drive.</Text>
+          <Text style={s.disclaimerAr}>يُسمح فقط للسائقين المدرجين والمؤهلين بالقيادة.</Text>
+        </View>
+      </Section>
+
+      <Section en="Vehicle & Rental Details" ar="بيانات المركبة والإيجار">
+        <View style={s.fieldGrid}>
+          <FieldCell en="Make / model" ar="الشركة / الطراز" value={makeModel} />
+          <FieldCell en="Type / year" ar="النوع / السنة" value={typeYear} />
+          <FieldCell en="Plate no." ar="رقم اللوحة" value={vehicle.plate} />
+          <FieldCell en="Colour" ar="اللون" value={vehicle.color} />
+          <FieldCell en="Rental basis" ar="أساس الإيجار" value={data.type} />
+          <FieldCell en="KM allowance" ar="بدل الكيلومترات" value={vehicle.kmLimit} />
+          <FieldCell
+            en="Excess mileage"
+            ar="المسافة الزائدة"
+            value={display(data.dailyRate) ? `${currency} / extra km` : ''}
+          />
+          <FieldCell
+            en="Insurance excess"
+            ar="تحمل التأمين"
+            value={display(summary?.deposit) ? deposit : ''}
+            lastRow
+          />
+        </View>
+      </Section>
+
+      <View style={s.twinRow}>
+        <View style={s.half}>
+          <SectionHead en="Handover / OUT" ar="التسليم / الخروج" />
+          <View style={s.fieldGrid}>
+            <FieldCell en="Start date & time" ar="تاريخ ووقت البدء" value={startWhen} full />
+            <FieldCell en="KM OUT" ar="عداد الخروج" value={vehicle.kmOut} />
+            <FieldCell en="Fuel OUT" ar="الوقود عند التسليم" value={fuelOut} />
+            <FieldCell en="Given by" ar="تم التسليم بواسطة" value={vehicle.givenBy} full lastRow />
+          </View>
+        </View>
+        <View style={s.half}>
+          <SectionHead en="Scheduled Return / IN" ar="الإرجاع المجدول / الدخول" />
+          <View style={s.fieldGrid}>
+            <FieldCell en="Due date & time" ar="تاريخ ووقت الاستحقاق" value={endWhen} full />
+            <FieldCell en="KM IN" ar="عداد الإرجاع" value={vehicle.kmIn} />
+            <FieldCell en="Fuel IN" ar="الوقود عند الإرجاع" value="" />
+            <FieldCell
+              en="Received by"
+              ar="تم الاستلام بواسطة"
+              value={vehicle.receivedBy}
+              full
+              lastRow
+            />
+          </View>
+        </View>
+      </View>
+
+      {showChargesAndTerms ? (
+        <View style={s.twinRow}>
+          <View style={s.half}>
+            <SectionHead en={`Rental Charges (${currency})`} ar={`رسوم الإيجار (${currency})`} />
+            <ChargeLine en="Base rental" ar="الإيجار الأساسي" value={baseRental || '—'} />
+            <CompactChargeLine en="Additional drivers" ar="سائقون إضافيون" value={addDrivers} />
+            <CompactChargeLine en="Delivery / collection" ar="التوصيل / الاستلام" value={delivery} />
+            <CompactChargeLine en="Optional services" ar="خدمات اختيارية" value={optional} />
+            <ChargeLine en="VAT" ar="ضريبة القيمة المضافة" value={vat} />
+            <View style={s.chargeGrand}>
+              <View style={s.chargeGrandLabel}>
+                <Text style={s.chargeGrandText}>Grand total incl. VAT</Text>
+                <Text style={s.chargeGrandTextAr}>الإجمالي شامل الضريبة</Text>
+              </View>
+              <Text style={s.chargeGrandValue}>{grand || '—'}</Text>
+            </View>
+            <ChargeLine en="Advance received" ar="المبلغ المستلم مقدماً" value={advance} />
+            <ChargeLine en="Rental balance" ar="رصيد الإيجار" value={balance} last />
+          </View>
+          <View style={{ flex: 1 }}>
+            <View style={[s.section, { marginBottom: 4 }]}>
+              <SectionHead en="Deposit & Optional Services" ar="الوديعة والخدمات الاختيارية" />
+              <View style={s.fieldGrid}>
+                <FieldCell en="Refundable deposit" ar="الوديعة القابلة للاسترداد" value={deposit} />
+                <FieldCell en="Optional cover" ar="تغطية اختيارية" value={optional} />
+                <FieldCell en="Tolls / fines" ar="رسوم الطرق / الغرامات" value="" />
+                <FieldCell en="Payment method" ar="طريقة الدفع" value="" lastRow />
+              </View>
+            </View>
+            <View style={[s.section, { marginBottom: 0 }]}>
+              <SectionHead en="Basic Terms & Conditions" ar="الشروط والأحكام الأساسية" />
+              <View style={s.termsPreviewBody}>
+                {BASIC_TERMS.slice(0, 3).map((term) => (
+                  <View key={term.en} style={s.termsPreviewItem}>
+                    <Text style={s.termsPreviewEn}>{term.en}</Text>
+                    <Text style={s.termsPreviewAr}>{term.ar}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          </View>
+        </View>
+      ) : null}
+      </View>
+      <SignatureTrio
+        branding={branding}
+        left={{ en: 'Hirer signature', ar: 'توقيع المستأجر' }}
+        middle={{ en: 'Primary driver signature', ar: 'توقيع السائق الرئيسي' }}
+        right={{ en: 'Company representative', ar: 'ممثل الشركة' }}
+        hirerSignatureSrc={data.hirerSignatureSrc}
+      />
+    </Page>
+  )
+}
+
+function ChargeLine({
+  en,
+  ar,
+  value,
+  last = false,
+}: {
+  en: string
+  ar: string
+  value?: string
+  last?: boolean
+}) {
+  return (
+    <View style={[s.chargeRow, last ? { borderBottomWidth: 0 } : {}]}>
+      <View style={s.chargeLabel}>
+        <Text style={s.chargeLabelEn}>{en}</Text>
+        <Text style={s.chargeLabelAr}>{ar}</Text>
+      </View>
+      <Text style={s.chargeValue}>{display(value) || '—'}</Text>
+    </View>
+  )
+}
+
+/** Skip empty optional charge rows so page 1 stays within the letterhead band. */
+function CompactChargeLine({
+  en,
+  ar,
+  value,
+}: {
+  en: string
+  ar: string
+  value?: string
+}) {
+  if (!display(value)) return null
+  return <ChargeLine en={en} ar={ar} value={value} />
+}
+
+function resolveDamageDirection(damage: ContractPdfDamage): 'in' | 'out' | undefined {
+  return (
+    normalizeDamageDirection(String(damage.directionKey ?? '')) ||
+    normalizeDamageDirection(String(damage.direction ?? ''))
+  )
+}
+
+function resolveDamagePart(damage: ContractPdfDamage): PdfDamagePartKey | undefined {
+  return (
+    normalizeDamagePartKey(String(damage.partKey ?? '')) ||
+    normalizeDamagePartKey(String(damage.partType ?? ''))
+  )
+}
+
+function markedPartsForDirection(
+  damages: ContractPdfDamage[],
+  direction: 'in' | 'out',
+): Set<PdfDamagePartKey> {
+  const marked = new Set<PdfDamagePartKey>()
+  for (const damage of damages) {
+    if (resolveDamageDirection(damage) !== direction) continue
+    const part = resolveDamagePart(damage)
+    if (part) marked.add(part)
+  }
+  return marked
+}
+
+function damagesForDirection(damages: ContractPdfDamage[], direction: 'in' | 'out') {
+  return damages.filter((d) => resolveDamageDirection(d) === direction)
+}
+
+function damageNotesFor(damages: ContractPdfDamage[], direction: 'in' | 'out') {
+  return damagesForDirection(damages, direction)
+    .map((d) => {
+      const part = d.partType || d.partKey || 'Damage'
+      const desc = d.description?.trim()
+      return desc ? `${part}: ${desc}` : part
+    })
+    .filter(Boolean)
+    .join(' · ')
+}
+
+function checklistStatus(
+  marked: Set<PdfDamagePartKey>,
+  parts: PdfDamagePartKey[],
+): { status: string; remarks: string } {
+  if (parts.length === 0) return { status: 'OK', remarks: '' }
+  const hits = parts.filter((part) => marked.has(part))
+  if (hits.length === 0) return { status: 'OK', remarks: '' }
+  return {
+    status: 'Damaged',
+    remarks: hits.map((p) => p.replace(/_/g, ' ')).join(', '),
+  }
+}
+
+const CONDITION_MAP_WIDTH = 220
+const CONDITION_MAP_HEIGHT = Math.round(
+  (CONDITION_MAP_WIDTH * PDF_DAMAGE_VIEWBOX.height) / PDF_DAMAGE_VIEWBOX.width,
+)
+
+function InspectionMap({
+  marked,
+  notes,
+}: {
+  marked: Set<PdfDamagePartKey>
+  notes?: string
+}) {
+  const { width: vbW, height: vbH } = PDF_DAMAGE_VIEWBOX
+  const markedSpots = PDF_DAMAGE_HOTSPOTS.filter((spot) => marked.has(spot.partType))
+  return (
+    <View style={s.mapWrap}>
+      <View
+        style={{
+          width: CONDITION_MAP_WIDTH,
+          height: CONDITION_MAP_HEIGHT,
+          position: 'relative',
+        }}
+      >
+        {carMapSrc ? (
+          <>
+            <Image
+              src={carMapSrc}
+              style={{ width: CONDITION_MAP_WIDTH, height: CONDITION_MAP_HEIGHT }}
+            />
+            {markedSpots.length > 0 ? (
+              <Svg
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  top: 0,
+                  width: CONDITION_MAP_WIDTH,
+                  height: CONDITION_MAP_HEIGHT,
+                }}
+                viewBox={`0 0 ${vbW} ${vbH}`}
+              >
+                {markedSpots.map((spot) =>
+                  spot.shape === 'circle' ? (
+                    <Circle
+                      key={spot.partType}
+                      cx={spot.x + spot.width / 2}
+                      cy={spot.y + spot.height / 2}
+                      r={Math.min(spot.width, spot.height) / 2}
+                      fill="rgba(220, 38, 38, 0.5)"
+                      stroke="#DC2626"
+                      strokeWidth={3}
+                    />
+                  ) : (
+                    <Rect
+                      key={spot.partType}
+                      x={spot.x}
+                      y={spot.y}
+                      width={spot.width}
+                      height={spot.height}
+                      fill="rgba(220, 38, 38, 0.5)"
+                      stroke="#DC2626"
+                      strokeWidth={3}
+                      rx={4}
+                      ry={4}
+                    />
+                  ),
+                )}
+              </Svg>
+            ) : null}
+          </>
+        ) : (
+          <Text style={s.emptyText}>Vehicle diagram unavailable.</Text>
+        )}
+      </View>
+      <View style={s.notesBox}>
+        <Text style={s.notesLabel}>Recorded damage / notes · الأضرار المسجلة</Text>
+        {notes ? (
+          <Text style={{ fontSize: 6.5, fontFamily: FONT, color: colors.black, lineHeight: 1.25 }}>
+            {notes}
+          </Text>
+        ) : (
+          <>
+            <View style={s.notesLine} />
+            <View style={s.notesLine} />
+          </>
+        )}
+      </View>
+    </View>
+  )
+}
+
+function ConditionAndDamagePage({
+  branding,
+  data,
+  damages,
+  vehicleSections,
+}: {
+  branding: PdfBranding
+  data: ContractPdfData
+  damages: ContractPdfDamage[]
+  vehicleSections?: ContractPdfVehicleSection[]
+}) {
+  const vehicle =
+    vehicleSections && vehicleSections.length > 0 ? vehicleSections[0]!.vehicle : data.vehicle
+  // Prefer explicit section damages (replacement pages); otherwise use contract damages.
+  const sectionDamages =
+    vehicleSections && vehicleSections.length > 0
+      ? (vehicleSections[0]!.damages ?? [])
+      : damages.length
+        ? damages
+        : (data.damages ?? [])
+  const outMarked = markedPartsForDirection(sectionDamages, 'out')
+  const inMarked = markedPartsForDirection(sectionDamages, 'in')
+  const outNotes = damageNotesFor(sectionDamages, 'out')
+  const inNotes = damageNotesFor(sectionDamages, 'in')
+  const vehicleLabel =
+    joinParts(vehicle.make, vehicle.model, vehicle.year) || display(vehicle.label)
+  const outWhen = joinParts(vehicle.outDate || data.startsAt, vehicle.outTime)
+  const inWhen = joinParts(vehicle.inDate || data.endsAt, vehicle.inTime)
+  const fuelOut = display(vehicle.fuelPercent) ? `${display(vehicle.fuelPercent)}%` : ''
+
+  return (
+    <Page size="A4" style={contractPageStyle(branding)} wrap={false}>
+      <PdfHeader branding={branding} />
+      <View style={contentStyle(branding)}>
+      <View style={s.titleRow}>
+        <Text style={s.titleEn}>Vehicle Inspection Record</Text>
+        <Text style={s.titleAr}>سجل فحص المركبة</Text>
+      </View>
+      <Text style={s.subtitle}>
+        Agreement appendix · Actual condition at handover and return
+      </Text>
+
+      <Section en="Vehicle Identification" ar="بيانات المركبة">
+        <View style={s.fieldGrid}>
+          <FieldCell en="Vehicle" ar="المركبة" value={vehicleLabel} />
+          <FieldCell en="Plate no." ar="رقم اللوحة" value={vehicle.plate} />
+          <FieldCell en="Agreement no." ar="رقم الاتفاقية" value={data.contractNumber} />
+          <FieldCell en="Colour" ar="اللون" value={vehicle.color} lastRow />
+        </View>
+      </Section>
+
+      <View style={[s.section, { marginBottom: 7 }]}>
+        <View style={s.inspectTwin}>
+          <View style={s.inspectCol}>
+            <SectionHead en="Handover Inspection / OUT" ar="فحص التسليم / خروج" />
+            <View style={s.inspectMetaGrid}>
+              <View style={s.inspectMetaCell}>
+                <BiLabel en="Date & time" ar="التاريخ والوقت" />
+                <Text style={s.fieldValue}>{outWhen || ' '}</Text>
+              </View>
+              <View style={s.inspectMetaCell}>
+                <BiLabel en="Odometer" ar="عداد المسافة" />
+                <Text style={s.fieldValue}>{display(vehicle.kmOut) || ' '}</Text>
+              </View>
+              <View style={s.inspectMetaCell}>
+                <BiLabel en="Fuel level" ar="مستوى الوقود" />
+                <Text style={s.fieldValue}>{fuelOut || ' '}</Text>
+              </View>
+              <View style={[s.inspectMetaCell, { borderRightWidth: 0 }]}>
+                <BiLabel en="Inspected by" ar="تم الفحص بواسطة" />
+                <Text style={s.fieldValue}>{display(vehicle.givenBy) || ' '}</Text>
+              </View>
+            </View>
+            <InspectionMap marked={outMarked} notes={outNotes} />
+          </View>
+          <View style={[s.inspectCol, s.inspectColLast]}>
+            <SectionHead en="Return Inspection / IN" ar="فحص الإرجاع / دخول" />
+            <View style={s.inspectMetaGrid}>
+              <View style={s.inspectMetaCell}>
+                <BiLabel en="Date & time" ar="التاريخ والوقت" />
+                <Text style={s.fieldValue}>{inWhen || ' '}</Text>
+              </View>
+              <View style={s.inspectMetaCell}>
+                <BiLabel en="Odometer" ar="عداد المسافة" />
+                <Text style={s.fieldValue}>{display(vehicle.kmIn) || ' '}</Text>
+              </View>
+              <View style={s.inspectMetaCell}>
+                <BiLabel en="Fuel level" ar="مستوى الوقود" />
+                <Text style={s.fieldValue}> </Text>
+              </View>
+              <View style={[s.inspectMetaCell, { borderRightWidth: 0 }]}>
+                <BiLabel en="Inspected by" ar="تم الفحص بواسطة" />
+                <Text style={s.fieldValue}>{display(vehicle.receivedBy) || ' '}</Text>
+              </View>
+            </View>
+            <InspectionMap marked={inMarked} notes={inNotes} />
+          </View>
+        </View>
+        <View style={s.legendBar}>
+          <Text style={s.legendItem}>
+            Red highlight = recorded damage · التمييز الأحمر = ضرر مسجل
+          </Text>
+          <Text style={s.legendItem}>
+            OUT: {outMarked.size} · IN: {inMarked.size}
+          </Text>
+        </View>
+      </View>
+
+      <Section en="Recorded Damage Details" ar="تفاصيل الأضرار المسجلة">
+        <View style={s.checklistHead}>
+          <View style={[s.checklistHeadCell, { width: '14%' }]}>
+            <Text style={s.tableHeadEn}>Dir</Text>
+            <Text style={s.tableHeadAr}>الاتجاه</Text>
+          </View>
+          <View style={[s.checklistHeadCell, { width: '28%' }]}>
+            <Text style={s.tableHeadEn}>Part</Text>
+            <Text style={s.tableHeadAr}>الجزء</Text>
+          </View>
+          <View style={[s.checklistHeadCell, { width: '58%' }]}>
+            <Text style={s.tableHeadEn}>Description</Text>
+            <Text style={s.tableHeadAr}>الوصف</Text>
+          </View>
+        </View>
+        {sectionDamages.length ? (
+          sectionDamages.map((damage, index) => (
+            <View
+              key={`dmg-${index}`}
+              style={[s.checklistRow, index % 2 === 1 ? s.tableRowAlt : {}]}
+            >
+              <Text style={[s.checklistCell, { width: '14%' }]}>
+                {(resolveDamageDirection(damage) || damage.direction || '—').toUpperCase()}
+              </Text>
+              <Text style={[s.checklistCell, { width: '28%' }]}>
+                {damage.partType || damage.partKey || '—'}
+              </Text>
+              <Text style={[s.checklistCell, { width: '58%' }]}>
+                {damage.description || '—'}
+              </Text>
+            </View>
+          ))
+        ) : (
+          <Text style={s.emptyText}>No damage recorded · لا يوجد ضرر مسجل</Text>
+        )}
+      </Section>
+
+      <Section en="Condition Checklist" ar="قائمة فحص الحالة">
+        <View style={s.checklistHead}>
+          <View style={[s.checklistHeadCell, { width: '38%' }]}>
+            <Text style={s.tableHeadEn}>Item</Text>
+            <Text style={s.tableHeadAr}>البند</Text>
+          </View>
+          <View style={[s.checklistHeadCell, { width: '16%' }]}>
+            <Text style={s.tableHeadEn}>OUT status</Text>
+            <Text style={s.tableHeadAr}>حالة التسليم</Text>
+          </View>
+          <View style={[s.checklistHeadCell, { width: '16%' }]}>
+            <Text style={s.tableHeadEn}>IN status</Text>
+            <Text style={s.tableHeadAr}>حالة الإرجاع</Text>
+          </View>
+          <View style={[s.checklistHeadCell, { width: '30%' }]}>
+            <Text style={s.tableHeadEn}>Remarks</Text>
+            <Text style={s.tableHeadAr}>ملاحظات</Text>
+          </View>
+        </View>
+        {CHECKLIST_ITEMS.map((item, index) => {
+          const outStatus = checklistStatus(outMarked, item.parts)
+          const inStatus = checklistStatus(inMarked, item.parts)
+          const remarks = [outStatus.remarks && `OUT: ${outStatus.remarks}`, inStatus.remarks && `IN: ${inStatus.remarks}`]
+            .filter(Boolean)
+            .join(' · ')
+          return (
+            <View
+              key={item.en}
+              style={[s.checklistRow, index % 2 === 1 ? s.tableRowAlt : {}]}
+            >
+              <View style={s.checklistItemCell}>
+                <Text style={s.checklistItemEn}>{item.en}</Text>
+                <Text style={s.checklistItemAr}>{item.ar}</Text>
+              </View>
+              <Text style={s.checklistStatusCell}>{outStatus.status}</Text>
+              <Text style={s.checklistStatusCell}>{inStatus.status}</Text>
+              <Text style={s.checklistRemarksCell}>{remarks || ' '}</Text>
+            </View>
+          )
+        })}
+      </Section>
+
+      <Section en="Inspection Evidence & Return Notes" ar="أدلة الفحص وملاحظات الإرجاع">
+        <View style={s.fieldGrid}>
+          <FieldCell
+            en="Handover damages"
+            ar="أضرار التسليم"
+            value={outNotes || (outMarked.size ? `${outMarked.size} part(s)` : 'None')}
+          />
+          <FieldCell
+            en="Return damages"
+            ar="أضرار الإرجاع"
+            value={inNotes || (inMarked.size ? `${inMarked.size} part(s)` : 'None')}
+          />
+          <FieldCell
+            en="New damage / recovery ref."
+            ar="مرجع ضرر جديد / استرداد"
+            value={sectionDamages.length ? `${sectionDamages.length} record(s)` : ''}
+          />
+          <FieldCell
+            en="Additional charges"
+            ar="رسوم إضافية"
+            value={moneyLabel(data.currency, data.chargesSummary?.balanceDue)}
+            lastRow
+          />
+        </View>
+        <View style={s.disclaimer}>
+          <Text style={s.disclaimerText}>
+            Complete handover and return separately. Mark new damage clearly before signature.
+          </Text>
+          <Text style={s.disclaimerAr}>
+            أكمل التسليم والإرجاع بشكل منفصل. وضّح الأضرار الجديدة قبل التوقيع.
+          </Text>
+        </View>
+      </Section>
+
+      </View>
+      <SignatureTrio
+        branding={branding}
+        left={{ en: 'Handover acknowledgement', ar: 'الإقرار بالتسليم' }}
+        middle={{ en: 'Return acknowledgement', ar: 'الإقرار بالإرجاع' }}
+        right={{ en: 'Company representative', ar: 'توقيع ممثل الشركة' }}
+      />
     </Page>
   )
 }
@@ -1044,251 +1713,77 @@ function splitTerms(branding: PdfBranding) {
     .filter(Boolean)
 }
 
-function truncateTermsLine(value: string, max = 140) {
-  const trimmed = value.trim()
-  if (trimmed.length <= max) return trimmed
-  return `${trimmed.slice(0, max - 1).trimEnd()}…`
-}
-
-function TermsPreviewCard({
+function TermsAndConditionsPage({
   branding,
-  style,
+  data,
 }: {
   branding: PdfBranding
-  style?: object
+  data: ContractPdfData
 }) {
-  const paragraphs = splitTerms(branding)
-  const preview = paragraphs.slice(0, 3)
-  const hasMore = paragraphs.length > preview.length
+  const custom = splitTerms(branding)
+  const clauses =
+    custom.length > 0
+      ? custom.slice(0, 8).map((paragraph, index) => {
+          const fallback = FULL_TERMS[index] ?? FULL_TERMS[FULL_TERMS.length - 1]!
+          return {
+            titleEn: `${index + 1}.`,
+            bodyEn: paragraph,
+            titleAr: fallback.titleAr,
+            bodyAr: fallback.bodyAr,
+          }
+        })
+      : FULL_TERMS.map((t) => ({
+          titleEn: t.titleEn,
+          bodyEn: t.bodyEn,
+          titleAr: t.titleAr,
+          bodyAr: t.bodyAr,
+        }))
 
   return (
-    <DetailCard title="Terms and Conditions" mark="T" style={style ?? s.fullCard}>
-      <View style={s.termsBody}>
-        {preview.length ? (
-          <>
-            {preview.map((paragraph, index) => (
-              <Text key={`terms-preview-${index}`} style={s.termsParagraph}>
-                {`${index + 1}. ${truncateTermsLine(paragraph)}`}
-              </Text>
-            ))}
-            <Text style={[s.termsPreviewNote, { borderBottomWidth: 0 }]}>
-              {hasMore
-                ? 'Full terms continue on a following page.'
-                : 'Full terms are listed above.'}
-            </Text>
-          </>
-        ) : (
-          <Text style={s.emptyText}>No terms configured for this organization.</Text>
-        )}
-      </View>
-    </DetailCard>
-  )
-}
-
-function markedPartsForDirection(
-  damages: ContractPdfDamage[],
-  direction: 'in' | 'out',
-): Set<PdfDamagePartKey> {
-  const marked = new Set<PdfDamagePartKey>()
-  for (const damage of damages) {
-    const dir =
-      normalizeDamageDirection(damage.directionKey ?? '') ||
-      normalizeDamageDirection(damage.direction)
-    if (dir !== direction) continue
-    const part =
-      normalizeDamagePartKey(damage.partKey ?? '') || normalizeDamagePartKey(damage.partType)
-    if (part) marked.add(part)
-  }
-  return marked
-}
-
-/** Keep OUT/IN maps at car-map.png aspect (828×513) so hotspot pt math matches the bitmap. */
-const CONDITION_MAP_WIDTH = 248
-const CONDITION_MAP_HEIGHT = Math.round(
-  (CONDITION_MAP_WIDTH * PDF_DAMAGE_VIEWBOX.height) / PDF_DAMAGE_VIEWBOX.width,
-)
-
-function ConditionMap({
-  title,
-  marked,
-}: {
-  title: string
-  marked: Set<PdfDamagePartKey>
-}) {
-  const { width: vbW, height: vbH } = PDF_DAMAGE_VIEWBOX
-  return (
-    <View style={s.conditionHalf}>
-      <Text style={s.conditionTitle}>{title}</Text>
-      <View
-        style={[
-          s.conditionFrame,
-          { width: CONDITION_MAP_WIDTH, height: CONDITION_MAP_HEIGHT },
-        ]}
-      >
-        {carMapSrc ? (
-          <>
-            <Image
-              src={carMapSrc}
-              style={{ width: CONDITION_MAP_WIDTH, height: CONDITION_MAP_HEIGHT }}
-            />
-            {PDF_DAMAGE_HOTSPOTS.filter((spot) => marked.has(spot.partType)).map((spot) => (
-              <View
-                key={`${title}-${spot.partType}`}
-                style={{
-                  position: 'absolute',
-                  left: (spot.x / vbW) * CONDITION_MAP_WIDTH,
-                  top: (spot.y / vbH) * CONDITION_MAP_HEIGHT,
-                  width: (spot.width / vbW) * CONDITION_MAP_WIDTH,
-                  height: (spot.height / vbH) * CONDITION_MAP_HEIGHT,
-                  backgroundColor: colors.damageMark,
-                  borderRadius: spot.shape === 'circle' ? 999 : 2,
-                }}
-              />
-            ))}
-          </>
-        ) : (
-          <Text style={s.conditionEmpty}>Vehicle diagram unavailable.</Text>
-        )}
-      </View>
-    </View>
-  )
-}
-
-function SignatureBlock({ label, imageSrc }: { label: string; imageSrc?: string }) {
-  return (
-    <View style={s.signatureBlock}>
-      {imageSrc ? (
-        <Image src={imageSrc} style={s.signatureImage} />
-      ) : (
-        <View style={s.signatureLine} />
-      )}
-      <Text style={s.signatureLabel}>{label}</Text>
-    </View>
-  )
-}
-
-function DamageDetailsCard({
-  title,
-  damages,
-}: {
-  title: string
-  damages: ContractPdfDamage[]
-}) {
-  return (
-    <DetailCard title={title} mark="X" style={s.fullCard}>
-      {damages.length ? (
-        <>
-          <View style={s.damageHeader}>
-            <Text style={[s.chargeHeaderText, s.colDirection]}>Direction</Text>
-            <Text style={[s.chargeHeaderText, s.colPart]}>Part</Text>
-            <Text style={[s.chargeHeaderText, s.colDesc, s.chargeCellLast]}>Description</Text>
-          </View>
-          {damages.map((damage, index) => (
-            <View
-              key={`damage-${title}-${index}`}
-              style={[s.damageRow, index % 2 === 1 ? s.damageRowAlt : {}]}
-              wrap={false}
-            >
-              <Text style={[s.chargeCell, s.chargeCellBold, s.colDirection]}>
-                {damage.direction}
-              </Text>
-              <Text style={[s.chargeCell, s.colPart]}>{damage.partType}</Text>
-              <Text style={[s.chargeCell, s.colDesc, s.chargeCellLast]}>
-                {damage.description}
-              </Text>
-            </View>
-          ))}
-        </>
-      ) : (
-        <Text style={s.emptyText}>No damage recorded.</Text>
-      )}
-    </DetailCard>
-  )
-}
-
-/** Page 2: OUT/IN condition diagrams + damage list (one or more vehicles). */
-function ConditionAndDamagePage({
-  branding,
-  damages,
-  vehicleSections,
-}: {
-  branding: PdfBranding
-  damages: ContractPdfDamage[]
-  vehicleSections?: ContractPdfVehicleSection[]
-}) {
-  const sections =
-    vehicleSections && vehicleSections.length > 0
-      ? vehicleSections
-      : [{ title: 'Vehicle', vehicle: {}, damages }]
-
-  return (
-    <Page size="A4" style={pageStyle(branding)}>
+    <Page size="A4" style={contractPageStyle(branding)} wrap={false}>
       <PdfHeader branding={branding} />
       <View style={contentStyle(branding)}>
-        {sections.map((section, sectionIndex) => {
-          const sectionDamages = section.damages ?? (sections.length === 1 ? damages : [])
-          const outMarked = markedPartsForDirection(sectionDamages, 'out')
-          const inMarked = markedPartsForDirection(sectionDamages, 'in')
-          const plate = display(section.vehicle.plate)
-          const conditionTitle = plate
-            ? `Vehicle Condition — ${plate}`
-            : `Vehicle Condition (OUT / IN)${sections.length > 1 ? ` (${sectionIndex + 1})` : ''}`
-          const damageTitle = plate
-            ? `Damage Details — ${plate}`
-            : sections.length > 1
-              ? `Damage Details — ${section.title}`
-              : 'Damage Details'
-          return (
-            <View key={`condition-${sectionIndex}-${plate || sectionIndex}`}>
-              <DetailCard title={conditionTitle} mark="C" style={s.fullCard}>
-                <View style={{ padding: 8, backgroundColor: colors.row }}>
-                  <View style={s.conditionRow} wrap={false}>
-                    <ConditionMap title="OUT" marked={outMarked} />
-                    <ConditionMap title="IN" marked={inMarked} />
-                  </View>
-                  <Text style={{ fontSize: 8, color: colors.muted, marginBottom: 2 }}>
-                    Damaged parts are highlighted in red on each diagram.
-                  </Text>
-                </View>
-              </DetailCard>
-              <DamageDetailsCard title={damageTitle} damages={sectionDamages} />
+      <View style={s.titleRow}>
+        <Text style={s.titleEn}>Terms & Conditions</Text>
+        <Text style={s.titleAr}>الشروط والأحكام</Text>
+      </View>
+      <Text style={s.subtitle}>Illustrative wording for configuration and approval</Text>
+
+      <View style={s.noticeBox}>
+        <Text style={s.noticeEn}>
+          Template only — replace with your approved bilingual legal wording before live use.
+        </Text>
+        <Text style={s.noticeAr}>
+          نموذج فقط — استبدل بالنص القانوني المعتمد ثنائي اللغة قبل الاستخدام الفعلي.
+        </Text>
+      </View>
+
+      <View style={{ borderWidth: 0.75, borderColor: colors.line }}>
+        <View style={s.termsColHead}>
+          <Text style={s.termsColHeadText}>English Terms</Text>
+          <Text style={s.termsColHeadAr}>الشروط باللغة العربية</Text>
+        </View>
+        {clauses.map((clause) => (
+          <View key={clause.titleEn + clause.bodyEn.slice(0, 12)} style={s.termsClauseRow} wrap={false}>
+            <View style={[s.termsClauseCell, s.termsClauseCellBorder]}>
+              <Text style={s.termsClauseTitle}>{clause.titleEn}</Text>
+              <Text style={s.termsClauseBody}>{clause.bodyEn}</Text>
             </View>
-          )
-        })}
-      </View>
-      <PdfFooter branding={branding} />
-    </Page>
-  )
-}
-
-function TermsAndConditionsPage({ branding }: { branding: PdfBranding }) {
-  const paragraphs = splitTerms(branding)
-
-  return (
-    <Page size="A4" style={pageStyle(branding)}>
-      <PdfHeader branding={branding} />
-      <View style={contentStyle(branding)}>
-        <DetailCard title="Terms and Conditions" mark="T" style={s.fullCard}>
-          <View style={s.termsBody}>
-            {paragraphs.length ? (
-              paragraphs.map((paragraph, index) => (
-                <Text
-                  key={`terms-${index}`}
-                  style={[
-                    s.termsParagraph,
-                    index === paragraphs.length - 1 ? { borderBottomWidth: 0 } : {},
-                  ]}
-                >
-                  {paragraph}
-                </Text>
-              ))
-            ) : (
-              <Text style={s.emptyText}>No terms configured.</Text>
-            )}
+            <View style={s.termsClauseCell}>
+              <Text style={s.termsClauseTitleAr}>{clause.titleAr}</Text>
+              <Text style={s.termsClauseBodyAr}>{clause.bodyAr}</Text>
+            </View>
           </View>
-        </DetailCard>
+        ))}
       </View>
-      <PdfFooter branding={branding} />
+      </View>
+      <SignatureTrio
+        branding={branding}
+        left={{ en: 'Hirer acknowledgement', ar: 'إقرار المستأجر' }}
+        middle={{ en: 'Primary driver acknowledgement', ar: 'إقرار السائق الرئيسي' }}
+        right={{ en: 'Company representative', ar: 'توقيع ممثل الشركة' }}
+        hirerSignatureSrc={data.hirerSignatureSrc}
+      />
     </Page>
   )
 }
@@ -1303,27 +1798,31 @@ function chunkAttachments(items: ContractPdfAttachment[], size: number) {
 
 function AttachmentsPages({
   branding,
+  data,
   attachments,
 }: {
   branding: PdfBranding
+  data: ContractPdfData
   attachments: ContractPdfAttachment[]
 }) {
   const pages = chunkAttachments(attachments, 4)
   return (
     <>
       {pages.map((pageItems, pageIndex) => (
-        <Page key={`attachments-${pageIndex}`} size="A4" style={pageStyle(branding)}>
+        <Page key={`attachments-${pageIndex}`} size="A4" style={contractPageStyle(branding)}>
           <PdfHeader branding={branding} />
           <View style={contentStyle(branding)}>
-            <DetailCard
-              title={
-                pages.length > 1
+            <View style={s.titleRow}>
+              <Text style={s.titleEn}>
+                {pages.length > 1
                   ? `Contract Attachments (${pageIndex + 1}/${pages.length})`
-                  : 'Contract Attachments'
-              }
-              mark="A"
-              style={s.fullCard}
-            >
+                  : 'Contract Attachments'}
+              </Text>
+              <Text style={s.titleAr}>مرفقات العقد</Text>
+            </View>
+            <Text style={s.subtitle}>Supporting documents · المستندات الداعمة</Text>
+
+            <Section en="Attached Images" ar="الصور المرفقة">
               <View style={s.attachmentGrid}>
                 {pageItems.map((item, index) => (
                   <View key={`att-${pageIndex}-${index}`} style={s.attachmentCard} wrap={false}>
@@ -1332,10 +1831,38 @@ function AttachmentsPages({
                   </View>
                 ))}
               </View>
-            </DetailCard>
+            </Section>
           </View>
-          <PdfFooter branding={branding} />
         </Page>
+      ))}
+    </>
+  )
+}
+
+/** Extra vehicle sections (e.g. after replace) keep the same inspection theme. */
+function ExtraVehicleInspectionPages({
+  branding,
+  data,
+  vehicleSections,
+}: {
+  branding: PdfBranding
+  data: ContractPdfData
+  vehicleSections: ContractPdfVehicleSection[]
+}) {
+  if (vehicleSections.length <= 1) return null
+  return (
+    <>
+      {vehicleSections.slice(1).map((section, index) => (
+        <ConditionAndDamagePage
+          key={`extra-inspect-${index}`}
+          branding={branding}
+          data={{
+            ...data,
+            vehicle: section.vehicle,
+          }}
+          damages={section.damages ?? []}
+          vehicleSections={[section]}
+        />
       ))}
     </>
   )
@@ -1348,21 +1875,29 @@ export function ContractPdfDocument({
   branding: PdfBranding
   data: ContractPdfData
 }) {
-  const hasTerms = Boolean(branding.termsAndConditions?.trim()) && !data.hideChargesAndTerms
+  const hasTerms = !data.hideChargesAndTerms
   const damages = data.damages ?? []
   const attachments = data.attachments ?? []
+  const vehicleSections = data.vehicleSections
+
   return (
     <Document>
-      {/* Page 1: Hirer, Driver, Vehicle(s), Charges, Terms preview, signatures */}
       <ContractDetailsPage branding={branding} data={data} />
-      {/* Page 2+: OUT/IN condition maps + damage details per vehicle when replaced */}
       <ConditionAndDamagePage
         branding={branding}
+        data={data}
         damages={damages}
-        vehicleSections={data.vehicleSections}
+        vehicleSections={vehicleSections}
       />
-      {hasTerms ? <TermsAndConditionsPage branding={branding} /> : null}
-      {attachments.length ? <AttachmentsPages branding={branding} attachments={attachments} /> : null}
+      <ExtraVehicleInspectionPages
+        branding={branding}
+        data={data}
+        vehicleSections={vehicleSections ?? []}
+      />
+      {hasTerms ? <TermsAndConditionsPage branding={branding} data={data} /> : null}
+      {attachments.length ? (
+        <AttachmentsPages branding={branding} data={data} attachments={attachments} />
+      ) : null}
     </Document>
   )
 }

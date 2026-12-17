@@ -1,7 +1,10 @@
 import React from 'react'
 import { Document, Image, Page, Text, View, StyleSheet } from '@react-pdf/renderer'
 import { LETTERHEAD_CONTENT_BOTTOM, LETTERHEAD_CONTENT_TOP } from './apply-letterhead.js'
+import { ensurePdfFonts, pdfBold, pdfFontFamily } from './pdf-fonts.js'
 import type { PdfBranding } from './pdf-branding.js'
+
+ensurePdfFonts()
 
 const colors = {
   ink: '#0f172a',
@@ -10,6 +13,9 @@ const colors = {
   brand: '#0b5fff',
   surface: '#f8fafc',
 }
+
+const font = pdfFontFamily()
+const bold = pdfBold()
 
 /** Default content inset when page itself has no horizontal padding (full-bleed chrome). */
 export const PDF_CONTENT_INSET = 28
@@ -20,7 +26,7 @@ export const pdfStyles = StyleSheet.create({
     paddingBottom: 0,
     paddingHorizontal: 0,
     fontSize: 10,
-    fontFamily: 'Helvetica',
+    fontFamily: font,
     color: colors.ink,
   },
   pageOnLetterhead: {
@@ -35,10 +41,10 @@ export const pdfStyles = StyleSheet.create({
     paddingBottom: 64,
     paddingHorizontal: PDF_CONTENT_INSET,
   },
-  /** Horizontal inset only — vertical letterhead margins live on the Page to avoid blank overflow pages. */
+  /** Keep body clear of fixed signatures above the letterhead footer band. */
   contentOnLetterhead: {
-    paddingTop: 0,
-    paddingBottom: 0,
+    paddingTop: 2,
+    paddingBottom: 44,
     paddingHorizontal: PDF_CONTENT_INSET,
   },
   header: {
@@ -58,12 +64,12 @@ export const pdfStyles = StyleSheet.create({
   },
   headerFallback: {
     fontSize: 16,
-    fontFamily: 'Helvetica-Bold',
+    fontFamily: bold.fontFamily,
     color: colors.brand,
   },
   docTitle: {
     fontSize: 14,
-    fontFamily: 'Helvetica-Bold',
+    fontFamily: bold.fontFamily,
     marginBottom: 4,
   },
   docMeta: {
@@ -76,7 +82,7 @@ export const pdfStyles = StyleSheet.create({
   },
   sectionTitle: {
     fontSize: 11,
-    fontFamily: 'Helvetica-Bold',
+    fontFamily: bold.fontFamily,
     marginBottom: 6,
     color: colors.ink,
   },
@@ -130,28 +136,33 @@ export const pdfStyles = StyleSheet.create({
   },
   totalLabel: { width: 90, textAlign: 'right', color: colors.muted },
   totalValue: { width: 80, textAlign: 'right' },
-  totalStrong: { fontFamily: 'Helvetica-Bold' },
+  totalStrong: {
+    fontFamily: bold.fontFamily,
+  },
   footer: {
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 0,
+    bottom: 16,
   },
   footerOnLetterhead: {
     position: 'absolute',
     left: 0,
     right: 0,
-    // Sit just above the letterhead footer band (page already has bottom padding).
-    bottom: 8,
+    /** Immediately above stamped contact band / teal rule. */
+    bottom: LETTERHEAD_CONTENT_BOTTOM,
   },
   pageNumberWrap: {
-    paddingVertical: 6,
+    paddingTop: 0,
+    paddingBottom: 0,
     paddingHorizontal: PDF_CONTENT_INSET,
   },
   pageNumber: {
-    fontSize: 8,
+    fontSize: 7,
+    fontFamily: font,
     color: colors.muted,
     textAlign: 'right',
+    lineHeight: 1.2,
   },
   termsBody: {
     fontSize: 9,
@@ -176,7 +187,7 @@ export const pdfStyles = StyleSheet.create({
   },
   attachmentLabel: {
     fontSize: 9,
-    fontFamily: 'Helvetica-Bold',
+    fontFamily: bold.fontFamily,
     marginBottom: 4,
     color: colors.ink,
   },
@@ -206,13 +217,28 @@ export function PdfHeader({ branding }: { branding: PdfBranding }) {
   )
 }
 
-export function PdfFooter({ branding }: { branding: PdfBranding }) {
+export function PdfFooter({
+  branding,
+  leftText,
+}: {
+  branding: PdfBranding
+  /** Optional left meta (e.g. contract number · org). */
+  leftText?: string
+}) {
   return (
     <View
       style={branding.reserveLetterheadSpace ? pdfStyles.footerOnLetterhead : pdfStyles.footer}
       fixed
     >
-      <View style={pdfStyles.pageNumberWrap}>
+      <View
+        style={[
+          pdfStyles.pageNumberWrap,
+          leftText
+            ? { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }
+            : {},
+        ]}
+      >
+        {leftText ? <Text style={[pdfStyles.pageNumber, { textAlign: 'left' }]}>{leftText}</Text> : null}
         <Text
           style={pdfStyles.pageNumber}
           render={({ pageNumber, totalPages }) => `Page ${pageNumber} of ${totalPages}`}

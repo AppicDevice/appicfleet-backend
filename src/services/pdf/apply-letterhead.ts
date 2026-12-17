@@ -18,7 +18,7 @@ const A4_HEIGHT = 841.89
  * header and footer bands (full-page letterhead template).
  */
 export const LETTERHEAD_CONTENT_TOP = 108
-export const LETTERHEAD_CONTENT_BOTTOM = 118
+export const LETTERHEAD_CONTENT_BOTTOM = 128
 
 function fitContain(
   embedded: PDFEmbeddedPage,
@@ -41,6 +41,9 @@ function fitContain(
  * Letterhead under content (no Multiply). Content pages must use a transparent
  * background so the letterhead shows through empty areas — Multiply was removing
  * white section titles and column headers.
+ *
+ * Content is drawn 1:1 into the A4 box — never scale/fit in a way that
+ * squashes fonts or shifts dense pages into the letterhead footer.
  */
 export async function applyLetterheadPdf(contentPdf: Buffer, letterheadPdf: Buffer): Promise<Buffer> {
   const contentDoc = await PDFDocument.load(contentPdf)
@@ -60,7 +63,8 @@ export async function applyLetterheadPdf(contentPdf: Buffer, letterheadPdf: Buff
   for (let index = 0; index < pageCount; index += 1) {
     const page = outDoc.addPage([A4_WIDTH, A4_HEIGHT])
     page.drawPage(letterhead, letterheadBox)
-    page.drawPage(contentPages[index], {
+    // Exact A4 placement — preserves glyph aspect and full width on every page.
+    page.drawPage(contentPages[index]!, {
       x: 0,
       y: 0,
       width: A4_WIDTH,

@@ -64,14 +64,26 @@ export const PDF_DAMAGE_HOTSPOTS: PdfDamageHotspot[] = [
 ]
 
 export function normalizeDamagePartKey(value: string): PdfDamagePartKey | undefined {
-  const key = value.trim().toLowerCase().replace(/\s+/g, '_')
-  return PDF_DAMAGE_HOTSPOTS.some((spot) => spot.partType === key)
-    ? (key as PdfDamagePartKey)
+  const key = value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/_+/g, '_')
+  if (PDF_DAMAGE_HOTSPOTS.some((spot) => spot.partType === key)) {
+    return key as PdfDamagePartKey
+  }
+  // Title-case labels from mapContractPdfDamage ("Door Fl" → door_fl)
+  const compact = key.replace(/_+/g, '_')
+  return PDF_DAMAGE_HOTSPOTS.some((spot) => spot.partType === compact)
+    ? (compact as PdfDamagePartKey)
     : undefined
 }
 
 export function normalizeDamageDirection(value: string): 'in' | 'out' | undefined {
   const key = value.trim().toLowerCase()
   if (key === 'in' || key === 'out') return key
+  // Common aliases from UI / legacy data / title-case ("In" / "Out")
+  if (key === 'handover' || key === 'delivery' || key === 'outward') return 'out'
+  if (key === 'return' || key === 'inbound' || key === 'inward') return 'in'
   return undefined
 }

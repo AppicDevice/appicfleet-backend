@@ -519,15 +519,9 @@ export async function generateContractPdfDocument(
     receivedBy: textOf(details.receivedBy) || textOf(details.recBy),
   }
 
-  const currentVehicleId = contract.currentVehicleId
-  // Rental agreement: current vehicle damages only. Replacement PDF uses per-vehicle sections.
-  const mappedDamages = (
-    asReplacementDocument
-      ? damages
-      : damages.filter(
-          (damage) => !damage.vehicleId || damage.vehicleId === currentVehicleId,
-        )
-  ).map(mapContractPdfDamage)
+  // Rental agreement inspection lists every damage recorded on the contract (same as the UI).
+  // Replacement PDFs still split damages per vehicle via vehicleSections below.
+  const mappedDamages = damages.map(mapContractPdfDamage)
   const vehicleSections =
     asReplacementDocument && replacements.length > 0
       ? await buildReplacementVehicleSections({

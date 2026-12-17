@@ -153,8 +153,13 @@ export async function createContractDamage(
 
   try {
     await generateContractPdfDocument(ctx, contract, meta, { reason: 'updated' })
-  } catch {
+  } catch (error) {
     // Damage save must not fail if PDF regeneration fails.
+    console.error('[contract-damage] PDF regeneration failed after damage save', {
+      contractId: contract.id,
+      damageId: damage.id,
+      error: error instanceof Error ? error.message : String(error),
+    })
   }
 
   return toResource(damage)
