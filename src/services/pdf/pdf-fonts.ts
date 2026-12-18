@@ -16,24 +16,44 @@ export const PDF_ARABIC_FAMILY = 'ContractArabic'
 let arabicRegistered = false
 let attempted = false
 
+/**
+ * Arabic-capable fonts, first match wins. PDF_ARABIC_FONT (absolute .ttf path) overrides.
+ * Linux servers: `apt install fonts-noto-core` provides the Noto files below.
+ * Without any of these, Arabic falls back to Helvetica and prints as garbage.
+ */
+function arabicFontCandidates(): string[] {
+  const win = 'C:/Windows/Fonts'
+  const noto = '/usr/share/fonts/truetype/noto'
+  return [
+    process.env.PDF_ARABIC_FONT ?? '',
+    path.join(noto, 'NotoSansArabic-Regular.ttf'),
+    path.join(noto, 'NotoNaskhArabic-Regular.ttf'),
+    '/usr/share/fonts/truetype/fonts-arabeyes/ae_AlArabiya.ttf',
+    '/usr/share/fonts/truetype/kacst/KacstOne.ttf',
+    path.join(win, 'arial.ttf'),
+    path.join(win, 'tahoma.ttf'),
+    path.join(win, 'segoeui.ttf'),
+  ].filter(Boolean)
+}
+
 function tryRegisterArabic(): void {
   if (attempted) return
   attempted = true
 
-  const win = 'C:/Windows/Fonts'
-  const arabicSrc = [
-    path.join(win, 'arial.ttf'),
-    path.join(win, 'tahoma.ttf'),
-    path.join(win, 'segoeui.ttf'),
-  ].find((p) => fs.existsSync(p))
+  // Never split words with hyphens (applies to all text, not only Arabic).
+  Font.registerHyphenationCallback((word) => [word])
 
-  if (!arabicSrc) return
+  const arabicSrc = arabicFontCandidates().find((p) => fs.existsSync(p))
+
+  if (!arabicSrc) {
+    console.warn('[pdf-fonts] No Arabic font found; Arabic text in PDFs will not render. Install fonts-noto-core or set PDF_ARABIC_FONT.')
+    return
+  }
 
   Font.register({
     family: PDF_ARABIC_FAMILY,
     src: arabicSrc,
   })
-  Font.registerHyphenationCallback((word) => [word])
   arabicRegistered = true
 }
 
