@@ -29,13 +29,37 @@ const boldStyle = { fontFamily: BOLD }
 const arStyle = { fontFamily: AR }
 const arBoldStyle = { fontFamily: AR }
 
-const carMapPath = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../../assets/car-map.png',
-)
-const carMapSrc = fs.existsSync(carMapPath)
+/** Bundled under backend/assets so production dist/ can still find it (tsc does not copy PNGs). */
+function resolveCarMapPath(): string | undefined {
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+  const candidates = [
+    // src/services/pdf or dist/services/pdf → backend/assets
+    path.resolve(moduleDir, '../../../assets/car-map.png'),
+    path.join(process.cwd(), 'assets', 'car-map.png'),
+    path.join(process.cwd(), 'backend', 'assets', 'car-map.png'),
+    // Legacy location used by local tsx (src/assets)
+    path.resolve(moduleDir, '../../assets/car-map.png'),
+    path.join(process.cwd(), 'src', 'assets', 'car-map.png'),
+  ]
+  return candidates.find((candidate) => {
+    try {
+      return fs.existsSync(candidate)
+    } catch {
+      return false
+    }
+  })
+}
+
+const carMapPath = resolveCarMapPath()
+const carMapSrc = carMapPath
   ? `data:image/png;base64,${fs.readFileSync(carMapPath).toString('base64')}`
   : undefined
+
+if (!carMapSrc) {
+  console.warn(
+    '[contract-pdf] car-map.png not found; vehicle diagram will show as unavailable. Ship backend/assets/car-map.png with the deploy.',
+  )
+}
 
 const colors = {
   navy: '#1A3B61',
