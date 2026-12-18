@@ -9,6 +9,7 @@ import { Font } from '@react-pdf/renderer'
  * metrics in @react-pdf — text looks vertically compressed / flattened.
  *
  * Arabic: bundled Noto Naskh Arabic (OFL) so Linux production matches local Windows.
+ * Optional override: PDF_ARABIC_FONT=/absolute/path/to.ttf
  */
 export const PDF_FONT_FAMILY = 'Helvetica'
 export const PDF_FONT_BOLD = 'Helvetica-Bold'
@@ -24,8 +25,9 @@ function moduleDir(): string {
   return path.dirname(fileURLToPath(import.meta.url))
 }
 
-/** Bundled font first, then common Linux/Windows system faces. */
+/** Env override, then bundled font, then common Linux/Windows system faces. */
 function resolveArabicFontSrc(): string | undefined {
+  const envOverride = process.env.PDF_ARABIC_FONT?.trim()
   const bundled = [
     // src/services/pdf or dist/services/pdf → backend/assets/fonts
     path.resolve(moduleDir(), '../../../assets/fonts', ARABIC_FONT_FILENAME),
@@ -34,7 +36,7 @@ function resolveArabicFontSrc(): string | undefined {
   ]
   const linux = [
     `/usr/share/fonts/truetype/noto/${ARABIC_FONT_FILENAME}`,
-    '/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf',
+    '/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf',
     '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
     '/usr/share/fonts/truetype/freefont/FreeSans.ttf',
   ]
@@ -44,7 +46,14 @@ function resolveArabicFontSrc(): string | undefined {
     'C:/Windows/Fonts/segoeui.ttf',
   ]
 
-  return [...bundled, ...linux, ...windows].find((candidate) => {
+  const candidates = [
+    ...(envOverride ? [envOverride] : []),
+    ...bundled,
+    ...linux,
+    ...windows,
+  ]
+
+  return candidates.find((candidate) => {
     try {
       return fs.existsSync(candidate)
     } catch {
@@ -57,10 +66,13 @@ function tryRegisterArabic(): void {
   if (attempted) return
   attempted = true
 
+  // Never split words with hyphens (applies to all text, not only Arabic).
+  Font.registerHyphenationCallback((word) => [word])
+
   const arabicSrc = resolveArabicFontSrc()
   if (!arabicSrc) {
     console.warn(
-      '[pdf-fonts] Arabic font not found (bundled Noto missing and no system fallback). Arabic PDF text may render incorrectly.',
+      '[pdf-fonts] Arabic font not found (bundled Noto missing and no system fallback). Set PDF_ARABIC_FONT or ship assets/fonts. Arabic PDF text may render incorrectly.',
     )
     return
   }
@@ -70,7 +82,6 @@ function tryRegisterArabic(): void {
       family: PDF_ARABIC_FAMILY,
       src: arabicSrc,
     })
-    Font.registerHyphenationCallback((word) => [word])
     arabicRegistered = true
     arabicFontPath = arabicSrc
   } catch (error) {
