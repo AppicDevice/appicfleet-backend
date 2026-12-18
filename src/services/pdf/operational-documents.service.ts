@@ -437,52 +437,123 @@ export async function generateContractPdfDocument(
   const staffDriverNameSnap =
     textOf(details.staffDriverName) ||
     (staffDriverEmployee ? employeeDisplayName(staffDriverEmployee) : undefined)
-  // Chauffeur / company driver going with the vehicle → Driver Details; otherwise keep hirer/driver.
+  // Prefer immutable issuance snapshot when present.
+  const partySnapshot =
+    details.partySnapshot && typeof details.partySnapshot === 'object'
+      ? (details.partySnapshot as Record<string, unknown>)
+      : undefined
+  const snapHirer =
+    partySnapshot?.hirer && typeof partySnapshot.hirer === 'object'
+      ? (partySnapshot.hirer as Record<string, unknown>)
+      : undefined
+  const snapPrimary =
+    partySnapshot?.primaryDriver && typeof partySnapshot.primaryDriver === 'object'
+      ? (partySnapshot.primaryDriver as Record<string, unknown>)
+      : undefined
+
+  const {
+    isHirerActingAsDriver,
+    readAdditionalDrivers,
+  } = await import('../contracts/contract-parties.js')
+  const hirerActingAsDriver =
+    typeof partySnapshot?.hirerActingAsDriver === 'boolean'
+      ? partySnapshot.hirerActingAsDriver
+      : isHirerActingAsDriver(details)
+
+  // Chauffeur / company driver going with the vehicle → Driver Details.
   const useStaffAsDriver =
     flagOf(details.chauffeur) && Boolean(staffDriverNameSnap || staffDriverEmployee)
+  const useSeparatePrimary = !useStaffAsDriver && !hirerActingAsDriver
 
   const driverName = useStaffAsDriver
     ? staffDriverNameSnap || contract.driverName || hirerName
-    : contract.driverName || hirerName
+    : useSeparatePrimary
+      ? textOf(snapPrimary?.name) ||
+        textOf(details.drvName) ||
+        contract.driverName ||
+        hirerName
+      : textOf(snapPrimary?.name) || contract.driverName || hirerName
   const driverNationality = useStaffAsDriver
     ? staffDriverEmployee?.nationality || undefined
-    : hirerNationality
+    : useSeparatePrimary
+      ? textOf(snapPrimary?.nationality) || textOf(details.drvNationality) || undefined
+      : textOf(snapPrimary?.nationality) || hirerNationality
   const driverDob = useStaffAsDriver
     ? moneyDate(staffDriverEmployee?.dateOfBirth) || undefined
-    : hirerDob
+    : useSeparatePrimary
+      ? moneyDate(snapPrimary?.dob as string | Date | null | undefined) ||
+        moneyDate(details.drvDob as string | Date | null | undefined)
+      : textOf(snapPrimary?.dob) || hirerDob
   const driverLicense = useStaffAsDriver
     ? staffDriverEmployee?.drivingLicenseNumber ||
       textOf(details.driverLicense) ||
       textOf(details.drivingLicense)
-    : textOf(details.driverLicense) ||
-      textOf(details.drivingLicense) ||
-      textOf(details.custLicenseNumber) ||
-      customer?.licenseNumber
+    : useSeparatePrimary
+      ? textOf(snapPrimary?.licenseNumber) ||
+        textOf(details.drvLicenseNumber) ||
+        textOf(details.driverLicense)
+      : textOf(snapPrimary?.licenseNumber) ||
+        textOf(details.driverLicense) ||
+        textOf(details.drivingLicense) ||
+        textOf(details.custLicenseNumber) ||
+        customer?.licenseNumber
   const driverLicenseIssue = useStaffAsDriver
     ? moneyDate(staffDriverEmployee?.dateOfIssue) ||
       moneyDate(details.driverLicenseIssue as string | Date | null | undefined)
-    : moneyDate(details.driverLicenseIssue as string | Date | null | undefined) ||
-      moneyDate(details.custLicenseIssue as string | Date | null | undefined) ||
-      moneyDate(customer?.licenseIssuedOn)
+    : useSeparatePrimary
+      ? moneyDate(snapPrimary?.licenseIssue as string | Date | null | undefined) ||
+        moneyDate(details.drvLicenseIssue as string | Date | null | undefined)
+      : moneyDate(snapPrimary?.licenseIssue as string | Date | null | undefined) ||
+        moneyDate(details.driverLicenseIssue as string | Date | null | undefined) ||
+        moneyDate(details.custLicenseIssue as string | Date | null | undefined) ||
+        moneyDate(customer?.licenseIssuedOn)
   const driverLicenseExpiry = useStaffAsDriver
     ? moneyDate(staffDriverEmployee?.dateOfExpiry) ||
       moneyDate(details.driverLicenseExpiry as string | Date | null | undefined)
-    : moneyDate(details.driverLicenseExpiry as string | Date | null | undefined) ||
-      moneyDate(details.custLicenseExpiry as string | Date | null | undefined) ||
-      moneyDate(customer?.licenseExpiresOn)
+    : useSeparatePrimary
+      ? moneyDate(snapPrimary?.licenseExpiry as string | Date | null | undefined) ||
+        moneyDate(details.drvLicenseExpiry as string | Date | null | undefined)
+      : moneyDate(snapPrimary?.licenseExpiry as string | Date | null | undefined) ||
+        moneyDate(details.driverLicenseExpiry as string | Date | null | undefined) ||
+        moneyDate(details.custLicenseExpiry as string | Date | null | undefined) ||
+        moneyDate(customer?.licenseExpiresOn)
   const driverLicensePlace = useStaffAsDriver
     ? staffDriverEmployee?.placeOfIssue ||
       textOf(details.driverLicensePlace)
-    : textOf(details.driverLicensePlace) ||
-      textOf(details.custLicensePlace) ||
-      textOf(details.custIdIssuePlace) ||
-      customer?.identityIssuePlace
+    : useSeparatePrimary
+      ? textOf(snapPrimary?.licensePlace) ||
+        textOf(details.drvLicensePlace) ||
+        textOf(details.drvIdIssuePlace)
+      : textOf(snapPrimary?.licensePlace) ||
+        textOf(details.driverLicensePlace) ||
+        textOf(details.custLicensePlace) ||
+        textOf(details.custIdIssuePlace) ||
+        customer?.identityIssuePlace
   const driverPhone = useStaffAsDriver
     ? staffDriverEmployee?.personalPhone ||
       staffDriverEmployee?.workPhone ||
       textOf(details.driverMobile) ||
       textOf(details.driverPhone)
-    : textOf(details.driverMobile) || textOf(details.driverPhone) || hirerPhone
+    : useSeparatePrimary
+      ? textOf(snapPrimary?.phone) || textOf(details.drvMobile) || textOf(details.driverPhone)
+      : textOf(snapPrimary?.phone) ||
+        textOf(details.driverMobile) ||
+        textOf(details.driverPhone) ||
+        hirerPhone
+
+  const additionalDriverRows = (
+    Array.isArray(partySnapshot?.additionalDrivers)
+      ? (partySnapshot!.additionalDrivers as Array<Record<string, unknown>>)
+      : readAdditionalDrivers(details)
+  ).map((row) => ({
+    name: textOf(row.name),
+    phone: textOf(row.mobile) || textOf(row.phone),
+    licenseNumber: textOf(row.licenseNumber),
+    licenseIssuePlace: textOf(row.licensePlace) || textOf(row.licenseCountry),
+    licenseIssuedOn: textOf(row.licenseIssue),
+    licenseExpiresOn: textOf(row.licenseExpiry),
+  }))
+  const firstAdditional = additionalDriverRows[0]
 
   const outAt = handover?.occurredAt instanceof Date ? handover.occurredAt : contract.startsAt
   const inAt = vehicleReturn?.occurredAt instanceof Date ? vehicleReturn.occurredAt : contract.endsAt
@@ -589,15 +660,18 @@ export async function generateContractPdfDocument(
         dailyRate,
         notes: contract.notes,
         hirer: {
-          name: hirerName,
-          nationality: hirerNationality,
-          dateOfBirth: hirerDob,
-          identityNumber: hirerIdNumber,
-          identityExpiresOn: hirerIdExpiry,
-          identityIssuedOn: hirerIdIssue,
-          phone: hirerPhone,
-          email: customer?.email ?? contract.customerSnapshot?.email,
-          address: formatAddress(customer?.address),
+          name: textOf(snapHirer?.name) || hirerName,
+          nationality: textOf(snapHirer?.nationality) || hirerNationality,
+          dateOfBirth: textOf(snapHirer?.dob) || hirerDob,
+          identityNumber: textOf(snapHirer?.idNumber) || hirerIdNumber,
+          identityExpiresOn: textOf(snapHirer?.idExpiry) || hirerIdExpiry,
+          identityIssuedOn: textOf(snapHirer?.idIssue) || hirerIdIssue,
+          phone: textOf(snapHirer?.phone) || hirerPhone,
+          email:
+            textOf(snapHirer?.email) ||
+            customer?.email ||
+            contract.customerSnapshot?.email,
+          address: textOf(snapHirer?.address) || formatAddress(customer?.address),
           type: customer?.type
             ? titleCase(toPublicEnum(customer.type))
             : contract.customerSnapshot?.type
@@ -611,8 +685,9 @@ export async function generateContractPdfDocument(
           identityType: customer?.identityDocumentType
             ? titleCase(toPublicEnum(customer.identityDocumentType))
             : undefined,
-          licenseNumber: customer?.licenseNumber,
-          licenseExpiresOn: moneyDate(customer?.licenseExpiresOn),
+          licenseNumber: textOf(snapHirer?.licenseNumber) || customer?.licenseNumber,
+          licenseExpiresOn:
+            textOf(snapHirer?.licenseExpiry) || moneyDate(customer?.licenseExpiresOn),
           vatNumber: customer?.vatNumber,
           alternatePhone: customer?.alternatePhone,
         },
@@ -627,11 +702,15 @@ export async function generateContractPdfDocument(
           phone: driverPhone,
           authorizedContactName: contract.authorizedContactName,
           staffDriverName: staffDriverNameSnap,
-          additionalDriverSelected: flagOf(details.addDriver),
-          additionalName: textOf(details.addDriverName),
-          additionalPhone: textOf(details.addDriverMobile),
-          additionalLicense: textOf(details.addDriverLicense),
-          additionalLicenseExpiresOn: textOf(details.addDriverLicenseExpiry),
+          // Chauffeur as primary driver overrides the checkbox for PDF display only.
+          hirerActingAsDriver: useStaffAsDriver ? false : hirerActingAsDriver,
+          additionalDriverSelected: additionalDriverRows.length > 0 || flagOf(details.addDriver),
+          additionalName: firstAdditional?.name || textOf(details.addDriverName),
+          additionalPhone: firstAdditional?.phone || textOf(details.addDriverMobile),
+          additionalLicense: firstAdditional?.licenseNumber || textOf(details.addDriverLicense),
+          additionalLicenseExpiresOn:
+            firstAdditional?.licenseExpiresOn || textOf(details.addDriverLicenseExpiry),
+          additionalDrivers: additionalDriverRows,
         },
         vehicle: buildContractPdfVehicle(vehicle, vehicleContext, {
           plate: contract.currentPlate,

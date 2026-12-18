@@ -1,3 +1,5 @@
+import { allocateMoneyByDays, multiplyMoney, normalizeMoney } from '../../utils/money.js'
+
 export const VAT_RATE = 0.05
 /** Extract VAT from a VAT-inclusive (gross) amount: amount × 5/105. */
 export const VAT_PORTION = 5 / 105
@@ -17,6 +19,28 @@ export function periodUnits(days: number, period: RentalPeriod): number {
   if (period === 'weekly') return Math.ceil(days / 7)
   if (period === 'monthly') return Math.ceil(days / 30)
   return days
+}
+
+/** Day divisor for pro-rata extensions (weekly ÷7, monthly ÷30). */
+export function periodDayBasis(period: RentalPeriod): number {
+  if (period === 'weekly') return 7
+  if (period === 'monthly') return 30
+  return 1
+}
+
+/**
+ * Extension rental from a period unit price × calendar days.
+ * Daily: unit × days. Weekly/monthly: allocate unit across 7/30 days, then take `calendarDays`.
+ */
+export function extensionRentalAmount(
+  unitAmount: string,
+  calendarDays: number,
+  period: RentalPeriod,
+): string {
+  const days = Math.max(1, calendarDays)
+  const unit = normalizeMoney(unitAmount)
+  if (period === 'daily') return multiplyMoney(unit, days)
+  return allocateMoneyByDays(unit, periodDayBasis(period), days)
 }
 
 type VatFlags = {

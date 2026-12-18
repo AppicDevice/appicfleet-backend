@@ -239,6 +239,13 @@ const s = StyleSheet.create({
     color: colors.black,
     lineHeight: 1.2,
   },
+  /** Nested Arabic run inside fieldValue — Helvetica has no Arabic glyphs. */
+  fieldValueAr: {
+    fontSize: 8,
+    fontFamily: AR,
+    color: colors.black,
+    lineHeight: 1.2,
+  },
   // —— Table ——
   tableHead: {
     flexDirection: 'row',
@@ -723,6 +730,15 @@ export type ContractPdfParty = {
   alternatePhone?: string
 }
 
+export type ContractPdfAdditionalDriver = {
+  name?: string
+  phone?: string
+  licenseNumber?: string
+  licenseIssuePlace?: string
+  licenseIssuedOn?: string
+  licenseExpiresOn?: string
+}
+
 export type ContractPdfDriver = {
   name?: string
   nationality?: string
@@ -732,11 +748,14 @@ export type ContractPdfDriver = {
   licenseIssuedOn?: string
   licenseExpiresOn?: string
   phone?: string
+  /** When true, primary driver is the hirer (same person). */
+  hirerActingAsDriver?: boolean
   additionalDriverSelected?: boolean
   additionalName?: string
   additionalPhone?: string
   additionalLicense?: string
   additionalLicenseExpiresOn?: string
+  additionalDrivers?: ContractPdfAdditionalDriver[]
   staffDriverName?: string
   authorizedContactName?: string
 }
@@ -965,6 +984,38 @@ function BiLabel({ en, ar }: { en: string; ar: string }) {
   )
 }
 
+const ARABIC_SCRIPT = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+/g
+
+/** Render mixed EN/AR field values with the correct font per run (fixes نعم → E9F). */
+function FieldValueText({ value }: { value?: string }) {
+  const text = display(value) || ' '
+  if (!/[\u0600-\u06FF]/.test(text)) {
+    return <Text style={s.fieldValue}>{text}</Text>
+  }
+  const parts: Array<{ text: string; arabic: boolean }> = []
+  let last = 0
+  for (const match of text.matchAll(ARABIC_SCRIPT)) {
+    const start = match.index ?? 0
+    if (start > last) parts.push({ text: text.slice(last, start), arabic: false })
+    parts.push({ text: match[0]!, arabic: true })
+    last = start + match[0]!.length
+  }
+  if (last < text.length) parts.push({ text: text.slice(last), arabic: false })
+  return (
+    <Text style={s.fieldValue}>
+      {parts.map((part, index) =>
+        part.arabic ? (
+          <Text key={index} style={s.fieldValueAr}>
+            {part.text}
+          </Text>
+        ) : (
+          <Text key={index}>{part.text}</Text>
+        ),
+      )}
+    </Text>
+  )
+}
+
 function FieldCell({
   en,
   ar,
@@ -986,7 +1037,7 @@ function FieldCell({
       ]}
     >
       <BiLabel en={en} ar={ar} />
-      <Text style={s.fieldValue}>{display(value) || ' '}</Text>
+      <FieldValueText value={value} />
     </View>
   )
 }
@@ -1127,8 +1178,25 @@ function ContractDetailsPage({
   const currentSection = isReplacement ? vehicleSections[1] ?? vehicleSections[0] : undefined
   const pageVehicle = currentSection?.vehicle ?? data.vehicle
   const replacedVehicle = replacedSection?.vehicle
-  const hasAdditional =
-    Boolean(driver.additionalDriverSelected) || Boolean(display(driver.additionalName))
+  const additionalDriverRows =
+    driver.additionalDrivers && driver.additionalDrivers.length
+      ? driver.additionalDrivers
+      : driver.additionalDriverSelected || display(driver.additionalName)
+        ? [
+            {
+              name: driver.additionalName,
+              phone: driver.additionalPhone,
+              licenseNumber: driver.additionalLicense,
+              licenseIssuePlace: driver.licenseIssuePlace,
+              licenseIssuedOn: driver.licenseIssuedOn,
+              licenseExpiresOn: driver.additionalLicenseExpiresOn,
+            },
+          ]
+        : []
+  const hasAdditional = additionalDriverRows.length > 0
+  // Follow the contract checkbox only. Do not treat a filled staff-driver
+  // label as “hirer is not driving” (staff can be set without chauffeur mode).
+  const actingAsDriver = driver.hirerActingAsDriver !== false
 
   const startWhen = joinParts(pageVehicle.outDate || data.startsAt, pageVehicle.outTime)
   const endWhen = joinParts(pageVehicle.inDate || data.endsAt, pageVehicle.inTime)
@@ -1208,6 +1276,11 @@ function ContractDetailsPage({
         <View style={s.half}>
           <SectionHead en="Primary Driver Details" ar="بيانات السائق الرئيسي" />
           <View style={s.fieldGrid}>
+            <FieldCell
+              en="Hirer acting as driver"
+              ar="المستأجر هو السائق"
+              value={actingAsDriver ? 'Yes · نعم' : 'No · لا'}
+            />
             <FieldCell en="Full name" ar="الاسم الكامل" value={driver.name} />
             <FieldCell en="Nationality" ar="الجنسية" value={driver.nationality} />
             <FieldCell en="Driving licence no." ar="رقم رخصة القيادة" value={driver.licenseNumber} />
@@ -1248,16 +1321,16 @@ function ContractDetailsPage({
           </View>
         </View>
         {hasAdditional ? (
-          <View style={s.tableRow}>
-            <Text style={[s.tableCell, { width: '22%' }]}>{display(driver.additionalName)}</Text>
-            <Text style={[s.tableCell, { width: '18%' }]}>{display(driver.additionalLicense)}</Text>
-            <Text style={[s.tableCell, { width: '14%' }]}>{display(driver.licenseIssuePlace)}</Text>
-            <Text style={[s.tableCell, { width: '14%' }]}>{display(driver.licenseIssuedOn)}</Text>
-            <Text style={[s.tableCell, { width: '14%' }]}>
-              {display(driver.additionalLicenseExpiresOn)}
-            </Text>
-            <Text style={[s.tableCell, { width: '18%' }]}> </Text>
-          </View>
+          additionalDriverRows.map((row, index) => (
+            <View key={`add-driver-${index}`} style={s.tableRow}>
+              <Text style={[s.tableCell, { width: '22%' }]}>{display(row.name)}</Text>
+              <Text style={[s.tableCell, { width: '18%' }]}>{display(row.licenseNumber)}</Text>
+              <Text style={[s.tableCell, { width: '14%' }]}>{display(row.licenseIssuePlace)}</Text>
+              <Text style={[s.tableCell, { width: '14%' }]}>{display(row.licenseIssuedOn)}</Text>
+              <Text style={[s.tableCell, { width: '14%' }]}>{display(row.licenseExpiresOn)}</Text>
+              <Text style={[s.tableCell, { width: '18%' }]}> </Text>
+            </View>
+          ))
         ) : (
           <View style={s.tableRow}>
             <View

@@ -10,7 +10,7 @@ import {
 import { addMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
 import { conflict } from '../../utils/httpErrors.js'
 import { resolveAddonFeeString } from '../addons/addon-period-fee.js'
-import { periodUnits, type RentalPeriod } from './contract-pricing.js'
+import { extensionRentalAmount, periodUnits, type RentalPeriod } from './contract-pricing.js'
 
 type CustomAddonRow = { enabled?: boolean; fee?: string; qty?: string }
 
@@ -199,7 +199,8 @@ export type ExtensionAddonLine = {
 
 /**
  * Recurring contract add-ons / protection for an extension window.
- * Skips one-time address/delivery fees; bills period-based lines × extension units.
+ * Skips one-time address/delivery fees; bills period fees pro-rated by calendar days
+ * (monthly ÷30, weekly ÷7, daily × days).
  */
 export async function resolveExtensionPeriodAddonLines(input: {
   contract: ContractRecord
@@ -208,10 +209,19 @@ export async function resolveExtensionPeriodAddonLines(input: {
   extensionId: string
 }): Promise<ExtensionAddonLine[]> {
   const details = (input.contract.details ?? {}) as Record<string, unknown>
-  const units = Math.max(1, input.units)
+  const calendarDays = Math.max(1, input.units)
   const chargeRateType = rateTypeForPeriod(input.rentalPeriod)
   const lines: ExtensionAddonLine[] = []
   const prefix = `extension:${input.extensionId}`
+
+  const billProRata = (fee: string, qty = 1): { unitAmount: string; quantityDays: number } => {
+    const single = extensionRentalAmount(fee, calendarDays, input.rentalPeriod)
+    if (qty <= 1) {
+      // Keep exact pro-rata as one line (remainder cents).
+      return { unitAmount: single, quantityDays: 1 }
+    }
+    return { unitAmount: single, quantityDays: qty }
+  }
 
   const catalog = await listAddons({
     organizationId: input.contract.organizationId,
@@ -244,11 +254,12 @@ export async function resolveExtensionPeriodAddonLines(input: {
           ? normalizeMoney(catalogFee)
           : '0.00'
     if (fee === '0.00') continue
+    const billed = billProRata(fee)
     lines.push({
       kind: CHARGE_KINDS.PROTECTION,
       sourceId: `${prefix}:protection:${code}`,
-      unitAmount: fee,
-      quantityDays: units,
+      unitAmount: billed.unitAmount,
+      quantityDays: billed.quantityDays,
       rateType: chargeRateType,
       label: code,
     })
@@ -263,11 +274,12 @@ export async function resolveExtensionPeriodAddonLines(input: {
     const fee = normalizeMoney(feeRaw || '0')
     const qty = Math.max(1, Number.parseInt(String(details.babySeatCount || '1'), 10) || 1)
     if (fee !== '0.00') {
+      const billed = billProRata(fee, qty)
       lines.push({
         kind: CHARGE_KINDS.ADDON,
         sourceId: `${prefix}:baby_seats`,
-        unitAmount: fee,
-        quantityDays: qty * units,
+        unitAmount: billed.unitAmount,
+        quantityDays: billed.quantityDays,
         rateType: chargeRateType,
         label: 'baby_seats',
       })
@@ -281,11 +293,12 @@ export async function resolveExtensionPeriodAddonLines(input: {
     const feeRaw = String(details.insuranceFee ?? catalogFee ?? '0').trim()
     const fee = normalizeMoney(feeRaw || '0')
     if (fee !== '0.00') {
+      const billed = billProRata(fee)
       lines.push({
         kind: CHARGE_KINDS.ADDON,
         sourceId: `${prefix}:insurance`,
-        unitAmount: fee,
-        quantityDays: units,
+        unitAmount: billed.unitAmount,
+        quantityDays: billed.quantityDays,
         rateType: chargeRateType,
         label: 'insurance',
       })
@@ -306,15 +319,15 @@ export async function resolveExtensionPeriodAddonLines(input: {
     const fee = normalizeMoney(String(row.fee?.trim() || catalogFee || '0'))
     if (fee === '0.00') continue
     const qty = Math.max(1, Number.parseInt(row.qty || '1', 10) || 1)
-    const isPerUnit = addon?.chargeType === ADDON_CHARGE_TYPES.PER_UNIT
+    const billed = billProRata(fee, qty)
     lines.push({
       kind:
         addon?.category === ADDON_CATEGORIES.PROTECTION
           ? CHARGE_KINDS.PROTECTION
           : CHARGE_KINDS.ADDON,
       sourceId: `${prefix}:addon:${code.toUpperCase()}`,
-      unitAmount: fee,
-      quantityDays: isPerUnit ? qty * units : units * qty,
+      unitAmount: billed.unitAmount,
+      quantityDays: billed.quantityDays,
       rateType: chargeRateType,
       label: code,
     })

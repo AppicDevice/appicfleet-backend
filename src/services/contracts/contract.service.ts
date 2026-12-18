@@ -105,6 +105,7 @@ import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { addMoney, isZeroMoney, multiplyMoney, normalizeMoney, percentOfMoney } from '../../utils/money.js'
 import {
   computePricing,
+  extensionRentalAmount,
   money as formatMoney,
   periodUnits,
   toNumber,
@@ -209,6 +210,79 @@ function parseDateOnly(value: string | undefined): Date | undefined {
  * Persist the contract "additional driver" fields as a standalone customer with profile type DRIVER,
  * and return the customer id to store on the contract.
  */
+async function upsertDriverCustomer(
+  ctx: AccessContext,
+  meta: RequestMeta,
+  input: {
+    organizationId: string
+    branchId: string
+    name: string
+    phone?: string
+    licenseNumber?: string
+    licenseExpiresOn?: Date
+    existingCustomerId?: string
+    dateOfBirth?: Date
+    nationality?: string
+    identityNumber?: string
+    identityExpiresOn?: Date
+  },
+): Promise<string> {
+  const { firstName, lastName } = splitPersonName(input.name)
+  if (input.existingCustomerId) {
+    const existing = await findCustomerById(input.existingCustomerId)
+    if (
+      existing &&
+      existing.organizationId === input.organizationId &&
+      canAccessCustomer(ctx, existing)
+    ) {
+      await changeCustomer(
+        ctx,
+        input.existingCustomerId,
+        {
+          customerType: CUSTOMER_PROFILE_TYPES.DRIVER,
+          displayName: input.name,
+          phone: input.phone ?? null,
+          licenseNumber: input.licenseNumber ?? null,
+          licenseExpiresOn: input.licenseExpiresOn ?? null,
+          identityNumber: input.identityNumber ?? null,
+          identityExpiresOn: input.identityExpiresOn ?? null,
+          individual: {
+            firstName,
+            lastName,
+            dateOfBirth: input.dateOfBirth ?? undefined,
+            nationality: input.nationality ?? undefined,
+          },
+        },
+        meta,
+      )
+      return input.existingCustomerId
+    }
+  }
+  const created = await addCustomer(
+    ctx,
+    {
+      organizationId: input.organizationId,
+      branchId: input.branchId,
+      type: CUSTOMER_TYPES.INDIVIDUAL,
+      customerType: CUSTOMER_PROFILE_TYPES.DRIVER,
+      displayName: input.name,
+      phone: input.phone,
+      licenseNumber: input.licenseNumber,
+      licenseExpiresOn: input.licenseExpiresOn,
+      identityNumber: input.identityNumber,
+      identityExpiresOn: input.identityExpiresOn,
+      individual: {
+        firstName,
+        lastName,
+        dateOfBirth: input.dateOfBirth,
+        nationality: input.nationality,
+      },
+    },
+    meta,
+  )
+  return created.id
+}
+
 async function resolveAdditionalDriverCustomer(
   ctx: AccessContext,
   meta: RequestMeta,
@@ -219,74 +293,120 @@ async function resolveAdditionalDriverCustomer(
     existingCustomerId?: string
   },
 ): Promise<{ customerId?: string; details: Record<string, unknown> | undefined }> {
-  const details = input.details ? { ...input.details } : undefined
-  if (!detailFlag(details, 'addDriver')) {
-    if (details) {
-      details.additionalDriverCustomerId = ''
-      details.addDriverName = ''
-      details.addDriverMobile = ''
-      details.addDriverLicense = ''
-      details.addDriverLicenseExpiry = ''
-    }
+  const {
+    readAdditionalDrivers,
+    syncLegacyAdditionalDriverFields,
+  } = await import('./contract-parties.js')
+
+  let details = input.details ? { ...input.details } : undefined
+  if (!details) return { customerId: undefined, details }
+
+  let rows = readAdditionalDrivers(details)
+  if (!rows.length) {
+    details = syncLegacyAdditionalDriverFields({
+      ...details,
+      addDriver: false,
+      additionalDrivers: [],
+    })
     return { customerId: undefined, details }
   }
 
-  const name = detailText(details, 'addDriverName')
-  if (!name) {
-    throw invalidField('details.addDriverName', 'Enter the additional driver name.')
-  }
-  const phone = detailText(details, 'addDriverMobile') || undefined
-  const licenseNumber = detailText(details, 'addDriverLicense') || undefined
-  const licenseExpiresOn = parseDateOnly(detailText(details, 'addDriverLicenseExpiry') || undefined)
-  const { firstName, lastName } = splitPersonName(name)
-
-  const existingId =
-    input.existingCustomerId ||
-    detailText(details, 'additionalDriverCustomerId') ||
-    undefined
-
-  if (existingId) {
-    const existing = await findCustomerById(existingId)
-    if (
-      existing &&
-      existing.organizationId === input.organizationId &&
-      canAccessCustomer(ctx, existing)
-    ) {
-      await changeCustomer(
-        ctx,
-        existingId,
-        {
-          customerType: CUSTOMER_PROFILE_TYPES.DRIVER,
-          displayName: name,
-          phone: phone ?? null,
-          licenseNumber: licenseNumber ?? null,
-          licenseExpiresOn: licenseExpiresOn ?? null,
-          individual: { firstName, lastName },
-        },
-        meta,
-      )
-      if (details) details.additionalDriverCustomerId = existingId
-      return { customerId: existingId, details }
+  const seenNames = new Set<string>()
+  const nextRows = []
+  for (const row of rows) {
+    const name = String(row.name ?? '').trim()
+    if (!name) {
+      throw invalidField('details.additionalDrivers', 'Enter each additional driver name.')
     }
-  }
-
-  const created = await addCustomer(
-    ctx,
-    {
+    const nameKey = name.toLowerCase()
+    if (seenNames.has(nameKey)) {
+      throw invalidField('details.additionalDrivers', 'Duplicate additional drivers are not allowed.')
+    }
+    seenNames.add(nameKey)
+    const customerId = await upsertDriverCustomer(ctx, meta, {
       organizationId: input.organizationId,
       branchId: input.branchId,
-      type: CUSTOMER_TYPES.INDIVIDUAL,
-      customerType: CUSTOMER_PROFILE_TYPES.DRIVER,
-      displayName: name,
-      phone,
-      licenseNumber,
-      licenseExpiresOn,
-      individual: { firstName, lastName },
-    },
-    meta,
-  )
-  if (details) details.additionalDriverCustomerId = created.id
-  return { customerId: created.id, details }
+      name,
+      phone: row.mobile || undefined,
+      licenseNumber: row.licenseNumber || undefined,
+      licenseExpiresOn: parseDateOnly(row.licenseExpiry || undefined),
+      existingCustomerId: row.customerId || undefined,
+      dateOfBirth: parseDateOnly(row.dob || undefined),
+      nationality: row.nationality || undefined,
+      identityNumber: row.idNumber || undefined,
+      identityExpiresOn: parseDateOnly(row.idExpiry || undefined),
+    })
+    nextRows.push({ ...row, customerId, name })
+  }
+
+  details.additionalDrivers = nextRows
+  details = syncLegacyAdditionalDriverFields(details)
+  // Prefer contract-level FK when caller passed an existing id that still matches first row.
+  const firstId = nextRows[0]?.customerId || input.existingCustomerId
+  if (firstId) details.additionalDriverCustomerId = firstId
+  return { customerId: firstId, details }
+}
+
+async function resolvePrimaryDriverCustomer(
+  ctx: AccessContext,
+  meta: RequestMeta,
+  input: {
+    organizationId: string
+    branchId: string
+    details?: Record<string, unknown>
+    hirerCustomerId?: string
+  },
+): Promise<{ details: Record<string, unknown> | undefined }> {
+  const { isHirerActingAsDriver } = await import('./contract-parties.js')
+  const details = input.details ? { ...input.details } : undefined
+  if (!details) return { details }
+
+  if (detailFlag(details, 'chauffeur') || isHirerActingAsDriver(details)) {
+    if (isHirerActingAsDriver(details) && input.hirerCustomerId) {
+      details.primaryDriverCustomerId = input.hirerCustomerId
+      details.hirerActingAsDriver = true
+    }
+    if (isHirerActingAsDriver(details)) {
+      details.drvName = detailText(details, 'custName') || details.drvName
+      details.drvMobile = detailText(details, 'custMobile') || details.drvMobile
+      details.drvDob = detailText(details, 'custDob') || details.drvDob
+      details.drvNationality = detailText(details, 'custNationality') || details.drvNationality
+      details.drvIdNumber = detailText(details, 'custIdNumber') || details.drvIdNumber
+      details.drvIdExpiry = detailText(details, 'custIdExpiry') || details.drvIdExpiry
+      details.drvLicenseNumber = detailText(details, 'custLicenseNumber') || details.drvLicenseNumber
+      details.drvLicenseIssue = detailText(details, 'custLicenseIssue') || details.drvLicenseIssue
+      details.drvLicenseExpiry = detailText(details, 'custLicenseExpiry') || details.drvLicenseExpiry
+    }
+    return { details }
+  }
+
+  details.hirerActingAsDriver = false
+  const name = detailText(details, 'drvName')
+  if (!name) {
+    throw invalidField('details.drvName', 'Enter the primary driver name, or mark Hirer Acting as Driver.')
+  }
+  if (input.hirerCustomerId && detailText(details, 'primaryDriverCustomerId') === input.hirerCustomerId) {
+    // Same person as hirer — force acting-as-driver to avoid duplicate associations.
+    details.hirerActingAsDriver = true
+    details.primaryDriverCustomerId = input.hirerCustomerId
+    return { details }
+  }
+
+  const customerId = await upsertDriverCustomer(ctx, meta, {
+    organizationId: input.organizationId,
+    branchId: input.branchId,
+    name,
+    phone: detailText(details, 'drvMobile') || undefined,
+    licenseNumber: detailText(details, 'drvLicenseNumber') || undefined,
+    licenseExpiresOn: parseDateOnly(detailText(details, 'drvLicenseExpiry') || undefined),
+    existingCustomerId: detailText(details, 'primaryDriverCustomerId') || undefined,
+    dateOfBirth: parseDateOnly(detailText(details, 'drvDob') || undefined),
+    nationality: detailText(details, 'drvNationality') || undefined,
+    identityNumber: detailText(details, 'drvIdNumber') || undefined,
+    identityExpiresOn: parseDateOnly(detailText(details, 'drvIdExpiry') || undefined),
+  })
+  details.primaryDriverCustomerId = customerId
+  return { details }
 }
 
 async function resolveStaffDriverEmployee(
@@ -348,6 +468,7 @@ async function linkContractDrivers(
     organizationId: string
     branchId: string
     details?: Record<string, unknown>
+    hirerCustomerId?: string
     existingAdditionalDriverCustomerId?: string
     existingStaffDriverEmployeeId?: string
   },
@@ -355,11 +476,18 @@ async function linkContractDrivers(
   details?: Record<string, unknown>
   additionalDriverCustomerId?: string | null
   staffDriverEmployeeId?: string | null
+  primaryDriverName?: string
 }> {
-  const additional = await resolveAdditionalDriverCustomer(ctx, meta, {
+  const primary = await resolvePrimaryDriverCustomer(ctx, meta, {
     organizationId: input.organizationId,
     branchId: input.branchId,
     details: input.details,
+    hirerCustomerId: input.hirerCustomerId,
+  })
+  const additional = await resolveAdditionalDriverCustomer(ctx, meta, {
+    organizationId: input.organizationId,
+    branchId: input.branchId,
+    details: primary.details,
     existingCustomerId: input.existingAdditionalDriverCustomerId,
   })
   const staff = await resolveStaffDriverEmployee(
@@ -367,11 +495,34 @@ async function linkContractDrivers(
     additional.details,
     input.existingStaffDriverEmployeeId,
   )
+  const { resolvePrimaryDriverName } = await import('./contract-parties.js')
+  const primaryDriverName = resolvePrimaryDriverName({
+    details: staff.details,
+    hirerName: detailText(staff.details, 'custName') || undefined,
+    staffDriverName: detailText(staff.details, 'staffDriverName') || undefined,
+  })
   return {
     details: staff.details,
     additionalDriverCustomerId: additional.customerId ?? null,
     staffDriverEmployeeId: staff.employeeId ?? null,
+    primaryDriverName: primaryDriverName || undefined,
   }
+}
+
+/** Immutable party snapshot at issuance — never overwrite once sealed. */
+async function sealPartySnapshot(contract: ContractRecord): Promise<ContractRecord> {
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  if (details.partySnapshot && typeof details.partySnapshot === 'object') return contract
+  const { buildPartySnapshot } = await import('./contract-parties.js')
+  const partySnapshot = buildPartySnapshot({
+    details,
+    hirerName: contract.customerSnapshot?.displayName,
+    staffDriverName: detailText(details, 'staffDriverName') || undefined,
+  })
+  const saved = await updateActiveContractRecord(contract.id, contract.organizationId, {
+    details: { ...details, partySnapshot },
+  })
+  return saved ?? contract
 }
 
 async function requireVehicle(ctx: AccessContext, vehicleId: string, organizationId: string, type: ContractType) {
@@ -694,6 +845,7 @@ export async function createDraft(
     organizationId,
     branchId,
     details: input.details,
+    hirerCustomerId: customer.id,
   })
   const contractNumber = await allocateContractNumber(organizationId)
   const currency = resolveContractCurrency(linkedDrivers.details)
@@ -715,7 +867,7 @@ export async function createDraft(
       startsAt: input.startsAt,
       endsAt: input.endsAt,
       currency,
-      driverName: input.driverName,
+      driverName: linkedDrivers.primaryDriverName || input.driverName,
       authorizedContactName: input.authorizedContactName,
       additionalDriverCustomerId: linkedDrivers.additionalDriverCustomerId ?? undefined,
       staffDriverEmployeeId: linkedDrivers.staffDriverEmployeeId ?? undefined,
@@ -838,6 +990,7 @@ export async function updateDraft(
     organizationId: contract.organizationId,
     branchId: draftBranchId,
     details: input.details ?? contract.details,
+    hirerCustomerId: customer.id,
     existingAdditionalDriverCustomerId: contract.additionalDriverCustomerId,
     existingStaffDriverEmployeeId: contract.staffDriverEmployeeId,
   })
@@ -855,7 +1008,7 @@ export async function updateDraft(
     startsAt,
     endsAt,
     currency,
-    driverName: input.driverName,
+    driverName: linkedDrivers.primaryDriverName || input.driverName,
     authorizedContactName: input.authorizedContactName,
     additionalDriverCustomerId: linkedDrivers.additionalDriverCustomerId,
     staffDriverEmployeeId: linkedDrivers.staffDriverEmployeeId,
@@ -925,19 +1078,26 @@ async function updateActive(
     organizationId: contract.organizationId,
     branchId: contract.branchId,
     details: mergedDetails,
+    hirerCustomerId: contract.customerId,
     existingAdditionalDriverCustomerId: contract.additionalDriverCustomerId,
     existingStaffDriverEmployeeId: contract.staffDriverEmployeeId,
   })
+  // Active window is locked; keep rentalDays/units aligned with contract starts/ends (incl. extensions).
+  const syncedDetails = syncContractWindowDetailsAfterExtension(
+    linkedDrivers.details,
+    contract.startsAt,
+    contract.endsAt,
+  )
 
   const saved = await updateActiveContractRecord(contract.id, contract.organizationId, {
-    driverName: input.driverName,
+    driverName: linkedDrivers.primaryDriverName || input.driverName,
     authorizedContactName: input.authorizedContactName,
     additionalDriverCustomerId: linkedDrivers.additionalDriverCustomerId,
     staffDriverEmployeeId: linkedDrivers.staffDriverEmployeeId,
     lenderName: input.lenderName,
     borrowCost: input.borrowCost,
     notes: input.notes,
-    details: linkedDrivers.details,
+    details: syncedDetails,
   })
   if (!saved) throw conflict('Contract changed in the meantime. Reload and retry.')
   await audit(AUDIT_ACTIONS.CONTRACT_UPDATE, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
@@ -1449,10 +1609,12 @@ async function autoActivateContract(
     const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
     await syncContractProtectionCharges(activatedRow, ctx.userId)
 
+    const sealed = await sealPartySnapshot(activatedRow)
+
     let invoiceId: string | undefined
     try {
       const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
-      const invoiceResult = await ensureInvoiceOnContractActivation(ctx, activatedRow, meta)
+      const invoiceResult = await ensureInvoiceOnContractActivation(ctx, sealed, meta)
       invoiceId = invoiceResult.invoiceId
     } catch {
       // Activation must succeed even if invoicing fails.
@@ -1460,12 +1622,12 @@ async function autoActivateContract(
 
     try {
       const { generateOperationalPdfsOnActivation } = await import('../pdf/operational-documents.service.js')
-      await generateOperationalPdfsOnActivation(ctx, activatedRow, invoiceId, meta)
+      await generateOperationalPdfsOnActivation(ctx, sealed, invoiceId, meta)
     } catch {
       // Activation must succeed even if PDF generation fails.
     }
 
-    return detail(activatedRow)
+    return detail(sealed)
   } catch (error) {
     if (!activated && !existingAssignment) {
       await releaseVehicleAssignment(assignment.vehicleId, assignment.organizationId, assignment.id)
@@ -1532,10 +1694,12 @@ export async function activateContract(ctx: AccessContext, id: string, meta: Req
   const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
   await syncContractProtectionCharges(saved, ctx.userId)
 
+  const sealed = await sealPartySnapshot(saved)
+
   let invoiceId: string | undefined
   try {
     const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
-    const invoiceResult = await ensureInvoiceOnContractActivation(ctx, saved, meta)
+    const invoiceResult = await ensureInvoiceOnContractActivation(ctx, sealed, meta)
     invoiceId = invoiceResult.invoiceId
   } catch {
     // Activation must succeed even if invoicing fails.
@@ -1543,12 +1707,12 @@ export async function activateContract(ctx: AccessContext, id: string, meta: Req
 
   try {
     const { generateOperationalPdfsOnActivation } = await import('../pdf/operational-documents.service.js')
-    await generateOperationalPdfsOnActivation(ctx, saved, invoiceId, meta)
+    await generateOperationalPdfsOnActivation(ctx, sealed, invoiceId, meta)
   } catch {
     // Activation must succeed even if PDF generation fails.
   }
 
-  return detail(saved)
+  return detail(sealed)
 }
 
 export async function suspendContract(ctx: AccessContext, id: string, meta: RequestMeta) {
@@ -1686,7 +1850,7 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
     throw conflict(`Vehicle is ${toPublicEnum(liveVehicle.status)} and cannot be extended.`)
   }
 
-  // Bill only the added interval: contract rate × period units, with rate-card fallback.
+  // Bill only the added interval: unit price pro-rated by calendar days.
   const quote = await resolveExtensionQuote(contract, vehicle.id, input)
 
   const extended = await withVehicleLock(vehicle.id, async () => {
@@ -1791,9 +1955,10 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
     const code = (error as { code?: number }).code
     if (code !== 11000) throw error
   }
-  const nextDetails = bumpContractTotalsForExtension(
-    (contract.details ?? {}) as Record<string, unknown>,
-    quote,
+  const nextDetails = syncContractWindowDetailsAfterExtension(
+    bumpContractTotalsForExtension((contract.details ?? {}) as Record<string, unknown>, quote),
+    contract.startsAt,
+    input.endsAt,
   )
   const saved = await transitionContract(
     contract.id,
@@ -1816,8 +1981,12 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
     addVat: quote.addVat,
     amountContainsVat: quote.amountContainsVat,
     grandTotal: nextDetails.grandTotal,
+    rentalDays: nextDetails.rentalDays,
   })
   const extendedContract = saved ?? { ...contract, endsAt: input.endsAt, details: nextDetails }
+
+  // Keep source booking return window aligned (edit / booking views / availability).
+  await syncLinkedBookingWindowAfterExtension(extendedContract, input.endsAt).catch(() => undefined)
 
   let extensionInvoiceId: string | undefined
   try {
@@ -1855,6 +2024,81 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
   }
 
   return detail(extendedContract)
+}
+
+/**
+ * Align snapshot booking/rental window fields with the extended contract span
+ * (e.g. 3-day rental + 2-day extension → rentalDays = 5).
+ */
+function syncContractWindowDetailsAfterExtension(
+  details: Record<string, unknown>,
+  startsAt: Date,
+  endsAt: Date,
+): Record<string, unknown> {
+  const next = { ...details }
+  const days = Math.max(
+    1,
+    Math.ceil((endsAt.getTime() - startsAt.getTime()) / (24 * 60 * 60 * 1000)),
+  )
+  const rawPeriod = String(details.rentalPeriod ?? 'daily').toLowerCase()
+  const period: RentalPeriod =
+    rawPeriod === 'weekly' || rawPeriod === 'monthly' ? rawPeriod : 'daily'
+  next.rentalDays = days
+  next.rentalUnits = periodUnits(days, period)
+
+  const endIso = endsAt.toISOString()
+  const endDate = endIso.slice(0, 10)
+  const endTime = endIso.slice(11, 16)
+
+  if (typeof next.endsAt === 'string') next.endsAt = endIso
+  if (typeof next.endDate === 'string' && next.endDate.trim()) next.endDate = endDate
+  if (typeof next.endTime === 'string' && next.endTime.trim()) next.endTime = endTime
+  if (typeof next.returnDate === 'string' && next.returnDate.trim()) next.returnDate = endDate
+  if (typeof next.returnTime === 'string' && next.returnTime.trim()) next.returnTime = endTime
+
+  if (Array.isArray(next.vehicles)) {
+    next.vehicles = next.vehicles.map((row) => {
+      if (!row || typeof row !== 'object') return row
+      const vehicle = { ...(row as Record<string, unknown>) }
+      if (typeof vehicle.endsAt === 'string') vehicle.endsAt = endIso
+      if (typeof vehicle.endDate === 'string' && vehicle.endDate.trim()) vehicle.endDate = endDate
+      if (typeof vehicle.endTime === 'string' && vehicle.endTime.trim()) vehicle.endTime = endTime
+      return vehicle
+    })
+  }
+
+  return next
+}
+
+/** Push the new return instant onto the converted/source booking when present. */
+async function syncLinkedBookingWindowAfterExtension(
+  contract: ContractRecord,
+  endsAt: Date,
+): Promise<void> {
+  if (!contract.bookingId) return
+  const booking = await findBookingById(contract.bookingId)
+  if (!booking || booking.organizationId !== contract.organizationId) return
+  if (
+    booking.status !== BOOKING_STATUSES.CONVERTED &&
+    booking.status !== BOOKING_STATUSES.CONFIRMED
+  ) {
+    return
+  }
+  if (booking.endsAt.getTime() === endsAt.getTime()) return
+  if (endsAt.getTime() <= booking.startsAt.getTime()) return
+
+  const days = billableDays(booking.startsAt, endsAt)
+  const pricing = booking.pricing
+    ? {
+        ...booking.pricing,
+        quantityDays: days,
+      }
+    : undefined
+
+  await transitionBooking(booking.id, booking.organizationId, booking.status, booking.status, {
+    endsAt,
+    ...(pricing ? { pricing } : {}),
+  })
 }
 
 /** Add extension rental + period add-ons + extras (+ VAT on that combined total) onto snapshot totals. */
@@ -1932,7 +2176,10 @@ function bumpContractTotalsForExtension(
   return next
 }
 
-/** Price an extension from the staff-entered unit amount × period units (not the original contract rate). */
+/**
+ * Price an extension from the staff-entered period unit amount × calendar days
+ * (monthly ÷30, weekly ÷7, daily × days) — not ceil(period units).
+ */
 async function resolveExtensionQuote(
   contract: ContractRecord,
   _vehicleId: string,
@@ -1961,8 +2208,10 @@ async function resolveExtensionQuote(
   const rawPeriod = String(input.rentalPeriod ?? details.rentalPeriod ?? 'daily').toLowerCase()
   const rentalPeriod: RentalPeriod =
     rawPeriod === 'weekly' || rawPeriod === 'monthly' ? rawPeriod : 'daily'
-  const days = Math.max(1, Math.ceil((input.endsAt.getTime() - input.startsAt.getTime()) / (24 * 60 * 60 * 1000)))
-  const quantityDays = Math.max(1, periodUnits(days, rentalPeriod))
+  const quantityDays = Math.max(
+    1,
+    Math.ceil((input.endsAt.getTime() - input.startsAt.getTime()) / (24 * 60 * 60 * 1000)),
+  )
   const additionalCharges = '0.00'
   const amountContainsVat = input.amountContainsVat === true
   const addVat = !amountContainsVat && input.addVat === true
@@ -1974,18 +2223,22 @@ async function resolveExtensionQuote(
   }
   const currency = (contract.currency ?? DEFAULT_CURRENCY).toUpperCase()
 
-  const grossTotal = multiplyMoney(unitAmount, quantityDays)
+  const grossTotal = extensionRentalAmount(unitAmount, quantityDays, rentalPeriod)
 
   // Inclusive: store net so exclusive invoice tax rebuilds the same gross.
   // Add VAT / none: store entered amounts; invoice uses taxRatePercent.
-  const rentalBilled = amountContainsVat ? netFromInclusiveGross(grossTotal) : {
-    net: grossTotal,
-    vat: addVat ? percentOfMoney(grossTotal, '5.00') : '0.00',
-  }
+  const rentalBilled = amountContainsVat
+    ? netFromInclusiveGross(grossTotal)
+    : {
+        net: grossTotal,
+        vat: addVat ? percentOfMoney(grossTotal, '5.00') : '0.00',
+      }
 
-  // Inclusive nets may not divide evenly by period units — bill as a single line amount.
-  const chargeQuantity = amountContainsVat ? 1 : quantityDays
-  const billUnitAmount = amountContainsVat ? rentalBilled.net : unitAmount
+  // Daily exclusive: unit × days. Weekly/monthly (and inclusive) bill as one line so
+  // pro-rata remainder cents stay exact.
+  const chargeQuantity = amountContainsVat || rentalPeriod !== 'daily' ? 1 : quantityDays
+  const billUnitAmount =
+    amountContainsVat || rentalPeriod !== 'daily' ? rentalBilled.net : unitAmount
 
   return {
     currency,
@@ -2625,10 +2878,12 @@ async function activateFromHandover(
   const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
   await syncContractProtectionCharges(current, ctx.userId)
 
+  const sealed = await sealPartySnapshot(current)
+
   let invoiceId: string | undefined
   try {
     const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
-    const invoiceResult = await ensureInvoiceOnContractActivation(ctx, current, meta)
+    const invoiceResult = await ensureInvoiceOnContractActivation(ctx, sealed, meta)
     invoiceId = invoiceResult.invoiceId
   } catch {
     // Handover must succeed even if invoicing fails; failures are audited in the invoice service.
@@ -2636,12 +2891,12 @@ async function activateFromHandover(
 
   try {
     const { generateOperationalPdfsOnActivation } = await import('../pdf/operational-documents.service.js')
-    await generateOperationalPdfsOnActivation(ctx, current, invoiceId, meta)
+    await generateOperationalPdfsOnActivation(ctx, sealed, invoiceId, meta)
   } catch {
     // Handover must succeed even if PDF generation fails.
   }
 
-  return detail(current)
+  return detail(sealed)
 }
 
 export async function recordReturn(ctx: AccessContext, id: string, input: ReturnBody, meta: RequestMeta) {
