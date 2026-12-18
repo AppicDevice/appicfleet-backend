@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Font } from '@react-pdf/renderer'
 
 /**
@@ -7,34 +8,74 @@ import { Font } from '@react-pdf/renderer'
  * Custom TTF faces (Arial, Segoe, Calibri) often render with wrong vertical
  * metrics in @react-pdf — text looks vertically compressed / flattened.
  *
- * Arabic: optional separate family so AR glyphs still render.
+ * Arabic: bundled Noto Naskh Arabic (OFL) so Linux production matches local Windows.
  */
 export const PDF_FONT_FAMILY = 'Helvetica'
 export const PDF_FONT_BOLD = 'Helvetica-Bold'
 export const PDF_ARABIC_FAMILY = 'ContractArabic'
 
+const ARABIC_FONT_FILENAME = 'NotoNaskhArabic-Regular.ttf'
+
 let arabicRegistered = false
 let attempted = false
+let arabicFontPath: string | undefined
+
+function moduleDir(): string {
+  return path.dirname(fileURLToPath(import.meta.url))
+}
+
+/** Bundled font first, then common Linux/Windows system faces. */
+function resolveArabicFontSrc(): string | undefined {
+  const bundled = [
+    // src/services/pdf or dist/services/pdf → backend/assets/fonts
+    path.resolve(moduleDir(), '../../../assets/fonts', ARABIC_FONT_FILENAME),
+    path.join(process.cwd(), 'assets', 'fonts', ARABIC_FONT_FILENAME),
+    path.join(process.cwd(), 'backend', 'assets', 'fonts', ARABIC_FONT_FILENAME),
+  ]
+  const linux = [
+    `/usr/share/fonts/truetype/noto/${ARABIC_FONT_FILENAME}`,
+    '/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    '/usr/share/fonts/truetype/freefont/FreeSans.ttf',
+  ]
+  const windows = [
+    'C:/Windows/Fonts/arial.ttf',
+    'C:/Windows/Fonts/tahoma.ttf',
+    'C:/Windows/Fonts/segoeui.ttf',
+  ]
+
+  return [...bundled, ...linux, ...windows].find((candidate) => {
+    try {
+      return fs.existsSync(candidate)
+    } catch {
+      return false
+    }
+  })
+}
 
 function tryRegisterArabic(): void {
   if (attempted) return
   attempted = true
 
-  const win = 'C:/Windows/Fonts'
-  const arabicSrc = [
-    path.join(win, 'arial.ttf'),
-    path.join(win, 'tahoma.ttf'),
-    path.join(win, 'segoeui.ttf'),
-  ].find((p) => fs.existsSync(p))
+  const arabicSrc = resolveArabicFontSrc()
+  if (!arabicSrc) {
+    console.warn(
+      '[pdf-fonts] Arabic font not found (bundled Noto missing and no system fallback). Arabic PDF text may render incorrectly.',
+    )
+    return
+  }
 
-  if (!arabicSrc) return
-
-  Font.register({
-    family: PDF_ARABIC_FAMILY,
-    src: arabicSrc,
-  })
-  Font.registerHyphenationCallback((word) => [word])
-  arabicRegistered = true
+  try {
+    Font.register({
+      family: PDF_ARABIC_FAMILY,
+      src: arabicSrc,
+    })
+    Font.registerHyphenationCallback((word) => [word])
+    arabicRegistered = true
+    arabicFontPath = arabicSrc
+  } catch (error) {
+    console.warn('[pdf-fonts] Failed to register Arabic font:', error)
+  }
 }
 
 /** Call once before building StyleSheet / Document. */
@@ -62,4 +103,10 @@ export function pdfArabicFamily(): string {
 export function hasCustomPdfFont(): boolean {
   ensurePdfFonts()
   return arabicRegistered
+}
+
+/** Resolved Arabic font path after ensurePdfFonts() (for diagnostics). */
+export function resolvedArabicFontPath(): string | undefined {
+  ensurePdfFonts()
+  return arabicFontPath
 }
