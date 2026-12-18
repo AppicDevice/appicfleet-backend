@@ -918,6 +918,9 @@ export async function insertReplacement(input: {
   otherChargeType?: string
   otherChargeAmount?: string
   otherCharges?: Array<{ type: string; amount: string }>
+  billingMethod?: string
+  billingSnapshot?: Record<string, unknown>
+  expectedReturnAt?: Date
   requestedBy: string
   approvedBy: string
 }) {
@@ -945,6 +948,9 @@ export async function insertReplacement(input: {
     otherChargeType: input.otherChargeType,
     otherChargeAmount: input.otherChargeAmount,
     otherCharges: input.otherCharges,
+    billingMethod: input.billingMethod,
+    billingSnapshot: input.billingSnapshot,
+    expectedReturnAt: input.expectedReturnAt,
     requestedBy: toObjectId(input.requestedBy),
     approvedBy: toObjectId(input.approvedBy),
   })

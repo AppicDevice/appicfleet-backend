@@ -204,6 +204,13 @@ export function toContractDetail(input: {
       reason: String(row.reason),
       status: toPublicEnum(String(row.status)),
       occurredAt: iso(row.occurredAt),
+      replacementKind: row.replacementKind ? toPublicEnum(String(row.replacementKind)) : undefined,
+      billingMethod: row.billingMethod ? String(row.billingMethod) : undefined,
+      billingSnapshot:
+        row.billingSnapshot && typeof row.billingSnapshot === 'object'
+          ? (row.billingSnapshot as Record<string, unknown>)
+          : undefined,
+      expectedReturnAt: iso(row.expectedReturnAt),
     })),
     amendments: input.amendments.map((row) => ({
       id: idOf(row._id),

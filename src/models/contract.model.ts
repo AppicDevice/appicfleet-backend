@@ -240,6 +240,11 @@ const replacementSchema = new Schema(
       ],
       default: undefined,
     },
+    /** adjust_amount | additional_amount | recalculate */
+    billingMethod: { type: String, maxlength: 40 },
+    /** Authoritative allocation snapshot (days, amounts, delta, vat). */
+    billingSnapshot: { type: Schema.Types.Mixed },
+    expectedReturnAt: { type: Date },
     requestedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },

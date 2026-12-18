@@ -200,9 +200,28 @@ export const replaceVehicleBodySchema = z
      * Adjust the contract period rate (daily / weekly / monthly in details.dailyRate).
      * `additional` adds the amount to the rate; `discount` subtracts it.
      * Total impact = rate change × billing units (days / weeks / months).
+     * Prefer `billingMethod` for new clients.
      */
     rateAdjustmentKind: z.enum(['additional', 'discount']).optional(),
     rateAdjustmentAmount: moneySchema.optional(),
+    /**
+     * Rental amount treatment for the swap:
+     * - adjust_amount: split original rental across vehicles (no new rental charge)
+     * - additional_amount: keep original + charge agreed extra
+     * - recalculate: price previous days at old rate, remaining at replacement rate
+     */
+    billingMethod: z
+      .enum(['adjust_amount', 'additional_amount', 'recalculate'])
+      .optional()
+      .default('adjust_amount'),
+    additionalCalcType: z.enum(['fixed', 'daily', 'weekly', 'monthly']).optional(),
+    /** Fixed additional amount, or period unit rate when additionalCalcType is rate-based. */
+    additionalAmount: moneySchema.optional(),
+    /** Replacement vehicle period unit rate (recalculate). Falls back to contract dailyRate. */
+    replacementUnitRate: moneySchema.optional(),
+    /** Temporary replacements: when the original vehicle is expected back. */
+    expectedReturnAt: instantSchema.optional(),
+    replacementBillingReason: optionalText(500),
   })
   .superRefine((value, ctx) => {
     const newKm = value.newMileageKm ?? value.mileageKm
@@ -261,6 +280,28 @@ export const replaceVehicleBodySchema = z
         code: z.ZodIssueCode.custom,
         path: ['rateAdjustmentKind'],
         message: 'Choose Additional or Discount.',
+      })
+    }
+    const billingMethod = value.billingMethod ?? 'adjust_amount'
+    if (billingMethod === 'additional_amount') {
+      const extra = value.additionalAmount ?? value.rateAdjustmentAmount
+      if (!extra || extra === '' || extra === '0' || extra === '0.00') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['additionalAmount'],
+          message: 'Enter the additional rental amount.',
+        })
+      }
+    }
+    if (
+      String(value.replacementKind ?? '').toLowerCase() === 'temporary' &&
+      value.expectedReturnAt &&
+      value.expectedReturnAt.getTime() <= value.occurredAt.getTime()
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['expectedReturnAt'],
+        message: 'Expected return must be after the replacement time.',
       })
     }
   })
