@@ -469,6 +469,7 @@ const PREFIX: Record<string, string> = {
   credit_note: 'CN',
   debit_note: 'DN',
   deposit: 'DEP',
+  financial_adjustment: 'FA',
 }
 
 export async function allocateDocumentNumber(organizationId: string, name: keyof typeof PREFIX): Promise<string> {
@@ -1023,6 +1024,12 @@ export async function replaceCreditNoteLines(
     taxAmount: string
     lineTotal: string
     sortOrder: number
+    originalInvoiceLineId?: string
+    originalLineAmount?: string
+    previouslyCreditedAmount?: string
+    taxCode?: string
+    taxTreatment?: string
+    pricingMode?: string
   }>,
 ) {
   const noteId = toObjectId(creditNoteId)

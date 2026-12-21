@@ -25,6 +25,7 @@ const lineSchema = z.object({
   sourceType: z.string().trim().max(32).optional(),
   sourceId: z.string().trim().max(64).optional(),
   chargeId: objectIdSchema.optional(),
+  originalInvoiceLineId: objectIdSchema.optional(),
 })
 
 export const createInvoiceBodySchema = z

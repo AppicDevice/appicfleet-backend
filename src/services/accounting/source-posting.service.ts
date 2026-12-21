@@ -8,7 +8,7 @@ import {
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { findMappedAccountId } from '../../repositories/accounting/accounting.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
-import { normalizeMoney } from '../../utils/money.js'
+import { compareMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { conflict, invalidField } from '../../utils/httpErrors.js'
 import { assertPermission, hasPermission } from '../authorization/authorization.service.js'
 import { createJournalDraft, postJournal, type JournalLineBody } from './posting.service.js'
@@ -35,6 +35,8 @@ export type SourcePostBody = {
   /** Prefer bank clearing when payment method is bank/transfer/cheque. */
   useBank?: boolean
   idempotencyKey: string
+  taxAmount?: string
+  taxableAmount?: string
 }
 
 export type SourcePostOptions = {
@@ -58,6 +60,20 @@ async function requireMapped(
   return accountId
 }
 
+async function optionalMapped(organizationId: string, legalEntityId: string, role: AccountRole) {
+  return findMappedAccountId(organizationId, legalEntityId, role)
+}
+
+function taxParts(amount: string, body: SourcePostBody) {
+  const taxAmount = body.taxAmount ? normalizeMoney(body.taxAmount) : '0.00'
+  const taxableAmount = body.taxableAmount
+    ? normalizeMoney(body.taxableAmount)
+    : compareMoney(taxAmount, '0.00') > 0
+      ? subtractMoney(amount, taxAmount)
+      : amount
+  return { taxAmount, taxableAmount }
+}
+
 function resolveSourceModule(module: OperationalSourceModule) {
   if (module === 'finance') return SOURCE_MODULES.FINANCE
   if (module === 'charges') return SOURCE_MODULES.CHARGES
@@ -72,9 +88,12 @@ async function buildLines(
   const sourceType = body.sourceType.toUpperCase()
   const cashRole = body.useBank ? ACCOUNT_ROLES.BANK : ACCOUNT_ROLES.CASH
 
-  if (body.sourceModule === 'finance' && sourceType === 'INVOICE') {
+  if (body.sourceModule === 'finance' && (sourceType === 'INVOICE' || sourceType === 'DEBIT_NOTE')) {
     const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
     const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_REVENUE)
+    const vatAccount = await optionalMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.OUTPUT_VAT)
+    const { taxAmount, taxableAmount } = taxParts(amount, body)
+    const split = Boolean(vatAccount) && compareMoney(taxAmount, '0.00') > 0
     return {
       journalType: JOURNAL_TYPES.SALES,
       lines: [
@@ -89,30 +108,57 @@ async function buildLines(
         {
           accountId: revenue,
           debit: '0.00',
-          credit: amount,
+          credit: split ? taxableAmount : amount,
           customerId: body.customerId,
           invoiceId: body.invoiceId,
           contractId: body.contractId,
         },
+        ...(split
+          ? [
+              {
+                accountId: vatAccount!,
+                debit: '0.00',
+                credit: taxAmount,
+                customerId: body.customerId,
+                invoiceId: body.invoiceId,
+                contractId: body.contractId,
+              },
+            ]
+          : []),
       ],
     }
   }
 
-  // Mirror of invoice: reduce revenue and AR when a credit note posts.
+  // Mirror of invoice: reduce revenue, VAT and AR when a credit note posts.
   if (body.sourceModule === 'finance' && sourceType === 'CREDIT_NOTE') {
     const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
     const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_REVENUE)
+    const vatAccount = await optionalMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.OUTPUT_VAT)
+    const { taxAmount, taxableAmount } = taxParts(amount, body)
+    const split = Boolean(vatAccount) && compareMoney(taxAmount, '0.00') > 0
     return {
       journalType: JOURNAL_TYPES.SALES,
       lines: [
         {
           accountId: revenue,
-          debit: amount,
+          debit: split ? taxableAmount : amount,
           credit: '0.00',
           customerId: body.customerId,
           invoiceId: body.invoiceId,
           contractId: body.contractId,
         },
+        ...(split
+          ? [
+              {
+                accountId: vatAccount!,
+                debit: taxAmount,
+                credit: '0.00',
+                customerId: body.customerId,
+                invoiceId: body.invoiceId,
+                contractId: body.contractId,
+              },
+            ]
+          : []),
         {
           accountId: ar,
           debit: '0.00',
@@ -281,6 +327,22 @@ async function buildLines(
       lines: [
         { accountId: liability, debit: amount, credit: '0.00', customerId: body.customerId },
         { accountId: cash, debit: '0.00', credit: amount, customerId: body.customerId },
+      ],
+    }
+  }
+
+  if (body.sourceModule === 'procurement' && sourceType === 'SUPPLIER_CREDIT_NOTE') {
+    const expense = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_EXPENSE)
+    const ap = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_PAYABLE)
+    const vatAccount = await optionalMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.INPUT_VAT)
+    const { taxAmount, taxableAmount } = taxParts(amount, body)
+    const split = Boolean(vatAccount) && compareMoney(taxAmount, '0.00') > 0
+    return {
+      journalType: JOURNAL_TYPES.PURCHASE,
+      lines: [
+        { accountId: ap, debit: amount, credit: '0.00', vendorId: body.vendorId },
+        { accountId: expense, debit: '0.00', credit: split ? taxableAmount : amount, vendorId: body.vendorId },
+        ...(split ? [{ accountId: vatAccount!, debit: '0.00', credit: taxAmount, vendorId: body.vendorId }] : []),
       ],
     }
   }

@@ -152,6 +152,10 @@ export async function getCustomer(
   const customer = await loadAccessibleCustomer(ctx, id)
   const resource = toCustomerResource(customer, canReveal(ctx, revealRequested))
   const credit = await computeCustomerCreditExposure(customer)
+  const { sumCustomerAvailableCredit } = await import(
+    '../../repositories/finance/financial-adjustment.repository.js'
+  )
+  const availableCreditBalance = await sumCustomerAvailableCredit(customer.organizationId, customer.id)
   return {
     ...resource,
     credit: {
@@ -161,6 +165,7 @@ export async function getCustomer(
       exposure: credit.exposure,
       available: credit.available,
       currency: credit.currency,
+      availableCreditBalance,
     },
   }
 }

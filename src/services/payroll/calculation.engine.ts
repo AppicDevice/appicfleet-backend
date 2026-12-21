@@ -68,6 +68,16 @@ export type EmployeeCalcInput = {
   adjustments: PayrollAdjustmentRecord[]
   overtime: PayrollOvertimeRecord[]
   advances: EmployeeAdvanceRecord[]
+  commissions?: Array<{ id: string; amount: string; currency: string; sourceDocumentNumber?: string }>
+  recoveries?: Array<{
+    id: string
+    remainingAmount: string
+    installmentAmount: string
+    currency: string
+    recoveryNumber: string
+    deductionLimitPercent?: string
+  }>
+  encashments?: Array<{ id: string; amount: string; currency: string }>
   allowNegativeNet?: boolean
 }
 
@@ -249,6 +259,59 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
     })
   }
 
+  for (const commission of input.commissions ?? []) {
+    if (commission.currency.toUpperCase() !== currency) {
+      exceptions.push({
+        code: PAYROLL_EXCEPTION_CODES.CURRENCY_MISMATCH,
+        message: `Commission currency mismatch for employee ${input.employee.employeeNumber}.`,
+      })
+      continue
+    }
+    const signed = commission.amount.startsWith('-')
+      ? commission.amount
+      : normalizeMoney(commission.amount)
+    if (signed.startsWith('-')) {
+      deductions.push({
+        code: 'COMMISSION_ADJ',
+        name: `Commission adjustment ${commission.sourceDocumentNumber ?? ''}`.trim(),
+        componentType: SALARY_COMPONENT_TYPES.DEDUCTION,
+        category: SALARY_COMPONENT_CATEGORIES.COMMISSION,
+        amount: signed.slice(1),
+        source: 'commission',
+        sourceId: commission.id,
+      })
+    } else if (compareMoney(signed, '0.00') > 0) {
+      earnings.push({
+        code: 'COMMISSION',
+        name: `Commission ${commission.sourceDocumentNumber ?? ''}`.trim(),
+        componentType: SALARY_COMPONENT_TYPES.EARNING,
+        category: SALARY_COMPONENT_CATEGORIES.COMMISSION,
+        amount: signed,
+        source: 'commission',
+        sourceId: commission.id,
+      })
+    }
+  }
+
+  for (const encashment of input.encashments ?? []) {
+    if (encashment.currency.toUpperCase() !== currency) {
+      exceptions.push({
+        code: PAYROLL_EXCEPTION_CODES.CURRENCY_MISMATCH,
+        message: `Leave encashment currency mismatch for employee ${input.employee.employeeNumber}.`,
+      })
+      continue
+    }
+    earnings.push({
+      code: 'LEAVE_ENCASH',
+      name: 'Leave encashment',
+      componentType: SALARY_COMPONENT_TYPES.EARNING,
+      category: SALARY_COMPONENT_CATEGORIES.OTHER_EARNING,
+      amount: normalizeMoney(encashment.amount),
+      source: 'encashment',
+      sourceId: encashment.id,
+    })
+  }
+
   for (const advance of input.advances) {
     if (advance.currency.toUpperCase() !== currency) {
       exceptions.push({
@@ -269,6 +332,35 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
         amount,
         source: 'advance',
         sourceId: advance.id,
+      })
+    }
+  }
+
+  const grossBeforeRecoveries = earnings.length ? addMoney(...earnings.map((e) => e.amount)) : '0.00'
+  for (const recovery of input.recoveries ?? []) {
+    if (recovery.currency.toUpperCase() !== currency) {
+      exceptions.push({
+        code: PAYROLL_EXCEPTION_CODES.CURRENCY_MISMATCH,
+        message: `Recovery currency mismatch for employee ${input.employee.employeeNumber}.`,
+      })
+      continue
+    }
+    const installment = normalizeMoney(recovery.installmentAmount)
+    const remaining = normalizeMoney(recovery.remainingAmount)
+    let amount = compareMoney(installment, remaining) > 0 ? remaining : installment
+    if (recovery.deductionLimitPercent) {
+      const cap = percentOfMoney(grossBeforeRecoveries, recovery.deductionLimitPercent)
+      if (compareMoney(amount, cap) > 0) amount = cap
+    }
+    if (compareMoney(amount, '0.00') > 0) {
+      deductions.push({
+        code: 'EMP_RECOVERY',
+        name: `Employee recovery ${recovery.recoveryNumber}`,
+        componentType: SALARY_COMPONENT_TYPES.DEDUCTION,
+        category: SALARY_COMPONENT_CATEGORIES.OTHER_DEDUCTION,
+        amount,
+        source: 'recovery',
+        sourceId: recovery.id,
       })
     }
   }

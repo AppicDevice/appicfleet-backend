@@ -78,6 +78,11 @@ export type EmployeeRecord = {
   placeOfIssue?: string
   dateOfIssue?: Date
   dateOfExpiry?: Date
+  bankName?: string
+  accountName?: string
+  iban?: string
+  wpsPersonId?: string
+  labourCardNumber?: string
   status: EmploymentStatus
   employmentType: EmploymentType
   jobTitle?: string
@@ -224,6 +229,11 @@ function toEmployee(doc: LeanDoc): EmployeeRecord {
     placeOfIssue: doc.placeOfIssue ? String(doc.placeOfIssue) : undefined,
     dateOfIssue: doc.dateOfIssue as Date | undefined,
     dateOfExpiry: doc.dateOfExpiry as Date | undefined,
+    bankName: doc.bankName ? String(doc.bankName) : undefined,
+    accountName: doc.accountName ? String(doc.accountName) : undefined,
+    iban: doc.iban ? String(doc.iban) : undefined,
+    wpsPersonId: doc.wpsPersonId ? String(doc.wpsPersonId) : undefined,
+    labourCardNumber: doc.labourCardNumber ? String(doc.labourCardNumber) : undefined,
     status: doc.status as EmploymentStatus,
     employmentType: doc.employmentType as EmploymentType,
     jobTitle: doc.jobTitle ? String(doc.jobTitle) : undefined,
@@ -515,6 +525,11 @@ export async function updateEmployee(
     placeOfIssue: string | null
     dateOfIssue: Date | null
     dateOfExpiry: Date | null
+    bankName: string | null
+    accountName: string | null
+    iban: string | null
+    wpsPersonId: string | null
+    labourCardNumber: string | null
     status: EmploymentStatus
     employmentType: EmploymentType
     jobTitle: string | null
@@ -562,6 +577,11 @@ export async function updateEmployee(
   assign('placeOfIssue', patch.placeOfIssue)
   assign('dateOfIssue', patch.dateOfIssue)
   assign('dateOfExpiry', patch.dateOfExpiry)
+  assign('bankName', patch.bankName)
+  assign('accountName', patch.accountName)
+  assign('iban', patch.iban)
+  assign('wpsPersonId', patch.wpsPersonId)
+  assign('labourCardNumber', patch.labourCardNumber)
   if (patch.status) $set.status = patch.status
   if (patch.employmentType) $set.employmentType = patch.employmentType
   assign('jobTitle', patch.jobTitle)

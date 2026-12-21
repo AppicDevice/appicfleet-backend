@@ -772,6 +772,11 @@ export async function listLeavePolicies(filter: {
   return { items: (items as LeanDoc[]).map(mapLeavePolicy), total }
 }
 
+export async function findLeaveBalanceById(id: string) {
+  const doc = await EmployeeLeaveBalanceModel.findById(oid(id)).lean()
+  return doc ? mapLeaveBalance(doc as LeanDoc) : null
+}
+
 export async function findLeaveBalance(
   organizationId: string,
   employeeId: string,

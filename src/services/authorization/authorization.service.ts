@@ -190,6 +190,12 @@ export function assertPermission(ctx: AccessContext, permission: PermissionInput
   if (!hasPermission(ctx, permission)) throw forbidden()
 }
 
+/** Allows either the document permission or the centralized adjustment permission. */
+export function assertAnyPermission(ctx: AccessContext, permissions: readonly PermissionInput[]): void {
+  if (permissions.some((permission) => hasPermission(ctx, permission))) return
+  throw forbidden()
+}
+
 export function assertOrganizationAccess(ctx: AccessContext, organizationId: string): void {
   if (!hasOrganizationAccess(ctx, organizationId)) {
     throw forbidden('You do not have access to this organization.')

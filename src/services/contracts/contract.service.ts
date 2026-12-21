@@ -2822,34 +2822,18 @@ async function issueReplacementCreditNote(
   const posted = page.items.find((row) => row.status === DOC_STATUSES.POSTED)
   if (!posted) return
 
-  const { createCreditNoteDraft, postCreditNote } = await import('../finance/note.service.js')
-  if (!hasPermission(ctx, PERMISSIONS.CREDIT_NOTE_CREATE)) return
-
-  const draft = await createCreditNoteDraft(
+  const { requestOperationalCredit } = await import('../finance/financial-adjustment.service.js')
+  await requestOperationalCredit({
     ctx,
-    {
-      invoiceId: posted.id,
-      documentDate: new Date(),
-      reason: `Vehicle replacement recalculation credit (${replacementId})`,
-      lines: [
-        {
-          description: 'Vehicle replacement — rental recalculation credit',
-          quantity: 1,
-          unitPrice: normalizeMoney(creditAmount),
-          discountAmount: '0.00',
-          taxRatePercent: '0.00',
-        },
-      ],
-    },
     meta,
-  )
-  if (hasPermission(ctx, PERMISSIONS.CREDIT_NOTE_POST)) {
-    try {
-      await postCreditNote(ctx, draft.id, meta)
-    } catch {
-      // Draft remains for manual post.
-    }
-  }
+    invoiceId: posted.id,
+    amount: creditAmount,
+    reason: `Vehicle replacement recalculation credit (${replacementId})`,
+    sourceModule: 'CONTRACTS',
+    sourceType: 'VEHICLE_REPLACEMENT',
+    sourceId: replacementId,
+    contractId: contract.id,
+  })
 }
 
 async function inspection(

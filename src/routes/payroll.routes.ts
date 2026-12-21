@@ -3,6 +3,8 @@ import { PERMISSIONS } from '../constants/permissions.js'
 import {
   approveAdjustmentHandler,
   approveAdvanceHandler,
+  disburseAdvanceHandler,
+  repayAdvanceHandler,
   approveBonusHandler,
   approveDeductionHandler,
   approveOvertimeHandler,
@@ -51,6 +53,8 @@ import {
   calculateRunBodySchema,
   createAdjustmentBodySchema,
   createAdvanceBodySchema,
+  disburseAdvanceBodySchema,
+  repayAdvanceBodySchema,
   createBonusBodySchema,
   createDeductionBodySchema,
   createOvertimeBodySchema,
@@ -318,6 +322,18 @@ payrollRouter.post(
   requirePermission(PERMISSIONS.PAYROLL_APPROVE),
   validate({ params: idParamsSchema }),
   approveAdvanceHandler,
+)
+payrollRouter.post(
+  '/advances/:id/disburse',
+  requirePermission(PERMISSIONS.PAYROLL_PAY),
+  validate({ params: idParamsSchema, body: disburseAdvanceBodySchema }),
+  disburseAdvanceHandler,
+)
+payrollRouter.post(
+  '/advances/:id/repay',
+  requirePermission(PERMISSIONS.PAYROLL_ADJUST),
+  validate({ params: idParamsSchema, body: repayAdvanceBodySchema }),
+  repayAdvanceHandler,
 )
 
 payrollRouter.get(

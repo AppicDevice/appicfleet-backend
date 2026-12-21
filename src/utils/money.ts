@@ -89,6 +89,19 @@ export function percentOfMoney(amount: string, ratePercent: string): string {
 }
 
 /**
+ * Prorates `amount` by `numerator / denominator` with half-up cent rounding.
+ * Used to remove VAT from collected amounts without floating-point math.
+ */
+export function prorateMoney(amount: string, numerator: string, denominator: string): string {
+  const denom = toCents(denominator)
+  if (denom === 0n) return '0.00'
+  const product = toCents(amount) * toCents(numerator)
+  const half = denom < 0n ? -denom / 2n : denom / 2n
+  const rounded = product >= 0n ? (product + half) / denom : (product - half) / denom
+  return fromCents(rounded)
+}
+
+/**
  * Prorate a money total across days (D004). Uses integer cents with remainder
  * distributed to the first days so parts always sum exactly to the total.
  * Example: 2500.00 over 30 days → 9 days = 750.00, remaining 21 = 1750.00.

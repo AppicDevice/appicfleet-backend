@@ -3,7 +3,7 @@ import { Booking } from '../../models/booking.model.js'
 import { Contract, ContractCharge } from '../../models/contract.model.js'
 import { Customer } from '../../models/customer.model.js'
 import { Fine, Refund, Toll } from '../../models/charges.model.js'
-import { Invoice, Payment } from '../../models/finance.model.js'
+import { CreditNote, Invoice, Payment } from '../../models/finance.model.js'
 import { Expense, WorkOrder } from '../../models/procurement.model.js'
 import { EInvoiceDocument } from '../../models/tax.model.js'
 import { Vehicle } from '../../models/vehicle.model.js'
@@ -85,6 +85,38 @@ export async function sumPostedInvoiceRevenue(
     }
   }
   return { amount: total, count, currency: primary._id ? String(primary._id) : null }
+}
+
+/** Posted credit notes in [from, toExclusive) by documentDate. Draft/rejected notes are excluded. */
+export async function sumPostedCreditNotes(
+  scope: ScopeFilter,
+  from: Date,
+  toExclusive: Date,
+): Promise<{ amount: string; count: number; currency: string | null }> {
+  const rows = await CreditNote.aggregate([
+    {
+      $match: {
+        ...buildScopeMatch(scope),
+        status: DOC_STATUSES.POSTED,
+        documentDate: { $gte: from, $lt: toExclusive },
+      },
+    },
+    {
+      $group: {
+        _id: '$currency',
+        amount: decimalSum('totalAmount'),
+        count: { $sum: 1 },
+      },
+    },
+    { $sort: { count: -1 } },
+  ])
+  if (rows.length === 0) return { amount: '0.00', count: 0, currency: null }
+  const primary = rows[0]!
+  return {
+    amount: moneyFromAgg(primary.amount),
+    count: primary.count as number,
+    currency: primary._id ? String(primary._id) : null,
+  }
 }
 
 export async function revenueTrend(

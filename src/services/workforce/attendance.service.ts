@@ -33,6 +33,7 @@ import {
   recordAuditEvent,
 } from '../audit/audit.service.js'
 import { calculateAttendance } from './attendance-calculation.js'
+import { assertAttendancePeriodUnlocked } from '../hr-finance/hr-finance.service.js'
 import {
   getZonedWeekday,
   resolveBusinessDate,
@@ -440,6 +441,7 @@ export async function requestCorrection(
   meta?: RequestMeta,
 ) {
   const record = await getAttendance(ctx, attendanceId)
+  await assertAttendancePeriodUnlocked(record.organizationId, record.legalEntityId, record.businessDate)
   const correction = await insertCorrection({
     organizationId: record.organizationId,
     legalEntityId: record.legalEntityId,
@@ -490,6 +492,7 @@ export async function reviewCorrection(
   if (body.approve) {
     const record = await findAttendanceById(correction.attendanceRecordId)
     if (!record) throw notFound('Attendance record was not found.')
+    await assertAttendancePeriodUnlocked(record.organizationId, record.legalEntityId, record.businessDate)
     const clockIn = correction.requestedClockInAt ?? record.clockInAt
     const clockOut = correction.requestedClockOutAt ?? record.clockOutAt
     const calc = calculateAttendance({

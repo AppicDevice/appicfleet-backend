@@ -67,6 +67,7 @@ export type CustomerResource = CustomerListResource & {
     exposure: string
     available: string | null
     currency: string
+    availableCreditBalance?: string
   }
   createdBy: string
   updatedAt: string

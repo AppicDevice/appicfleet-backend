@@ -21,7 +21,7 @@ import {
   transitionEInvoice,
 } from '../../repositories/tax/tax.repository.js'
 import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
-import { listInvoiceLines } from '../../repositories/finance/finance.repository.js'
+import { findCreditNoteById, listCreditNoteLines, listInvoiceLines } from '../../repositories/finance/finance.repository.js'
 import { findLegalEntityById } from '../../repositories/legal-entities/legal-entity.repository.js'
 import { findOrganizationById } from '../../repositories/organizations/organization.repository.js'
 import type { AccessContext } from '../../types/access.js'
@@ -29,7 +29,7 @@ import type { RequestMeta } from '../../types/http.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
-import { assertPermission } from '../authorization/authorization.service.js'
+import { assertAnyPermission, assertPermission } from '../authorization/authorization.service.js'
 import { loadAccessibleInvoice } from '../finance/finance-access.js'
 import { canTransitionEInvoice, isRetryableEInvoiceStatus } from '../tax/tax-rules.js'
 import { loadAccessibleEInvoice, resolveTaxOrganization } from '../tax/tax-access.js'
@@ -506,4 +506,118 @@ export async function cancelEInvoice(ctx: AccessContext, id: string, reason: str
     metadata: { reason },
   })
   return toEInvoiceResource(updated)
+}
+
+/**
+ * Generates an internal credit-note e-invoice using the existing sandbox/provider adapter.
+ * Does not invent a live ASP contract. Retrying the same posted credit note returns the existing document.
+ */
+export async function generateEInvoiceFromCreditNote(ctx: AccessContext, creditNoteId: string, meta: RequestMeta) {
+  assertAnyPermission(ctx, [PERMISSIONS.EINVOICE_GENERATE, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST])
+  const note = await findCreditNoteById(creditNoteId)
+  if (!note) throw notFound('Credit note was not found.')
+  if (note.status !== DOC_STATUSES.POSTED) {
+    throw invalidField('status', 'Only posted credit notes can generate e-invoices.')
+  }
+  const existing = await findEInvoiceBySource(note.organizationId, TAX_SOURCE_TYPES.CREDIT_NOTE, note.id)
+  if (
+    existing &&
+    ![EINVOICE_STATUSES.CANCELLED, EINVOICE_STATUSES.NOT_READY].includes(String(existing.status) as never)
+  ) {
+    return toEInvoiceResource(existing)
+  }
+  const lines = await listCreditNoteLines(note.id)
+  const calculated = calculateTaxDocument(
+    lines.map((line) => ({
+      description: String(line.description),
+      quantity: Number(line.quantity),
+      unitPrice: String(line.unitPrice),
+      discountAmount: String(line.discountAmount ?? '0.00'),
+      taxRatePercent: String(line.taxRatePercent ?? '0.00'),
+      taxCode: line.taxCode ? String(line.taxCode) : undefined,
+      taxTreatment: line.taxTreatment as never,
+      pricingMode: line.pricingMode as never,
+    })),
+  )
+  const { config, supplier } = await resolveSupplierParty(note.organizationId, note.legalEntityId)
+  const model: InternalEInvoiceModel = {
+    documentNumber: note.documentNumber ?? '',
+    issueDate: note.documentDate.toISOString(),
+    currency: note.currency,
+    supplier,
+    customer: { name: note.customerDisplayName },
+    lines: calculated.lines.map((line) => ({
+      description: line.description,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      taxableAmount: line.taxableAmount,
+      taxRatePercent: line.taxRatePercent,
+      taxAmount: line.taxAmount,
+      lineTotal: line.lineTotal,
+      taxCode: line.taxCode,
+    })),
+    taxSummary: calculated.summaryByCode.map((row) => ({
+      taxCode: row.taxCode,
+      taxRatePercent: row.taxRatePercent,
+      taxableAmount: row.taxableAmount,
+      taxAmount: row.taxAmount,
+    })),
+    totals: {
+      taxableAmount: note.taxableAmount,
+      taxAmount: note.taxAmount,
+      totalAmount: note.totalAmount,
+    },
+  }
+  const issues = validateInternalEInvoice(model, {
+    vatRegistrationStatus: config ? String(config.vatRegistrationStatus) : undefined,
+    vatRegistrationNumber: config?.vatRegistrationNumber ? String(config.vatRegistrationNumber) : undefined,
+    invoiceStatus: note.status,
+  })
+  const status = issues.length ? EINVOICE_STATUSES.NOT_READY : EINVOICE_STATUSES.GENERATED
+  const version = existing ? Number(existing.documentVersion) + 1 : 1
+  const created = await insertEInvoiceDocument({
+    organizationId: note.organizationId,
+    legalEntityId: note.legalEntityId,
+    branchId: note.branchId,
+    sourceType: TAX_SOURCE_TYPES.CREDIT_NOTE,
+    sourceId: note.id,
+    documentNumber: note.documentNumber,
+    customerId: note.customerId,
+    customerDisplayName: note.customerDisplayName,
+    issueDate: note.documentDate,
+    currency: note.currency,
+    taxableAmount: note.taxableAmount,
+    taxAmount: note.taxAmount,
+    totalAmount: note.totalAmount,
+    status,
+    provider: config?.einvoiceProvider ? String(config.einvoiceProvider) : EINVOICE_PROVIDERS.SANDBOX,
+    environment: config?.einvoiceEnvironment ? String(config.einvoiceEnvironment) : EINVOICE_ENVIRONMENTS.SANDBOX,
+    submissionIdempotencyKey: `einvoice:${note.organizationId}:CREDIT_NOTE:${note.id}:v${version}`,
+    documentVersion: version,
+    formatVersion: 'internal-v1',
+    snapshot: { ...model, originalInvoiceId: note.invoiceId, reason: note.reason },
+    payload: model,
+    validationErrors: issues,
+    createdBy: ctx.userId,
+  })
+  await recordTaxStatusEvent({
+    entityType: 'einvoice',
+    entityId: created.id,
+    organizationId: note.organizationId,
+    branchId: note.branchId,
+    toStatus: status,
+    reason: 'generated',
+    actorUserId: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.EINVOICE_GENERATE,
+    entityType: AUDIT_ENTITY_TYPES.EINVOICE,
+    entityId: created.id,
+    actorUserId: ctx.userId,
+    organizationId: note.organizationId,
+    branchId: note.branchId,
+    meta,
+    metadata: { creditNoteId: note.id, originalInvoiceId: note.invoiceId },
+  })
+  return toEInvoiceResource(created)
 }

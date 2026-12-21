@@ -9,6 +9,7 @@ import { PERMISSIONS } from '../../constants/permissions.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
 import { findContractById, listCharges } from '../../repositories/contracts/contract.repository.js'
+import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import {
   allocateDocumentNumber,
   applyInvoiceCredit,
@@ -31,7 +32,7 @@ import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { normalizeMoney } from '../../utils/money.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
-import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
+import { assertAnyPermission, assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
 import { canAccessContract } from '../contracts/contract-access.js'
 import { canAccessCustomer } from '../customers/customer-access.js'
 import {
@@ -205,16 +206,42 @@ async function resolveLines(
   return resolved
 }
 
+async function withContractSnapshot(invoice: InvoiceRecord): Promise<InvoiceRecord> {
+  if (!invoice.contractId) return invoice
+  if (invoice.contractNumber && invoice.vehicleName && invoice.vehiclePlate && invoice.rentalStartsAt) return invoice
+  const contract = await findContractById(invoice.contractId)
+  if (!contract || contract.organizationId !== invoice.organizationId) return invoice
+  const vehicle = contract.currentVehicleId ? await findVehicleById(contract.currentVehicleId) : null
+  const vehicleName =
+    invoice.vehicleName ??
+    ([vehicle?.make, vehicle?.model, vehicle?.year].filter(Boolean).join(' ').trim() ||
+      contract.currentVehicleName?.trim() ||
+      undefined)
+  const rentalDays =
+    invoice.rentalDays ??
+    Math.max(1, Math.ceil((contract.endsAt.getTime() - contract.startsAt.getTime()) / (24 * 60 * 60 * 1000)))
+  return {
+    ...invoice,
+    contractNumber: invoice.contractNumber ?? contract.contractNumber,
+    vehiclePlate: invoice.vehiclePlate ?? contract.currentPlate ?? vehicle?.plateNumber,
+    vehicleName,
+    rentalStartsAt: invoice.rentalStartsAt ?? contract.startsAt,
+    rentalEndsAt: invoice.rentalEndsAt ?? contract.endsAt,
+    rentalDays,
+  }
+}
+
 async function detail(invoice: InvoiceRecord) {
   const { listInvoicePdfHistory } = await import('../../repositories/finance/invoice-pdf-history.repository.js')
-  const [lines, history, allocations, pdfHistory] = await Promise.all([
+  const [hydrated, lines, history, allocations, pdfHistory] = await Promise.all([
+    withContractSnapshot(invoice),
     listInvoiceLines(invoice.id),
     listFinanceStatusEvents('invoice', invoice.id),
     listAllocationsByInvoice(invoice.id),
     listInvoicePdfHistory(invoice.id, invoice.organizationId),
   ])
   return toInvoiceDetail(
-    invoice,
+    hydrated,
     lines,
     history as Array<Record<string, unknown>>,
     allocations as Array<Record<string, unknown>>,
@@ -291,7 +318,7 @@ export async function getInvoice(ctx: AccessContext, id: string) {
  * call contract extend / mutate contract.endsAt or assignment windows.
  */
 export async function createInvoiceDraft(ctx: AccessContext, body: CreateInvoiceBody, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.INVOICE_CREATE)
+  assertAnyPermission(ctx, [PERMISSIONS.INVOICE_CREATE, PERMISSIONS.FINANCIAL_ADJUSTMENT_ISSUE])
   const organizationId = resolveFinanceOrganization(ctx, body.organizationId)
   const customer = await requireCustomer(ctx, body.customerId, organizationId)
   if (!canAccessFinanceRecord(ctx, {
@@ -471,7 +498,7 @@ export async function updateInvoiceDraft(ctx: AccessContext, id: string, body: U
 }
 
 export async function postInvoice(ctx: AccessContext, id: string, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.INVOICE_POST)
+  assertAnyPermission(ctx, [PERMISSIONS.INVOICE_POST, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST])
   const existing = await loadAccessibleInvoice(ctx, id)
   if (!canTransitionDoc(existing.status, DOC_STATUSES.POSTED)) {
     throw invalidField('status', `An invoice cannot move from ${toPublicEnum(existing.status)} to posted`)
@@ -538,6 +565,8 @@ export async function postInvoice(ctx: AccessContext, id: string, meta: RequestM
       eventType: 'invoice.posted',
       entityType: 'invoice',
       amount: posted.totalAmount,
+      taxAmount: posted.taxAmount,
+      taxableAmount: posted.taxableAmount,
       currency: posted.currency,
       description: `Invoice ${posted.documentNumber ?? posted.id}`,
       accountingDate: posted.postedAt ?? new Date(),

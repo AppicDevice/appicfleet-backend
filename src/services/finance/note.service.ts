@@ -26,7 +26,7 @@ import { addMoney, compareMoney, normalizeMoney, subtractMoney } from '../../uti
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
-import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
+import { assertAnyPermission, assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
 import {
   isOrganizationWide,
   loadAccessibleCreditNote,
@@ -35,6 +35,12 @@ import {
   resolveFinanceOrganization,
 } from './finance-access.js'
 import { assertDraftMutable, canTransitionDoc, creditCapacity } from './finance-rules.js'
+
+async function creditedTowardInvoice(invoice: { id: string; creditedAmount?: string }) {
+  const posted = await sumPostedCreditsForInvoice(invoice.id)
+  const recorded = invoice.creditedAmount || '0.00'
+  return compareMoney(recorded, posted) > 0 ? recorded : posted
+}
 import { calculateInvoice, type InvoiceLineInput } from './invoice-calc.js'
 import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
 import { applyPostedCredit } from './invoice.service.js'
@@ -51,6 +57,10 @@ type LineBody = {
   unitPrice: string
   discountAmount?: string
   taxRatePercent?: string
+  taxCode?: string
+  taxTreatment?: string
+  pricingMode?: string
+  originalInvoiceLineId?: string
 }
 
 type CreateCreditBody = {
@@ -101,6 +111,9 @@ function toLineInputs(lines: LineBody[]): InvoiceLineInput[] {
     unitPrice: line.unitPrice,
     discountAmount: line.discountAmount,
     taxRatePercent: line.taxRatePercent ?? DEFAULT_TAX_RATE,
+    taxCode: line.taxCode,
+    taxTreatment: line.taxTreatment,
+    pricingMode: line.pricingMode,
   }))
 }
 
@@ -150,13 +163,29 @@ export async function getCreditNote(ctx: AccessContext, id: string) {
 }
 
 export async function createCreditNoteDraft(ctx: AccessContext, body: CreateCreditBody, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.CREDIT_NOTE_CREATE)
+  assertAnyPermission(ctx, [PERMISSIONS.CREDIT_NOTE_CREATE, PERMISSIONS.FINANCIAL_ADJUSTMENT_ISSUE])
   const invoice = await loadAccessibleInvoice(ctx, body.invoiceId)
   if (invoice.status !== DOC_STATUSES.POSTED) {
     throw invalidField('invoiceId', 'Credit notes require a posted invoice.')
   }
-  const totals = calculateInvoice(toLineInputs(body.lines), DEFAULT_TAX_RATE)
-  const already = await sumPostedCreditsForInvoice(invoice.id)
+  const invoiceLines = await import('../../repositories/finance/finance.repository.js').then((mod) =>
+    mod.listInvoiceLines(invoice.id),
+  )
+  const lineById = new Map(invoiceLines.map((line) => [line.id, line]))
+  const resolvedLines = body.lines.map((line) => {
+    if (!line.originalInvoiceLineId) return line
+    const original = lineById.get(line.originalInvoiceLineId)
+    if (!original) throw invalidField('originalInvoiceLineId', 'Original invoice line was not found.')
+    return {
+      ...line,
+      taxRatePercent: line.taxRatePercent ?? original.taxRatePercent,
+      taxCode: line.taxCode ?? original.taxCode,
+      taxTreatment: line.taxTreatment ?? original.taxTreatment,
+      pricingMode: line.pricingMode ?? original.pricingMode,
+    }
+  })
+  const totals = calculateInvoice(toLineInputs(resolvedLines), DEFAULT_TAX_RATE)
+  const already = await creditedTowardInvoice(invoice)
   const capacity = creditCapacity(invoice.totalAmount, already)
   if (compareMoney(totals.totalAmount, capacity) > 0) {
     throw invalidField('lines', `Credit total cannot exceed remaining invoice credit capacity (${capacity}).`)
@@ -184,7 +213,11 @@ export async function createCreditNoteDraft(ctx: AccessContext, body: CreateCred
   await replaceCreditNoteLines(
     note.id,
     note.organizationId,
-    totals.lines.map((line, index) => ({ ...line, sortOrder: index })),
+    totals.lines.map((line, index) => ({
+      ...line,
+      sortOrder: index,
+      originalInvoiceLineId: resolvedLines[index]?.originalInvoiceLineId,
+    })),
   )
   await recordFinanceStatusEvent({
     entityType: 'credit_note',
@@ -231,7 +264,7 @@ export async function updateCreditNoteDraft(
   if (body.lines) {
     const calculated = calculateInvoice(toLineInputs(body.lines), DEFAULT_TAX_RATE)
     const invoice = await loadAccessibleInvoice(ctx, existing.invoiceId)
-    const already = await sumPostedCreditsForInvoice(invoice.id)
+    const already = await creditedTowardInvoice(invoice)
     const capacity = creditCapacity(invoice.totalAmount, already)
     if (compareMoney(calculated.totalAmount, capacity) > 0) {
       throw invalidField('lines', `Credit total cannot exceed remaining invoice credit capacity (${capacity}).`)
@@ -264,13 +297,13 @@ export async function updateCreditNoteDraft(
 }
 
 export async function postCreditNote(ctx: AccessContext, id: string, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.CREDIT_NOTE_POST)
+  assertAnyPermission(ctx, [PERMISSIONS.CREDIT_NOTE_POST, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST])
   const existing = await loadAccessibleCreditNote(ctx, id)
   if (!canTransitionDoc(existing.status, DOC_STATUSES.POSTED)) {
     throw invalidField('status', `A credit note cannot move from ${toPublicEnum(existing.status)} to posted`)
   }
   const invoice = await loadAccessibleInvoice(ctx, existing.invoiceId)
-  const already = await sumPostedCreditsForInvoice(invoice.id)
+  const already = await creditedTowardInvoice(invoice)
   const capacity = creditCapacity(invoice.totalAmount, already)
   if (compareMoney(existing.totalAmount, capacity) > 0) {
     throw conflict(`Credit total exceeds remaining capacity (${capacity}).`)
@@ -286,7 +319,24 @@ export async function postCreditNote(ctx: AccessContext, id: string, meta: Reque
     compareMoney(invoice.outstandingAmount, posted.totalAmount) >= 0
       ? subtractMoney(invoice.outstandingAmount, posted.totalAmount)
       : '0.00'
+  const customerCreditAmount =
+    compareMoney(invoice.outstandingAmount, posted.totalAmount) >= 0
+      ? '0.00'
+      : subtractMoney(posted.totalAmount, invoice.outstandingAmount)
   await applyPostedCredit(invoice.id, newCredited, outstanding)
+  if (compareMoney(customerCreditAmount, '0.00') > 0) {
+    const { applyCustomerCreditDelta } = await import('../../repositories/finance/financial-adjustment.repository.js')
+    await applyCustomerCreditDelta({
+      organizationId: posted.organizationId,
+      legalEntityId: posted.legalEntityId,
+      customerId: posted.customerId,
+      currency: posted.currency,
+      delta: customerCreditAmount,
+      kind: 'CREDIT_NOTE',
+      actorUserId: ctx.userId,
+      invoiceId: invoice.id,
+    })
+  }
   await recordFinanceStatusEvent({
     entityType: 'credit_note',
     entityId: posted.id,
@@ -309,6 +359,8 @@ export async function postCreditNote(ctx: AccessContext, id: string, meta: Reque
       eventType: 'credit_note.posted',
       entityType: 'credit_note',
       amount: posted.totalAmount,
+      taxAmount: posted.taxAmount,
+      taxableAmount: posted.taxableAmount,
       currency: posted.currency,
       description: `Credit note ${posted.documentNumber ?? posted.id}`,
       accountingDate: posted.postedAt ?? new Date(),
@@ -390,7 +442,7 @@ export async function getDebitNote(ctx: AccessContext, id: string) {
 }
 
 export async function createDebitNoteDraft(ctx: AccessContext, body: CreateDebitBody, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.DEBIT_NOTE_CREATE)
+  assertAnyPermission(ctx, [PERMISSIONS.DEBIT_NOTE_CREATE, PERMISSIONS.FINANCIAL_ADJUSTMENT_ISSUE])
   if (!body.invoiceId && !body.customerId) {
     throw invalidField('customerId', 'Provide an invoice or a customer.')
   }
@@ -516,7 +568,7 @@ export async function updateDebitNoteDraft(
 }
 
 export async function postDebitNote(ctx: AccessContext, id: string, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.DEBIT_NOTE_POST)
+  assertAnyPermission(ctx, [PERMISSIONS.DEBIT_NOTE_POST, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST])
   const existing = await loadAccessibleDebitNote(ctx, id)
   if (!canTransitionDoc(existing.status, DOC_STATUSES.POSTED)) {
     throw invalidField('status', `A debit note cannot move from ${toPublicEnum(existing.status)} to posted`)
@@ -537,6 +589,31 @@ export async function postDebitNote(ctx: AccessContext, id: string, meta: Reques
     reason: 'posted',
     actorUserId: ctx.userId,
   })
+  await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: posted.organizationId,
+      legalEntityId: posted.legalEntityId,
+      branchId: posted.branchId,
+      sourceModule: 'finance',
+      sourceType: 'DEBIT_NOTE',
+      sourceId: posted.id,
+      eventType: 'debit_note.posted',
+      entityType: 'debit_note',
+      amount: posted.totalAmount,
+      taxAmount: posted.taxAmount,
+      taxableAmount: posted.taxableAmount,
+      currency: posted.currency,
+      description: `Debit note ${posted.documentNumber ?? posted.id}`,
+      accountingDate: posted.postedAt ?? new Date(),
+      idempotencyKey: `debit_note.posted:${posted.id}`,
+      customerId: posted.customerId,
+      invoiceId: posted.invoiceId,
+      contractId: posted.contractId,
+      extraPayload: { documentNumber: posted.documentNumber },
+    },
+    meta,
+  )
   await recordAuditEvent({
     action: AUDIT_ACTIONS.DEBIT_NOTE_POST,
     entityType: AUDIT_ENTITY_TYPES.DEBIT_NOTE,
@@ -547,6 +624,14 @@ export async function postDebitNote(ctx: AccessContext, id: string, meta: Reques
     metadata: { documentNumber },
     meta,
   })
+  if (posted.invoiceId) {
+    const invoice = await loadAccessibleInvoice(ctx, posted.invoiceId)
+    await applyPostedCredit(
+      invoice.id,
+      normalizeMoney(invoice.creditedAmount || '0.00'),
+      addMoney(normalizeMoney(invoice.outstandingAmount), posted.totalAmount),
+    )
+  }
   const noteLines = await listDebitNoteLines(posted.id)
   const { recordTaxSnapshots } = await import('../tax/tax-transaction.service.js')
   await recordTaxSnapshots({

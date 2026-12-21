@@ -97,8 +97,13 @@ export const createEmployeeBodySchema = z.object({
   emiratesExpiryDate: instantSchema.optional(),
   placeOfIssue: optionalText(200),
   dateOfIssue: instantSchema.optional(),
-  dateOfExpiry: instantSchema.optional(),
-  createLoginAccount: z.boolean().optional(),
+    dateOfExpiry: instantSchema.optional(),
+    bankName: optionalText(120),
+    accountName: optionalText(200),
+    iban: optionalText(64),
+    wpsPersonId: optionalText(64),
+    labourCardNumber: optionalText(64),
+    createLoginAccount: z.boolean().optional(),
   password: z
     .string()
     .min(10, 'Password must be at least 10 characters')
@@ -155,6 +160,11 @@ export const updateEmployeeBodySchema = z
     placeOfIssue: clearableText(200),
     dateOfIssue: instantSchema.nullable().optional(),
     dateOfExpiry: instantSchema.nullable().optional(),
+    bankName: clearableText(120),
+    accountName: clearableText(200),
+    iban: clearableText(64),
+    wpsPersonId: clearableText(64),
+    labourCardNumber: clearableText(64),
     password: z
       .string()
       .min(10, 'Password must be at least 10 characters')

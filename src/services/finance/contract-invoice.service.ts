@@ -399,51 +399,23 @@ export async function creditInvoicedChargeForAmendment(
     return { credited: false, skippedReason: 'invoice_not_posted' }
   }
 
-  const { createCreditNoteDraft, postCreditNote } = await import('./note.service.js')
-  const draft = await createCreditNoteDraft(
+  const { requestOperationalCredit } = await import('./financial-adjustment.service.js')
+  const requested = await requestOperationalCredit({
     ctx,
-    {
-      invoiceId: invoice.id,
-      documentDate: new Date(),
-      reason: reason.trim() || 'Pricing amendment credit',
-      lines: [
-        {
-          description: `Pricing amendment credit — ${line.description}`,
-          quantity: Math.max(1, Math.trunc(Number(line.quantity)) || 1),
-          unitPrice: line.unitPrice,
-          discountAmount: line.discountAmount,
-          taxRatePercent: line.taxRatePercent,
-        },
-      ],
-    },
     meta,
-  )
-
-  if (!hasPermission(ctx, PERMISSIONS.CREDIT_NOTE_POST)) {
-    return { creditNoteId: draft.id, credited: false, skippedReason: 'missing_credit_note_post_permission' }
+    invoiceId: invoice.id,
+    amount: line.lineTotal,
+    reason: reason.trim() || `Pricing amendment credit — ${line.description}`,
+    sourceModule: 'CONTRACTS',
+    sourceType: 'RENTAL_CONTRACT',
+    sourceId: previousChargeId,
+    contractId: contract.id,
+    originalInvoiceLineId: line.id,
+  })
+  if (!requested.created) {
+    return { credited: false, skippedReason: requested.skippedReason }
   }
-
-  try {
-    const posted = await postCreditNote(ctx, draft.id, meta)
-    return { creditNoteId: posted.id, credited: true }
-  } catch (error) {
-    await recordAuditEvent({
-      action: AUDIT_ACTIONS.CREDIT_NOTE_POST,
-      entityType: AUDIT_ENTITY_TYPES.CREDIT_NOTE,
-      entityId: draft.id,
-      actorUserId: ctx.userId,
-      organizationId: contract.organizationId,
-      branchId: contract.branchId,
-      metadata: {
-        autoPostFailed: true,
-        error: error instanceof Error ? error.message : 'post_failed',
-        contractId: contract.id,
-        previousChargeId,
-      },
-      meta,
-    })
-    return { creditNoteId: draft.id, credited: false, skippedReason: 'auto_post_failed' }
-  }
+  return { creditNoteId: requested.adjustmentId, credited: false, skippedReason: 'pending_adjustment_approval' }
 }
 
 /**

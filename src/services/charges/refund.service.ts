@@ -23,6 +23,13 @@ import {
   insertDepositEvent,
   updateDepositAmounts,
 } from '../../repositories/finance/finance.repository.js'
+import {
+  consumeReservedCustomerCredit,
+  findCustomerCreditMovementByRefund,
+  findFinancialAdjustmentByRefundId,
+  releaseReservedCustomerCredit,
+  updateFinancialAdjustment,
+} from '../../repositories/finance/financial-adjustment.repository.js'
 import { DEPOSIT_EVENT_KINDS, DEPOSIT_LIABILITY_KINDS, DEPOSIT_STATUSES } from '../../constants/finance.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
@@ -244,7 +251,13 @@ export async function approveRefund(ctx: AccessContext, id: string, meta: Reques
       : existing.status === REFUND_STATUSES.UNDER_REVIEW
         ? REFUND_STATUSES.UNDER_REVIEW
         : null
-  if (!from || !canTransitionRefund(from, REFUND_STATUSES.APPROVED)) {
+  if (!from) {
+    throw invalidField('status', `Refund cannot be approved from ${toPublicEnum(existing.status)}`)
+  }
+  if (from === REFUND_STATUSES.REQUESTED && !canTransitionRefund(from, REFUND_STATUSES.UNDER_REVIEW)) {
+    throw invalidField('status', `Refund cannot be approved from ${toPublicEnum(existing.status)}`)
+  }
+  if (from === REFUND_STATUSES.UNDER_REVIEW && !canTransitionRefund(from, REFUND_STATUSES.APPROVED)) {
     throw invalidField('status', `Refund cannot be approved from ${toPublicEnum(existing.status)}`)
   }
   if (existing.createdBy === ctx.userId || existing.requestedBy === ctx.userId) {
@@ -317,6 +330,28 @@ export async function rejectRefund(ctx: AccessContext, id: string, reason: strin
     rejectionReason: reason,
   })
   if (!rejected) throw conflict('Refund could not be rejected.')
+  if (rejected.sourceKind === REFUND_SOURCES.ADJUSTMENT) {
+    const reserved = await findCustomerCreditMovementByRefund(rejected.id, 'REFUND_RESERVED')
+    const released = await findCustomerCreditMovementByRefund(rejected.id, 'REFUND_RELEASED')
+    if (reserved && !released) {
+      const adjustment = await findFinancialAdjustmentByRefundId(rejected.id)
+      await releaseReservedCustomerCredit({
+        organizationId: rejected.organizationId,
+        legalEntityId: rejected.legalEntityId,
+        customerId: rejected.customerId,
+        currency: rejected.currency,
+        amount: rejected.amount,
+        actorUserId: ctx.userId,
+        adjustmentId: adjustment?.id,
+        refundId: rejected.id,
+      })
+      if (adjustment) {
+        await updateFinancialAdjustment(adjustment.id, [adjustment.status], {
+          remainingAmount: addMoney(adjustment.remainingAmount, rejected.amount),
+        })
+      }
+    }
+  }
   await recordAuditEvent({
     action: AUDIT_ACTIONS.REFUND_REJECT,
     entityType: AUDIT_ENTITY_TYPES.REFUND,
@@ -423,6 +458,23 @@ export async function executeRefund(ctx: AccessContext, id: string, meta: Reques
     externalReference: `LOCAL-${processing.documentNumber ?? processing.id}`,
   })
   if (!completed) throw conflict('Refund could not be completed.')
+  if (completed.sourceKind === REFUND_SOURCES.ADJUSTMENT) {
+    const reserved = await findCustomerCreditMovementByRefund(completed.id, 'REFUND_RESERVED')
+    const executed = await findCustomerCreditMovementByRefund(completed.id, 'REFUND_EXECUTED')
+    if (reserved && !executed) {
+      const adjustment = await findFinancialAdjustmentByRefundId(completed.id)
+      await consumeReservedCustomerCredit({
+        organizationId: completed.organizationId,
+        legalEntityId: completed.legalEntityId,
+        customerId: completed.customerId,
+        currency: completed.currency,
+        amount: completed.amount,
+        actorUserId: ctx.userId,
+        adjustmentId: adjustment?.id,
+        refundId: completed.id,
+      })
+    }
+  }
 
   await recordChargeStatusEvent({
     entityType: 'refund',

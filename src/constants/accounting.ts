@@ -223,6 +223,10 @@ export const ACCOUNT_ROLES = {
   INTEREST_EXPENSE: 'INTEREST_EXPENSE',
   /** D041 — equity offset for opening-balance journals. */
   OPENING_EQUITY: 'OPENING_EQUITY',
+  /** Output VAT payable — used when the legal entity has mapped the role. */
+  OUTPUT_VAT: 'OUTPUT_VAT',
+  /** Recoverable input VAT — used when the legal entity has mapped the role. */
+  INPUT_VAT: 'INPUT_VAT',
 } as const
 export type AccountRole = (typeof ACCOUNT_ROLES)[keyof typeof ACCOUNT_ROLES]
 

@@ -63,6 +63,11 @@ const employeeSchema = new Schema(
     placeOfIssue: { type: String, trim: true, maxlength: 200 },
     dateOfIssue: { type: Date },
     dateOfExpiry: { type: Date },
+    bankName: { type: String, trim: true, maxlength: 120 },
+    accountName: { type: String, trim: true, maxlength: 200 },
+    iban: { type: String, trim: true, maxlength: 64 },
+    wpsPersonId: { type: String, trim: true, maxlength: 64 },
+    labourCardNumber: { type: String, trim: true, maxlength: 64 },
     status: {
       type: String,
       required: true,

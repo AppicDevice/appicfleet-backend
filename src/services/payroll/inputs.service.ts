@@ -9,6 +9,7 @@ import {
 import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   findAdjustmentById,
+  applyAdvancePayrollRepayment,
   findAdvanceById,
   findBonusById,
   findDeductionById,
@@ -32,7 +33,7 @@ import {
 } from '../../repositories/payroll/payroll.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
-import { isMoneyString, normalizeMoney } from '../../utils/money.js'
+import { compareMoney, isMoneyString, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { assertPermission } from '../authorization/authorization.service.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { loadAccessiblePayrollEmployee, requirePayrollOrganization } from './payroll-access.js'
@@ -377,6 +378,7 @@ export async function createAdvance(
     legalEntityId: employee.legalEntityId,
     branchId: employee.branchId,
     employeeId: employee.id,
+    kind: String(body.kind ?? 'SALARY_ADVANCE').toUpperCase(),
     principalAmount: principal,
     installmentAmount: installment,
     remainingBalance: principal,
@@ -418,6 +420,79 @@ export async function approveAdvance(ctx: AccessContext, id: string, meta: Reque
     meta,
   })
   return mapAdvance(updated!)
+}
+
+export async function disburseAdvance(
+  ctx: AccessContext,
+  id: string,
+  body: Record<string, unknown>,
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.PAYROLL_PAY)
+  const row = await findAdvanceById(id)
+  if (!row) throw notFound('Advance was not found.')
+  await requirePayrollOrganization(ctx, row.organizationId)
+  if (row.status !== ADVANCE_STATUSES.ACTIVE && row.status !== ADVANCE_STATUSES.APPROVED) {
+    throw conflict('Only an approved advance can be disbursed.')
+  }
+  if (row.disbursedAt) {
+    throw conflict('This advance was already disbursed.')
+  }
+  if (row.kind === 'REIMBURSEMENT') {
+    throw conflict('Reimbursements are settled through payroll or a payment voucher, not an advance disbursement.')
+  }
+  const updated = await updateAdvance(id, {
+    disbursedAt: new Date(),
+    disbursementReference: body.reference ? String(body.reference).trim() : undefined,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.PAYROLL_ADVANCE_DISBURSED,
+    entityType: AUDIT_ENTITY_TYPES.PAYROLL_ADJUSTMENT,
+    entityId: id,
+    actorUserId: ctx.userId,
+    organizationId: row.organizationId,
+    metadata: { kind: row.kind, principalAmount: row.principalAmount },
+    meta,
+  })
+  return mapAdvance(updated!)
+}
+
+export async function repayAdvance(
+  ctx: AccessContext,
+  id: string,
+  body: Record<string, unknown>,
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.PAYROLL_ADJUST)
+  const row = await findAdvanceById(id)
+  if (!row) throw notFound('Advance was not found.')
+  await requirePayrollOrganization(ctx, row.organizationId)
+  if (!row.disbursedAt) {
+    throw conflict('Disburse the advance before recording a direct repayment.')
+  }
+  const amount = requireMoney('amount', body.amount)
+  if (compareMoney(amount, row.remainingBalance) > 0) {
+    throw invalidField('amount', 'Direct repayment cannot exceed the remaining balance.')
+  }
+  const updated = await applyAdvancePayrollRepayment(
+    id,
+    amount,
+    `advance-direct:${id}:${String(body.reference ?? Date.now())}`,
+  )
+  if (!updated) throw conflict('Advance repayment could not be recorded.')
+  if (compareMoney(updated.remainingBalance, '0.00') === 0) {
+    await updateAdvance(id, { status: ADVANCE_STATUSES.COMPLETED })
+  }
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.PAYROLL_ADVANCE_REPAID,
+    entityType: AUDIT_ENTITY_TYPES.PAYROLL_ADJUSTMENT,
+    entityId: id,
+    actorUserId: ctx.userId,
+    organizationId: row.organizationId,
+    metadata: { amount, remainingBalance: subtractMoney(row.remainingBalance, amount) },
+    meta,
+  })
+  return mapAdvance((await findAdvanceById(id))!)
 }
 
 export async function listAdvancesService(ctx: AccessContext, query: Record<string, unknown>) {

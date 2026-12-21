@@ -17,6 +17,7 @@ import {
   claimWebhookEvent,
   findReceiptByPaymentId,
   hashFinanceRequest,
+  findInvoiceById,
   insertAllocation,
   insertPayment,
   insertReceipt,
@@ -125,12 +126,13 @@ async function detail(payment: PaymentRecord) {
     findReceiptByPaymentId(payment.id),
     listFinanceStatusEvents('payment', payment.id),
   ])
-  return toPaymentDetail(
-    payment,
-    allocations as Array<Record<string, unknown>>,
-    receipt,
-    history as Array<Record<string, unknown>>,
+  const allocationRows = await Promise.all(
+    (allocations as Array<Record<string, unknown>>).map(async (row) => {
+      const invoice = row.invoiceId ? await findInvoiceById(String(row.invoiceId)) : null
+      return { ...row, invoiceNumber: invoice?.documentNumber }
+    }),
   )
+  return toPaymentDetail(payment, allocationRows, receipt, history as Array<Record<string, unknown>>)
 }
 
 export async function listPaymentDirectory(ctx: AccessContext, query: ListQuery) {

@@ -196,9 +196,19 @@ export const createOvertimeBodySchema = z.object({
 export const createAdvanceBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   employeeId: objectIdSchema,
+  kind: z.enum(['salary_advance', 'loan', 'business_float', 'reimbursement']).optional(),
   principalAmount: moneySchema,
   installmentAmount: moneySchema,
   currency: currencySchema.optional(),
   startDate: instantSchema.optional(),
   notes: optionalText(2000),
+})
+
+export const disburseAdvanceBodySchema = z.object({
+  reference: optionalText(80),
+})
+
+export const repayAdvanceBodySchema = z.object({
+  amount: moneySchema,
+  reference: optionalText(80),
 })

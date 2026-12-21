@@ -337,6 +337,8 @@ export async function resolveFineDispute(
     await transitionFine(fine.id, fine.status, FINE_STATUSES.WAIVED, {
       waivedReason: body.resolution ?? 'Dispute accepted',
     })
+    const { requestFineWaiverCredit } = await import('./charge-adjustment.service.js')
+    await requestFineWaiverCredit(ctx, fine, body.resolution ?? 'Dispute accepted', meta)
   } else if (fine.status === FINE_STATUSES.DISPUTED) {
     await transitionFine(fine.id, FINE_STATUSES.DISPUTED, FINE_STATUSES.ASSIGNED, {})
   }

@@ -4,6 +4,7 @@ import { toPublicEnum } from '../../constants/vehicles.js'
 import * as repo from '../../repositories/reporting/reporting.repository.js'
 import type { AccessContext } from '../../types/access.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
+import { subtractMoney } from '../../utils/money.js'
 import { getVatReport } from '../tax/tax-config.service.js'
 import {
   assertFinancialReports,
@@ -49,11 +50,12 @@ export async function getReportsOverview(ctx: AccessContext, query: CommonQuery)
   const scope = resolveReportScope(ctx, query)
   const range = rangeFrom(query)
   const groupBy = pickGroupBy(range.from, range.toExclusive)
-  const [bookingStatuses, fleet, contracts, revenue, utilization] = await Promise.all([
+  const [bookingStatuses, fleet, contracts, revenue, creditNotes, utilization] = await Promise.all([
     repo.countBookingsByStatus(scope, range.from, range.toExclusive),
     repo.fleetStatusCounts(scope),
     repo.countContractsByStatus(scope),
     repo.sumPostedInvoiceRevenue(scope, range.from, range.toExclusive),
+    repo.sumPostedCreditNotes(scope, range.from, range.toExclusive),
     repo.fleetUtilizationSnapshot(scope),
   ])
   return {
@@ -86,6 +88,9 @@ export async function getReportsOverview(ctx: AccessContext, query: CommonQuery)
       count: revenue.count,
       currency: revenue.currency,
       trendGroupBy: groupBy.toLowerCase(),
+      grossInvoicedSales: revenue.amount,
+      creditNotes: creditNotes.amount,
+      netInvoicedSales: subtractMoney(revenue.amount, creditNotes.amount, true),
     },
     utilization,
   }

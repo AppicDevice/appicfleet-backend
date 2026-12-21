@@ -45,6 +45,15 @@ import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/au
 import { postPayrollAccrual, postPayrollPaymentClearing } from './accounting-bridge.service.js'
 import { calculateEmployeePayroll } from './calculation.engine.js'
 import {
+  applyRecoveryFromPayroll,
+  loadPayrollFinanceInputs,
+  markCommissionPaid,
+  markCommissionPayrollAllocated,
+  markEncashmentPaid,
+  markEncashmentPayrollAllocated,
+} from '../hr-finance/hr-finance.service.js'
+import { findOpenSettlementForEmployee } from '../../repositories/hr-finance/hr-finance.repository.js'
+import {
   assertBranchInOrg,
   branchScopeForList,
   requirePayrollOrganization,
@@ -199,12 +208,13 @@ export async function calculatePayrollRun(
   })
 
   const employeeIds = employees.items.map((e) => e.id)
-  const [bonuses, deductions, adjustments, overtime, advances] = await Promise.all([
+  const [bonuses, deductions, adjustments, overtime, advances, financeInputs] = await Promise.all([
     listApprovedBonusesForPeriod(run.organizationId, period.id, employeeIds),
     listApprovedDeductionsForPeriod(run.organizationId, period.id, employeeIds),
     listApprovedAdjustmentsForPeriod(run.organizationId, period.id, employeeIds),
     listApprovedOvertimeForPeriod(run.organizationId, period.id, employeeIds),
     listActiveAdvancesForEmployees(run.organizationId, employeeIds),
+    loadPayrollFinanceInputs(run.organizationId, period.id, employeeIds),
   ])
 
   const asOf = period.endDate
@@ -216,6 +226,10 @@ export async function calculatePayrollRun(
   let exceptionCount = 0
 
   for (const employee of employees.items) {
+    const settlement = await findOpenSettlementForEmployee(run.organizationId, employee.id)
+    if (settlement && (settlement.status === 'POSTED' || settlement.status === 'PAID')) {
+      continue
+    }
     const assignments = await findActivePrimaryAssignment(
       run.organizationId,
       employee.id,
@@ -232,6 +246,9 @@ export async function calculatePayrollRun(
       adjustments: adjustments.filter((a) => a.employeeId === employee.id),
       overtime: overtime.filter((o) => o.employeeId === employee.id),
       advances: advances.filter((a) => a.employeeId === employee.id),
+      commissions: financeInputs.commissions.filter((row) => row.employeeId === employee.id),
+      recoveries: financeInputs.recoveries.filter((row) => row.employeeId === employee.id),
+      encashments: financeInputs.encashments.filter((row) => row.employeeId === employee.id),
     })
 
     await upsertPayrollCalculation({
@@ -432,6 +449,14 @@ export async function approvePayrollRun(ctx: AccessContext, id: string, meta: Re
   }
 
   const calculations = await listCalculationsForRun(run.id)
+  const commissionIds = calculations.flatMap((calc) =>
+    calc.earnings.concat(calc.deductions).filter((line) => line.source === 'commission' && line.sourceId).map((line) => String(line.sourceId)),
+  )
+  const encashmentIds = calculations.flatMap((calc) =>
+    calc.earnings.filter((line) => line.source === 'encashment' && line.sourceId).map((line) => String(line.sourceId)),
+  )
+  await markCommissionPayrollAllocated(commissionIds, run.id)
+  await markEncashmentPayrollAllocated(encashmentIds)
   for (const calc of calculations) {
     if (calc.hasExceptions) continue
     const existingPayslip = await findPayslipByRunEmployee(run.id, calc.employeeId)
@@ -704,16 +729,38 @@ export async function payPayrollRun(
     const calculation = calculations.find((row) => row.employeeId === payment.employeeId)
     if (!calculation) continue
     for (const deduction of calculation.deductions) {
-      if (deduction.source !== 'advance' || !deduction.sourceId) continue
-      const updatedAdvance = await applyAdvancePayrollRepayment(
-        deduction.sourceId,
-        deduction.amount,
-        `payroll-advance:${run.id}:${deduction.sourceId}`,
-      )
-      if (!updatedAdvance) {
-        throw conflict('Paid payroll advance repayment could not be reconciled; review the advance balance.')
+      if (deduction.source === 'advance' && deduction.sourceId) {
+        const updatedAdvance = await applyAdvancePayrollRepayment(
+          deduction.sourceId,
+          deduction.amount,
+          `payroll-advance:${run.id}:${deduction.sourceId}`,
+        )
+        if (!updatedAdvance) {
+          throw conflict('Paid payroll advance repayment could not be reconciled; review the advance balance.')
+        }
+      }
+      if (deduction.source === 'recovery' && deduction.sourceId) {
+        const updatedRecovery = await applyRecoveryFromPayroll(
+          deduction.sourceId,
+          deduction.amount,
+          `payroll-recovery:${run.id}:${deduction.sourceId}`,
+        )
+        if (!updatedRecovery) {
+          throw conflict('Paid payroll recovery could not be reconciled; review the recovery balance.')
+        }
       }
     }
+    await markCommissionPaid(
+      calculation.earnings
+        .concat(calculation.deductions)
+        .filter((line) => line.source === 'commission' && line.sourceId)
+        .map((line) => String(line.sourceId)),
+    )
+    await markEncashmentPaid(
+      calculation.earnings
+        .filter((line) => line.source === 'encashment' && line.sourceId)
+        .map((line) => String(line.sourceId)),
+    )
   }
   const allPaid = payments.every((p) => p.status === PAYROLL_PAYMENT_STATUSES.PAID)
 

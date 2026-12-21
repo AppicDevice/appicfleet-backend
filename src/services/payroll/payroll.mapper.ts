@@ -270,6 +270,7 @@ export function mapAdvance(row: EmployeeAdvanceRecord) {
     id: row.id,
     organizationId: row.organizationId,
     employeeId: row.employeeId,
+    kind: toPublicEnum((row.kind ?? 'SALARY_ADVANCE') as never),
     principalAmount: row.principalAmount,
     installmentAmount: row.installmentAmount,
     remainingBalance: row.remainingBalance,
@@ -277,6 +278,7 @@ export function mapAdvance(row: EmployeeAdvanceRecord) {
     startDate: row.startDate.toISOString(),
     status: toPublicEnum(row.status as never),
     notes: row.notes,
+    disbursedAt: row.disbursedAt?.toISOString(),
     createdAt: row.createdAt.toISOString(),
   }
 }

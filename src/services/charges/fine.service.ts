@@ -376,6 +376,8 @@ export async function waiveFine(ctx: AccessContext, id: string, reason: string, 
     metadata: { reason },
     meta,
   })
+  const { requestFineWaiverCredit } = await import('./charge-adjustment.service.js')
+  await requestFineWaiverCredit(ctx, waived, reason, meta)
   return detail(waived)
 }
 

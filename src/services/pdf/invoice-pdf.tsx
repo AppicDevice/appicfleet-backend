@@ -474,9 +474,13 @@ function SignatureTrio({ branding }: { branding: PdfBranding }) {
 export function InvoicePdfDocument({
   branding,
   data,
+  titleEn = 'Tax Invoice',
+  titleAr = 'فاتورة ضريبية',
 }: {
   branding: PdfBranding
   data: InvoicePdfData
+  titleEn?: string
+  titleAr?: string
 }) {
   const currency = data.currency || 'AED'
   const daysLabel =
@@ -492,8 +496,8 @@ export function InvoicePdfDocument({
         <PdfHeader branding={branding} />
         <View style={contentStyle(branding)}>
           <View style={s.titleRow}>
-            <Text style={s.titleEn}>Tax Invoice</Text>
-            <Text style={s.titleAr}>فاتورة ضريبية</Text>
+            <Text style={s.titleEn}>{titleEn}</Text>
+            <Text style={s.titleAr}>{titleAr}</Text>
           </View>
           <View style={s.metaRow}>
             <Text style={s.metaText}>

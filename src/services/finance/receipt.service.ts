@@ -1,5 +1,11 @@
 import { PERMISSIONS } from '../../constants/permissions.js'
-import { listReceipts } from '../../repositories/finance/finance.repository.js'
+import { toPublicEnum } from '../../constants/vehicles.js'
+import {
+  findInvoiceById,
+  findPaymentById,
+  listAllocationsByPayment,
+  listReceipts,
+} from '../../repositories/finance/finance.repository.js'
 import type { AccessContext } from '../../types/access.js'
 import { notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
@@ -11,6 +17,11 @@ import {
   resolveFinanceOrganization,
 } from './finance-access.js'
 import { toReceiptResource } from './finance.mapper.js'
+
+function idOf(value: unknown): string {
+  if (value && typeof value === 'object' && 'toString' in value) return String(value)
+  return String(value ?? '')
+}
 
 type ListQuery = {
   organizationId?: string
@@ -56,5 +67,29 @@ export async function listReceiptDirectory(ctx: AccessContext, query: ListQuery)
 
 export async function getReceipt(ctx: AccessContext, id: string) {
   assertPermission(ctx, PERMISSIONS.RECEIPT_VIEW)
-  return toReceiptResource(await loadAccessibleReceipt(ctx, id))
+  const receipt = await loadAccessibleReceipt(ctx, id)
+  const payment = await findPaymentById(receipt.paymentId)
+  const allocations = payment ? await listAllocationsByPayment(payment.id) : []
+  const allocationRows = await Promise.all(
+    allocations.map(async (row) => {
+      const invoice = await findInvoiceById(idOf(row.invoiceId))
+      return {
+        id: idOf(row._id),
+        invoiceId: idOf(row.invoiceId),
+        invoiceNumber: invoice?.documentNumber,
+        amount: String(row.amount ?? '0.00'),
+        createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : undefined,
+      }
+    }),
+  )
+  return {
+    ...toReceiptResource(receipt),
+    paymentNumber: payment?.paymentNumber,
+    paymentDate: payment?.paymentDate.toISOString(),
+    paymentStatus: payment ? toPublicEnum(payment.status) : undefined,
+    allocatedAmount: payment?.allocatedAmount,
+    unallocatedAmount: payment?.unallocatedAmount,
+    externalReference: payment?.externalReference,
+    allocations: allocationRows,
+  }
 }

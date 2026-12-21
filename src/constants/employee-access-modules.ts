@@ -125,6 +125,14 @@ export const EMPLOYEE_ACCESS_MODULES: readonly EmployeeAccessModuleDefinition[] 
     ],
   },
   {
+    key: 'reports',
+    permissionKeys: [
+      PERMISSIONS.REPORTS_VIEW,
+      PERMISSIONS.REPORTS_OPERATIONAL,
+      PERMISSIONS.REPORTS_FINANCIAL,
+    ],
+  },
+  {
     key: 'investors',
     permissionKeys: [PERMISSIONS.INVESTORS_VIEW],
   },

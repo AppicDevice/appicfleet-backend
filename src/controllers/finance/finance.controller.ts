@@ -198,6 +198,21 @@ export const getReceiptHandler = asyncHandler(async (req, res) => {
   sendSuccess(res, 'Receipt loaded successfully.', await getReceipt(requireAccess(req), params.id))
 })
 
+export const downloadReceiptPdfHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  const { downloadReceiptPdf } = await import('../../services/pdf/receipt-pdf.service.js')
+  const file = await downloadReceiptPdf(requireAccess(req), params.id)
+  res.setHeader('Content-Type', file.mimeType)
+  res.setHeader('Content-Length', String(file.bytes.length))
+  res.setHeader(
+    'Content-Disposition',
+    `inline; filename="${asciiFilename(file.filename)}"; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+  )
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.status(200).end(file.bytes)
+})
+
 export const listCreditNotesHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ListNotesQuery>>(req)
   sendSuccess(res, 'Credit notes loaded successfully.', await listCreditNoteDirectory(requireAccess(req), query))
@@ -206,6 +221,17 @@ export const listCreditNotesHandler = asyncHandler(async (req, res) => {
 export const getCreditNoteHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
   sendSuccess(res, 'Credit note loaded successfully.', await getCreditNote(requireAccess(req), params.id))
+})
+
+export const downloadCreditNotePdfHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  const { downloadCreditNotePdf } = await import('../../services/pdf/credit-note-pdf.service.js')
+  const file = await downloadCreditNotePdf(requireAccess(req), params.id)
+  res.setHeader('Content-Type', file.mimeType)
+  res.setHeader('Content-Length', String(file.bytes.length))
+  res.setHeader('Content-Disposition', `inline; filename="${asciiFilename(file.filename)}"`)
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.status(200).end(file.bytes)
 })
 
 export const createCreditNoteHandler = asyncHandler(async (req, res) => {

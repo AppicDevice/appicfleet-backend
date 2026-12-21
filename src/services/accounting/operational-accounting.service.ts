@@ -27,6 +27,8 @@ export type LinkAccountingInput = {
   paymentId?: string
   contractId?: string
   useBank?: boolean
+  taxAmount?: string
+  taxableAmount?: string
   extraPayload?: Record<string, unknown>
 }
 
@@ -66,6 +68,8 @@ export async function linkOperationalDocumentToAccounting(
     paymentId: input.paymentId,
     contractId: input.contractId,
     useBank: input.useBank,
+    taxAmount: input.taxAmount,
+    taxableAmount: input.taxableAmount,
     idempotencyKey: input.idempotencyKey,
   }
 

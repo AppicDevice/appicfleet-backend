@@ -389,6 +389,7 @@ export type EmployeeAdvanceRecord = {
   legalEntityId: string
   branchId: string
   employeeId: string
+  kind: string
   principalAmount: string
   installmentAmount: string
   remainingBalance: string
@@ -397,6 +398,8 @@ export type EmployeeAdvanceRecord = {
   startDate: Date
   status: AdvanceStatus
   notes?: string
+  disbursedAt?: Date
+  disbursementReference?: string
   approvedBy?: string
   approvedAt?: Date
   createdBy: string
@@ -726,6 +729,7 @@ function mapAdvance(doc: LeanDoc): EmployeeAdvanceRecord {
     legalEntityId: sid(doc.legalEntityId),
     branchId: sid(doc.branchId),
     employeeId: sid(doc.employeeId),
+    kind: doc.kind ? String(doc.kind) : 'SALARY_ADVANCE',
     principalAmount: String(doc.principalAmount),
     installmentAmount: String(doc.installmentAmount),
     remainingBalance: String(doc.remainingBalance),
@@ -735,6 +739,8 @@ function mapAdvance(doc: LeanDoc): EmployeeAdvanceRecord {
     startDate: doc.startDate as Date,
     status: doc.status as AdvanceStatus,
     notes: doc.notes ? String(doc.notes) : undefined,
+    disbursedAt: doc.disbursedAt as Date | undefined,
+    disbursementReference: doc.disbursementReference ? String(doc.disbursementReference) : undefined,
     approvedBy: doc.approvedBy ? sid(doc.approvedBy) : undefined,
     approvedAt: doc.approvedAt as Date | undefined,
     createdBy: sid(doc.createdBy),

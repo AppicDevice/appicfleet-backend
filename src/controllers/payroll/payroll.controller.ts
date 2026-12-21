@@ -14,6 +14,8 @@ import {
 import {
   approveAdjustment,
   approveAdvance,
+  disburseAdvance,
+  repayAdvance,
   approveBonus,
   approveDeduction,
   approveOvertime,
@@ -387,6 +389,24 @@ export const approveAdvanceHandler = asyncHandler(async (req, res) => {
     res,
     'Advance approved.',
     await approveAdvance(requireAccess(req), params.id, getRequestMeta(req)),
+  )
+})
+
+export const disburseAdvanceHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<Record<string, unknown>, unknown, { id: string }>>(req)
+  sendSuccess(
+    res,
+    'Advance disbursed.',
+    await disburseAdvance(requireAccess(req), params.id, body ?? {}, getRequestMeta(req)),
+  )
+})
+
+export const repayAdvanceHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<Record<string, unknown>, unknown, { id: string }>>(req)
+  sendSuccess(
+    res,
+    'Advance repayment recorded.',
+    await repayAdvance(requireAccess(req), params.id, body, getRequestMeta(req)),
   )
 })
 

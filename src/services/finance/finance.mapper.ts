@@ -181,6 +181,7 @@ export function toPaymentDetail(
     allocations: allocations.map((row) => ({
       id: idOf(row._id),
       invoiceId: idOf(row.invoiceId),
+      invoiceNumber: row.invoiceNumber ? String(row.invoiceNumber) : undefined,
       amount: String(row.amount),
       createdAt: iso(row.createdAt as Date),
     })),

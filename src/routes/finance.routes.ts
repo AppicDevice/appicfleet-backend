@@ -14,6 +14,8 @@ import {
   downloadInvoicePdfHistoryHandler,
   failPaymentHandler,
   getCreditNoteHandler,
+  downloadCreditNotePdfHandler,
+  downloadReceiptPdfHandler,
   getDebitNoteHandler,
   getDepositHandler,
   getInvoiceHandler,
@@ -143,10 +145,17 @@ paymentRouter.post(
 paymentRouter.post('/:id/receipt', requirePermission(PERMISSIONS.RECEIPT_ISSUE), validate({ params: idParamsSchema }), issueReceiptHandler)
 
 receiptRouter.get('/', requirePermission(PERMISSIONS.RECEIPT_VIEW), validate({ query: listReceiptsQuerySchema }), listReceiptsHandler)
+receiptRouter.get(
+  '/:id/pdf',
+  requirePermission(PERMISSIONS.RECEIPT_VIEW),
+  validate({ params: idParamsSchema }),
+  downloadReceiptPdfHandler,
+)
 receiptRouter.get('/:id', requirePermission(PERMISSIONS.RECEIPT_VIEW), validate({ params: idParamsSchema }), getReceiptHandler)
 
 creditNoteRouter.get('/', requirePermission(PERMISSIONS.CREDIT_NOTE_VIEW), validate({ query: listNotesQuerySchema }), listCreditNotesHandler)
 creditNoteRouter.post('/', requirePermission(PERMISSIONS.CREDIT_NOTE_CREATE), validate({ body: createCreditNoteBodySchema }), createCreditNoteHandler)
+creditNoteRouter.get('/:id/pdf', requirePermission(PERMISSIONS.CREDIT_NOTE_VIEW), validate({ params: idParamsSchema }), downloadCreditNotePdfHandler)
 creditNoteRouter.get('/:id', requirePermission(PERMISSIONS.CREDIT_NOTE_VIEW), validate({ params: idParamsSchema }), getCreditNoteHandler)
 creditNoteRouter.patch(
   '/:id',

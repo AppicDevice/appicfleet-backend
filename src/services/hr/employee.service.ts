@@ -209,6 +209,11 @@ export async function createEmployee(
     placeOfIssue?: string
     dateOfIssue?: Date
     dateOfExpiry?: Date
+    bankName?: string
+    accountName?: string
+    iban?: string
+    wpsPersonId?: string
+    labourCardNumber?: string
     createLoginAccount?: boolean
     password?: string
     moduleAccess?: string[]
@@ -240,7 +245,12 @@ export async function createEmployee(
     body.emiratesExpiryDate ||
     body.placeOfIssue ||
     body.dateOfIssue ||
-    body.dateOfExpiry
+    body.dateOfExpiry ||
+    body.bankName ||
+    body.accountName ||
+    body.iban ||
+    body.wpsPersonId ||
+    body.labourCardNumber
   ) {
     assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE)
   }
@@ -283,6 +293,11 @@ export async function createEmployee(
     placeOfIssue: body.placeOfIssue?.trim(),
     dateOfIssue: body.dateOfIssue,
     dateOfExpiry: body.dateOfExpiry,
+    bankName: body.bankName?.trim(),
+    accountName: body.accountName?.trim(),
+    iban: body.iban?.trim(),
+    wpsPersonId: body.wpsPersonId?.trim(),
+    labourCardNumber: body.labourCardNumber?.trim(),
     status: EMPLOYMENT_STATUSES.ACTIVE,
     employmentType: (body.employmentType?.toUpperCase() as never) ?? EMPLOYMENT_TYPES.FULL_TIME,
     jobTitle: body.jobTitle?.trim(),
@@ -403,6 +418,11 @@ export async function updateEmployeeProfile(
     'placeOfIssue',
     'dateOfIssue',
     'dateOfExpiry',
+    'bankName',
+    'accountName',
+    'iban',
+    'wpsPersonId',
+    'labourCardNumber',
     'addresses',
     'emergencyContacts',
   ]
@@ -518,6 +538,11 @@ export async function updateEmployeeProfile(
     placeOfIssue: body.placeOfIssue as string | null | undefined,
     dateOfIssue: body.dateOfIssue as Date | null | undefined,
     dateOfExpiry: body.dateOfExpiry as Date | null | undefined,
+    bankName: body.bankName as string | null | undefined,
+    accountName: body.accountName as string | null | undefined,
+    iban: body.iban as string | null | undefined,
+    wpsPersonId: body.wpsPersonId as string | null | undefined,
+    labourCardNumber: body.labourCardNumber as string | null | undefined,
     employmentType: body.employmentType
       ? (String(body.employmentType).toUpperCase() as never)
       : undefined,
