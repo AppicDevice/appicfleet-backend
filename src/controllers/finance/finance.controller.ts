@@ -46,6 +46,7 @@ import {
   processPaymentWebhook,
   reversePayment,
 } from '../../services/finance/payment.service.js'
+import { reconcileInvoiceLedger } from '../../services/finance/invoice-ledger-reconciliation.service.js'
 import { listReceiptDirectory, getReceipt } from '../../services/finance/receipt.service.js'
 import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
@@ -82,6 +83,15 @@ export const listInvoicesHandler = asyncHandler(async (req, res) => {
 export const getInvoiceStatsHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ListInvoicesQuery>>(req)
   sendSuccess(res, 'Invoice stats loaded successfully.', await getInvoiceStats(requireAccess(req), query))
+})
+
+export const getInvoiceLedgerReconciliationHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, ListInvoicesQuery>>(req)
+  sendSuccess(
+    res,
+    'Invoice ledger reconciliation loaded successfully.',
+    await reconcileInvoiceLedger(requireAccess(req), query.organizationId),
+  )
 })
 
 export const getInvoiceHandler = asyncHandler(async (req, res) => {

@@ -143,6 +143,7 @@ async function emitSavedAccountingEvents(
         documentNumber: expense.documentNumber,
         categoryCode: expense.categoryCode,
         vehicleId: expense.vehicleId,
+        vehicleOwnershipType: expense.vehicleOwnershipType,
       },
     },
     meta,
@@ -231,11 +232,13 @@ export async function createExpenseDraft(ctx: AccessContext, body: CreateExpense
 
   let vehicleId: string | undefined
   let vehiclePlate: string | undefined
+  let vehicleOwnershipType: string | undefined
   if (body.vehicleId) {
     const vehicle = await findVehicleById(body.vehicleId)
     if (!vehicle || !canAccessProcurementRecord(ctx, vehicle)) throw notFound('Vehicle was not found.')
     vehicleId = vehicle.id
     vehiclePlate = vehicle.plateNumber
+    vehicleOwnershipType = vehicle.ownershipType
   }
 
   const money = calcExpense(body.amount, body.taxRatePercent ?? DEFAULT_TAX_RATE, {
@@ -256,6 +259,7 @@ export async function createExpenseDraft(ctx: AccessContext, body: CreateExpense
     vendorName,
     vehicleId,
     vehiclePlate,
+    vehicleOwnershipType,
     contractId: body.contractId,
     employeeUserId: body.employeeUserId,
     expenseByEmployeeId: body.expenseByEmployeeId,
@@ -348,6 +352,7 @@ export async function updateExpense(ctx: AccessContext, id: string, body: Partia
     if (!vehicle || !canAccessProcurementRecord(ctx, vehicle)) throw notFound('Vehicle was not found.')
     patch.vehicleId = vehicle.id
     patch.vehiclePlate = vehicle.plateNumber
+    patch.vehicleOwnershipType = vehicle.ownershipType
   }
   if (body.amount || body.taxRatePercent || body.addVat !== undefined || body.amountContainsVat !== undefined) {
     Object.assign(

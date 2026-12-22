@@ -1,5 +1,3 @@
-import { CONTRACT_DOCUMENT_TYPES } from '../../constants/contracts.js'
-import { listContractDocuments } from '../../repositories/contracts/contract-document.repository.js'
 import {
   findInvoicePdfHistory,
   listInvoicePdfHistory,
@@ -55,36 +53,17 @@ export async function downloadInvoicePdfHistoryPdf(
   }
 }
 
-/** Latest generated invoice PDF (current version). */
+/** Current invoice PDF, rendered from the saved invoice snapshot. */
 export async function downloadCurrentInvoicePdf(
   ctx: AccessContext,
   invoiceId: string,
 ): Promise<{ bytes: Buffer; filename: string; mimeType: string }> {
   const invoice = await loadAccessibleInvoice(ctx, invoiceId)
-  const rows = await listInvoicePdfHistory(invoice.id, invoice.organizationId)
-  const latest = rows[rows.length - 1]
-  if (latest) {
-    const bytes = await getStorage().read(latest.storageKey)
-    return {
-      bytes,
-      filename: latest.originalFilename,
-      mimeType: latest.mimeType || 'application/pdf',
-    }
+  const { renderInvoicePdfFromSnapshot } = await import('../pdf/operational-documents.service.js')
+  const rendered = await renderInvoicePdfFromSnapshot(invoice)
+  return {
+    bytes: rendered.bytes,
+    filename: rendered.filename,
+    mimeType: 'application/pdf',
   }
-
-  // Fallback for invoices generated before PDF history existed.
-  if (invoice.contractId) {
-    const docs = await listContractDocuments(invoice.contractId, invoice.organizationId)
-    const current = docs.find((doc) => doc.documentType === CONTRACT_DOCUMENT_TYPES.GENERATED_INVOICE)
-    if (current) {
-      const bytes = await getStorage().read(current.storageKey)
-      return {
-        bytes,
-        filename: current.originalFilename,
-        mimeType: current.mimeType || 'application/pdf',
-      }
-    }
-  }
-
-  throw notFound('No invoice PDF has been generated yet.')
 }

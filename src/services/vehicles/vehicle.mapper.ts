@@ -60,26 +60,68 @@ function ownershipPartyName(vehicle: VehicleRecord): string | undefined {
       return ownership.lenderName
     case 'LEASED':
       return ownership.lessorName
+    case 'FINANCED':
+      return ownership.financerName ?? ownership.lessorName
+    case 'COMPANY':
+      return ownership.supplierName
     default:
       return undefined
   }
 }
 
 export type OwnershipResource = {
+  purchasePrice?: string
+  purchaseDate?: string
+  supplierName?: string
+  acquisitionExpenses?: string
+  depreciationMethod?: string
+  usefulLifeMonths?: number
+  residualValue?: string
+  decliningRatePercent?: string
+  downPayment?: string
+  financedAmount?: string
+  financerName?: string
+  interestRate?: string
+  financingStartsOn?: string
+  financingEndsOn?: string
+  installmentAmount?: string
+  numberOfInstallments?: number
+  repaymentSchedule?: string
+  outstandingBalance?: string
+  installmentPrincipal?: string
+  installmentInterest?: string
+  financingCurrency?: string
   investorName?: string
   investorReference?: string
+  investmentAgreement?: string
+  ownershipPercentage?: string
+  revenueSharePercent?: string
+  profitDistribution?: string
+  settlementNotes?: string
   lenderName?: string
+  borrowingAgreement?: string
+  borrowStartsOn?: string
   expectedReturnOn?: string
+  agreedCharges?: string
+  chargesCurrency?: string
+  returnConditions?: string
   lessorName?: string
+  leaseAgreement?: string
   leaseStartsOn?: string
   leaseEndsOn?: string
   leaseAmount?: string
   leaseCurrency?: string
-  purchasePrice?: string
-  downPayment?: string
-  financedAmount?: string
-  interestRate?: string
-  numberOfInstallments?: number
+  securityDeposit?: string
+  paymentFrequency?: string
+}
+
+export type OwnershipLinksResource = {
+  financeAgreementType: string
+  financingId?: string
+  investorInterestId?: string
+  fixedAssetId?: string
+  depreciable: boolean
+  purchasable: boolean
 }
 
 export type ComplianceItemResource = { expiresOn: string | null; state: ComplianceState }
@@ -104,6 +146,7 @@ export type VehicleResource = Omit<VehicleListResource, 'complianceState'> & {
   financialStatus: string
   preparationRequired: boolean
   ownership?: OwnershipResource
+  ownershipLinks?: OwnershipLinksResource
   acquisition: {
     purchaseOrderId?: string
     goodsReceiptId?: string
@@ -134,20 +177,53 @@ export type VehicleResource = Omit<VehicleListResource, 'complianceState'> & {
 function toOwnershipResource(ownership: IVehicleOwnership | undefined): OwnershipResource | undefined {
   if (!ownership) return undefined
   return {
+    purchasePrice: ownership.purchasePrice,
+    purchaseDate: optionalDateOnly(ownership.purchaseDate),
+    supplierName: ownership.supplierName,
+    acquisitionExpenses: ownership.acquisitionExpenses,
+    depreciationMethod: ownership.depreciationMethod
+      ? toPublicEnum(ownership.depreciationMethod)
+      : undefined,
+    usefulLifeMonths: ownership.usefulLifeMonths,
+    residualValue: ownership.residualValue,
+    decliningRatePercent: ownership.decliningRatePercent,
+    downPayment: ownership.downPayment,
+    financedAmount: ownership.financedAmount,
+    financerName: ownership.financerName,
+    interestRate: ownership.interestRate,
+    financingStartsOn: optionalDateOnly(ownership.financingStartsOn),
+    financingEndsOn: optionalDateOnly(ownership.financingEndsOn),
+    installmentAmount: ownership.installmentAmount,
+    numberOfInstallments: ownership.numberOfInstallments,
+    repaymentSchedule: ownership.repaymentSchedule,
+    outstandingBalance: ownership.outstandingBalance,
+    installmentPrincipal: ownership.installmentPrincipal,
+    installmentInterest: ownership.installmentInterest,
+    financingCurrency: ownership.financingCurrency,
     investorName: ownership.investorName,
     investorReference: ownership.investorReference,
+    investmentAgreement: ownership.investmentAgreement,
+    ownershipPercentage: ownership.ownershipPercentage,
+    revenueSharePercent: ownership.revenueSharePercent,
+    profitDistribution: ownership.profitDistribution,
+    settlementNotes: ownership.settlementNotes,
     lenderName: ownership.lenderName,
+    borrowingAgreement: ownership.borrowingAgreement,
+    borrowStartsOn: optionalDateOnly(ownership.borrowStartsOn),
     expectedReturnOn: optionalDateOnly(ownership.expectedReturnOn),
+    agreedCharges: ownership.agreedCharges,
+    chargesCurrency: ownership.chargesCurrency,
+    returnConditions: ownership.returnConditions,
     lessorName: ownership.lessorName,
+    leaseAgreement: ownership.leaseAgreement,
     leaseStartsOn: optionalDateOnly(ownership.leaseStartsOn),
     leaseEndsOn: optionalDateOnly(ownership.leaseEndsOn),
     leaseAmount: ownership.leaseAmount,
     leaseCurrency: ownership.leaseCurrency,
-    purchasePrice: ownership.purchasePrice,
-    downPayment: ownership.downPayment,
-    financedAmount: ownership.financedAmount,
-    interestRate: ownership.interestRate,
-    numberOfInstallments: ownership.numberOfInstallments,
+    securityDeposit: ownership.securityDeposit,
+    paymentFrequency: ownership.paymentFrequency
+      ? toPublicEnum(ownership.paymentFrequency)
+      : undefined,
   }
 }
 

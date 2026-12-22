@@ -287,6 +287,13 @@ export const DEFAULT_CHART_SEED: ReadonlyArray<{
     role: ACCOUNT_ROLES.FINE_RECOVERY_RECEIVABLE,
   },
   {
+    code: '1270',
+    name: 'Input VAT Recoverable',
+    accountType: ACCOUNT_TYPES.ASSET,
+    parentCode: '1000',
+    role: ACCOUNT_ROLES.INPUT_VAT,
+  },
+  {
     code: '1260',
     name: 'Toll Recovery Receivable',
     accountType: ACCOUNT_TYPES.ASSET,
@@ -314,6 +321,13 @@ export const DEFAULT_CHART_SEED: ReadonlyArray<{
     accountType: ACCOUNT_TYPES.LIABILITY,
     parentCode: '2000',
     role: ACCOUNT_ROLES.ACCOUNTS_PAYABLE,
+  },
+  {
+    code: '2150',
+    name: 'Output VAT Payable',
+    accountType: ACCOUNT_TYPES.LIABILITY,
+    parentCode: '2000',
+    role: ACCOUNT_ROLES.OUTPUT_VAT,
   },
   {
     code: '2200',

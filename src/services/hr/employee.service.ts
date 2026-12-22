@@ -49,6 +49,10 @@ import {
 } from './hr-access.js'
 import { assertValidManagerAssignment } from './hr-hierarchy.js'
 import { toEmployeeResource, toHistoryResource } from './hr.mapper.js'
+import {
+  applyEmployeeOnboardingLinks,
+  assertEmployeeOnboardingRefs,
+} from './employee-onboarding.service.js'
 import { assertPositionAssignable } from './position.service.js'
 import {
   changeUser,
@@ -214,6 +218,25 @@ export async function createEmployee(
     iban?: string
     wpsPersonId?: string
     labourCardNumber?: string
+    labourCardExpiryDate?: Date
+    passportNumber?: string
+    passportExpiryDate?: Date
+    visaNumber?: string
+    visaExpiryDate?: Date
+    drivingLicenseExpiryDate?: Date
+    costCenter?: string
+    employmentContractNumber?: string
+    contractExpiryDate?: Date
+    paymentFrequency?: string
+    basicSalary?: string
+    allowanceAmount?: string
+    compensationStructureId?: string
+    compensationEffectiveDate?: Date
+    workScheduleId?: string
+    shiftDefinitionId?: string
+    leavePolicyId?: string
+    holidayCalendarKey?: string
+    commissionPlanId?: string
     createLoginAccount?: boolean
     password?: string
     moduleAccess?: string[]
@@ -226,6 +249,7 @@ export async function createEmployee(
     probationStartsAt?: Date
     probationEndsAt?: Date
     employmentStartsAt?: Date
+    employmentEndsAt?: Date
     notes?: string
   },
   meta: RequestMeta,
@@ -233,6 +257,7 @@ export async function createEmployee(
   assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_CREATE)
   const organizationId = await requireHrOrganization(ctx, body.organizationId)
   await validateAssignments(ctx, organizationId, body)
+  await assertEmployeeOnboardingRefs(organizationId, body)
 
   if (
     body.dateOfBirth ||
@@ -250,7 +275,15 @@ export async function createEmployee(
     body.accountName ||
     body.iban ||
     body.wpsPersonId ||
-    body.labourCardNumber
+    body.labourCardNumber ||
+    body.labourCardExpiryDate ||
+    body.passportNumber ||
+    body.passportExpiryDate ||
+    body.visaNumber ||
+    body.visaExpiryDate ||
+    body.drivingLicenseExpiryDate ||
+    body.basicSalary ||
+    body.allowanceAmount
   ) {
     assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE)
   }
@@ -298,6 +331,25 @@ export async function createEmployee(
     iban: body.iban?.trim(),
     wpsPersonId: body.wpsPersonId?.trim(),
     labourCardNumber: body.labourCardNumber?.trim(),
+    labourCardExpiryDate: body.labourCardExpiryDate,
+    passportNumber: body.passportNumber?.trim(),
+    passportExpiryDate: body.passportExpiryDate,
+    visaNumber: body.visaNumber?.trim(),
+    visaExpiryDate: body.visaExpiryDate,
+    drivingLicenseExpiryDate: body.drivingLicenseExpiryDate ?? body.dateOfExpiry,
+    costCenter: body.costCenter?.trim(),
+    employmentContractNumber: body.employmentContractNumber?.trim(),
+    contractExpiryDate: body.contractExpiryDate,
+    paymentFrequency: body.paymentFrequency?.toUpperCase(),
+    basicSalary: body.basicSalary,
+    allowanceAmount: body.allowanceAmount,
+    compensationStructureId: body.compensationStructureId,
+    compensationEffectiveDate: body.compensationEffectiveDate,
+    workScheduleId: body.workScheduleId,
+    shiftDefinitionId: body.shiftDefinitionId,
+    leavePolicyId: body.leavePolicyId,
+    holidayCalendarKey: body.holidayCalendarKey?.trim(),
+    commissionPlanId: body.commissionPlanId,
     status: EMPLOYMENT_STATUSES.ACTIVE,
     employmentType: (body.employmentType?.toUpperCase() as never) ?? EMPLOYMENT_TYPES.FULL_TIME,
     jobTitle: body.jobTitle?.trim(),
@@ -308,6 +360,7 @@ export async function createEmployee(
     probationStartsAt: body.probationStartsAt,
     probationEndsAt: body.probationEndsAt,
     employmentStartsAt: body.employmentStartsAt ?? body.hireDate,
+    employmentEndsAt: body.employmentEndsAt,
     notes: body.notes?.trim(),
     createdBy: ctx.userId,
   })
@@ -349,6 +402,8 @@ export async function createEmployee(
       if (!linked) throw notFound('Employee was not found.')
       employee = linked
     }
+
+    await applyEmployeeOnboardingLinks(ctx, employee, body, meta)
 
     await insertHistory({
       organizationId,
@@ -423,6 +478,14 @@ export async function updateEmployeeProfile(
     'iban',
     'wpsPersonId',
     'labourCardNumber',
+    'labourCardExpiryDate',
+    'passportNumber',
+    'passportExpiryDate',
+    'visaNumber',
+    'visaExpiryDate',
+    'drivingLicenseExpiryDate',
+    'basicSalary',
+    'allowanceAmount',
     'addresses',
     'emergencyContacts',
   ]
@@ -497,6 +560,10 @@ export async function updateEmployeeProfile(
     managerEmployeeId: body.managerEmployeeId as string | null | undefined,
     employeeId: existing.id,
   })
+  await assertEmployeeOnboardingRefs(existing.organizationId, {
+    leavePolicyId: body.leavePolicyId as string | null | undefined,
+    commissionPlanId: body.commissionPlanId as string | null | undefined,
+  })
 
   const nextCategory = body.employeeCategory
     ? parseEmployeeCategory(String(body.employeeCategory), existing.employeeCategory)
@@ -543,6 +610,30 @@ export async function updateEmployeeProfile(
     iban: body.iban as string | null | undefined,
     wpsPersonId: body.wpsPersonId as string | null | undefined,
     labourCardNumber: body.labourCardNumber as string | null | undefined,
+    labourCardExpiryDate: body.labourCardExpiryDate as Date | null | undefined,
+    passportNumber: body.passportNumber as string | null | undefined,
+    passportExpiryDate: body.passportExpiryDate as Date | null | undefined,
+    visaNumber: body.visaNumber as string | null | undefined,
+    visaExpiryDate: body.visaExpiryDate as Date | null | undefined,
+    drivingLicenseExpiryDate: (body.drivingLicenseExpiryDate ?? body.dateOfExpiry) as
+      | Date
+      | null
+      | undefined,
+    costCenter: body.costCenter as string | null | undefined,
+    employmentContractNumber: body.employmentContractNumber as string | null | undefined,
+    contractExpiryDate: body.contractExpiryDate as Date | null | undefined,
+    paymentFrequency: body.paymentFrequency
+      ? String(body.paymentFrequency).toUpperCase()
+      : (body.paymentFrequency as null | undefined),
+    basicSalary: body.basicSalary as string | null | undefined,
+    allowanceAmount: body.allowanceAmount as string | null | undefined,
+    compensationStructureId: body.compensationStructureId as string | null | undefined,
+    compensationEffectiveDate: body.compensationEffectiveDate as Date | null | undefined,
+    workScheduleId: body.workScheduleId as string | null | undefined,
+    shiftDefinitionId: body.shiftDefinitionId as string | null | undefined,
+    leavePolicyId: body.leavePolicyId as string | null | undefined,
+    holidayCalendarKey: body.holidayCalendarKey as string | null | undefined,
+    commissionPlanId: body.commissionPlanId as string | null | undefined,
     employmentType: body.employmentType
       ? (String(body.employmentType).toUpperCase() as never)
       : undefined,
@@ -635,6 +726,26 @@ export async function updateEmployeeProfile(
   })
 
   if (!updated) throw notFound('Employee was not found.')
+  await applyEmployeeOnboardingLinks(
+    ctx,
+    updated,
+    {
+      hireDate: (body.hireDate as Date | undefined) ?? updated.hireDate,
+      employmentStartsAt:
+        (body.employmentStartsAt as Date | undefined) ?? updated.employmentStartsAt,
+      basicSalary: (body.basicSalary as string | undefined) ?? undefined,
+      allowanceAmount: (body.allowanceAmount as string | undefined) ?? undefined,
+      compensationStructureId:
+        (body.compensationStructureId as string | undefined) ?? undefined,
+      compensationEffectiveDate:
+        (body.compensationEffectiveDate as Date | undefined) ?? undefined,
+      commissionPlanId: (body.commissionPlanId as string | undefined) ?? undefined,
+      workScheduleId: (body.workScheduleId as string | undefined) ?? undefined,
+      shiftDefinitionId: (body.shiftDefinitionId as string | undefined) ?? undefined,
+    },
+    meta,
+    existing,
+  )
   return toEmployeeResource(updated!, canViewSensitive(ctx))
 }
 

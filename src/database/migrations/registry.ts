@@ -37,6 +37,11 @@ import { migration036PayrollOvertimeSource } from './036_payroll_overtime_source
 import { migration037ContractSoftDelete } from './037_contract_soft_delete.js'
 import { migration038FinancialAdjustments } from './038_financial_adjustments.js'
 import { migration039HrFinance } from './039_hr_finance.js'
+import { migration040InvoiceLedgerLink } from './040_invoice_ledger_link.js'
+import { migration041ContractDraftLifecycle } from './041_contract_draft_lifecycle.js'
+import { migration042VehicleOwnershipFinanced } from './042_vehicle_ownership_financed.js'
+import { migration043ReplacementAssignmentHistory } from './043_replacement_assignment_history.js'
+import { migration044EmployeeOnboardingHrLinks } from './044_employee_onboarding_hr_links.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -83,4 +88,9 @@ export const migrations: readonly MigrationDefinition[] = [
   migration037ContractSoftDelete,
   migration038FinancialAdjustments,
   migration039HrFinance,
+  migration040InvoiceLedgerLink,
+  migration041ContractDraftLifecycle,
+  migration042VehicleOwnershipFinanced,
+  migration043ReplacementAssignmentHistory,
+  migration044EmployeeOnboardingHrLinks,
 ]

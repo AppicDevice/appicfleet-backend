@@ -217,16 +217,18 @@ describe('availability decision', () => {
       startsAt: at('2026-08-01T00:00:00Z'),
       endsAt: at('2026-08-05T00:00:00Z'),
     }
-    assert.equal(decideAvailability(S.RENTED, [active], later).available, true)
-    assert.equal(decideAvailability(S.RESERVED, [active], later).available, true)
+    const now = at('2026-06-15T00:00:00Z')
+    assert.equal(decideAvailability(S.RENTED, [active], later, undefined, now).available, true)
+    assert.equal(decideAvailability(S.RESERVED, [active], later, undefined, now).available, true)
   })
 
   it('blocks on an overlapping active assignment but ignores released ones', () => {
-    const blocked = decideAvailability(S.AVAILABLE, [active], window)
+    const now = at('2026-06-15T00:00:00Z')
+    const blocked = decideAvailability(S.AVAILABLE, [active], window, undefined, now)
     assert.equal(blocked.available, false)
     assert.deepEqual(blocked.reasons, [AVAILABILITY_REASONS.ASSIGNMENT_OVERLAP])
     const released = { ...active, status: ASSIGNMENT_STATUSES.RELEASED }
-    assert.equal(decideAvailability(S.AVAILABLE, [released], window).available, true)
+    assert.equal(decideAvailability(S.AVAILABLE, [released], window, undefined, now).available, true)
   })
 })
 
@@ -239,6 +241,7 @@ describe('ownership rules', () => {
     assert.ok(validateOwnership(OWNERSHIP_TYPES.INVESTOR, {}).investorName)
     assert.ok(validateOwnership(OWNERSHIP_TYPES.BORROWED, {}).lenderName)
     assert.ok(validateOwnership(OWNERSHIP_TYPES.LEASED, {}).lessorName)
+    assert.ok(validateOwnership(OWNERSHIP_TYPES.FINANCED, {}).financerName)
   })
 
   it('rejects fields that belong to another ownership type', () => {
@@ -250,6 +253,14 @@ describe('ownership rules', () => {
     assert.equal(errors.investorName, undefined)
   })
 
+  it('keeps lease loan fields off a true lease', () => {
+    const errors = validateOwnership(OWNERSHIP_TYPES.LEASED, {
+      lessorName: 'Demo Leasing Co',
+      financedAmount: '80000.00',
+    })
+    assert.ok(errors.financedAmount)
+  })
+
   it('validates lease dates and the amount/currency pair', () => {
     const errors = validateOwnership(OWNERSHIP_TYPES.LEASED, {
       lessorName: 'Demo Leasing Co',
@@ -259,6 +270,64 @@ describe('ownership rules', () => {
     })
     assert.ok(errors.leaseEndsOn)
     assert.ok(errors.leaseCurrency)
+  })
+
+  it('reconciles purchase price only when down payment and principal are both present', () => {
+    const mismatch = validateOwnership(OWNERSHIP_TYPES.FINANCED, {
+      financerName: 'Demo Finance House',
+      purchasePrice: '100000.00',
+      downPayment: '20000.00',
+      financedAmount: '70000.00',
+    })
+    assert.ok(mismatch.purchasePrice)
+
+    const partial = validateOwnership(OWNERSHIP_TYPES.FINANCED, {
+      financerName: 'Demo Finance House',
+      purchasePrice: '100000.00',
+      financedAmount: '80000.00',
+    })
+    assert.equal(partial.purchasePrice, undefined)
+
+    const matched = validateOwnership(OWNERSHIP_TYPES.FINANCED, {
+      financerName: 'Demo Finance House',
+      purchasePrice: '100000.00',
+      downPayment: '20000.00',
+      financedAmount: '80000.00',
+    })
+    assert.deepEqual(matched, {})
+  })
+
+  it('does not infer installment amounts from principal or count', () => {
+    const errors = validateOwnership(OWNERSHIP_TYPES.FINANCED, {
+      financerName: 'Demo Finance House',
+      financedAmount: '80000.00',
+      numberOfInstallments: 48,
+      installmentAmount: '2100.00',
+      installmentPrincipal: '1600.00',
+      installmentInterest: '400.00',
+    })
+    assert.ok(errors.installmentAmount)
+  })
+
+  it('reclassifies a leased payload that carries financing fields', async () => {
+    const { coerceLegacyLeasedFinancing } = await import('../../src/services/vehicles/ownership-rules.js')
+    const coerced = coerceLegacyLeasedFinancing(OWNERSHIP_TYPES.LEASED, {
+      lessorName: 'Demo Finance House',
+      purchasePrice: '100000.00',
+      downPayment: '20000.00',
+      financedAmount: '80000.00',
+      leaseAmount: '2100.00',
+    })
+    assert.equal(coerced.type, OWNERSHIP_TYPES.FINANCED)
+    assert.equal(coerced.ownership?.financerName, 'Demo Finance House')
+    assert.equal(coerced.ownership?.installmentAmount, '2100.00')
+
+    const lease = coerceLegacyLeasedFinancing(OWNERSHIP_TYPES.LEASED, {
+      lessorName: 'Demo Leasing Co',
+      leaseAmount: '85000.00',
+      leaseCurrency: 'PKR',
+    })
+    assert.equal(lease.type, OWNERSHIP_TYPES.LEASED)
   })
 })
 

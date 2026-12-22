@@ -50,7 +50,7 @@ export const createAdjustmentBodySchema = z.object({
   customerId: objectIdSchema.optional(),
   contractId: objectIdSchema.optional(),
   vehicleId: objectIdSchema.optional(),
-  reasonCode: z.string().trim().max(64).optional(),
+  reasonCode: z.string().trim().min(1).max(64),
   description: z.string().trim().min(3).max(2000),
   notes: optionalText(2000),
   issueDate: instantSchema.optional(),

@@ -36,9 +36,9 @@ export function toContractResource(contract: ContractRecord) {
     organizationId: contract.organizationId,
     legalEntityId: contract.legalEntityId,
     branchId: contract.branchId,
-    type: toPublicEnum(contract.type),
+    type: toPublicEnum(contract.type === 'DRAFT_B2C' ? 'B2C' : contract.type === 'DRAFT_B2B' ? 'B2B' : contract.type),
     status: toPublicEnum(contract.status),
-    customerId: contract.customerId,
+    customerId: contract.customerId || undefined,
     customerName: contract.customerSnapshot?.displayName,
     customerType: contract.customerSnapshot ? toPublicEnum(contract.customerSnapshot.type) : undefined,
     companyName: contract.customerSnapshot?.companyName,
@@ -81,6 +81,7 @@ function chargeOf(row: Row) {
     rateType: toPublicEnum(String(row.rateType)),
     periodStart: iso(row.periodStart),
     periodEnd: iso(row.periodEnd),
+    billingStatus: row.billingStatus ? toPublicEnum(String(row.billingStatus)) : 'pending',
   }
 }
 
@@ -165,6 +166,16 @@ export function toContractDetail(input: {
       assignmentType: row.assignmentType ? toPublicEnum(row.assignmentType) : undefined,
       sourceAssignmentId: row.sourceAssignmentId,
       reason: row.reason,
+      kmOut: row.kmOut,
+      kmIn: row.kmIn,
+      fuelOut: row.fuelOut,
+      fuelIn: row.fuelIn,
+      inspectionNotes: row.inspectionNotes,
+      damageNotes: row.damageNotes,
+      handoverAt: row.handoverAt?.toISOString(),
+      returnAt: row.returnAt?.toISOString(),
+      createdBy: row.createdBy,
+      approvedBy: row.approvedBy,
     })),
     charges,
     billableCharges: selectBillableCharges(charges),
@@ -211,6 +222,14 @@ export function toContractDetail(input: {
           ? (row.billingSnapshot as Record<string, unknown>)
           : undefined,
       expectedReturnAt: iso(row.expectedReturnAt),
+      previousMileageKm: row.previousMileageKm != null ? Number(row.previousMileageKm) : undefined,
+      previousFuelPercent: row.previousFuelPercent != null ? Number(row.previousFuelPercent) : undefined,
+      newMileageKm: row.newMileageKm != null ? Number(row.newMileageKm) : undefined,
+      newFuelPercent: row.newFuelPercent != null ? Number(row.newFuelPercent) : undefined,
+      previousVehicleStatus: row.previousVehicleStatus
+        ? toPublicEnum(String(row.previousVehicleStatus))
+        : undefined,
+      restoredAt: iso(row.restoredAt),
     })),
     amendments: input.amendments.map((row) => ({
       id: idOf(row._id),

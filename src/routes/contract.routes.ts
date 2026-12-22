@@ -20,6 +20,7 @@ import {
   extendContractHandler,
   getContractClosureHandler,
   getContractHandler,
+  getContractPricingReconciliationHandler,
   getContractStatsHandler,
   handoverHandler,
   issueFinalStatementHandler,
@@ -29,6 +30,7 @@ import {
   rejectContractHandler,
   removeContractDocumentHandler,
   replaceVehicleHandler,
+  restoreOriginalVehicleHandler,
   restoreContractHandler,
   resumeContractHandler,
   returnHandler,
@@ -70,6 +72,7 @@ import {
   quoteQuerySchema,
   reasonBodySchema,
   replaceVehicleBodySchema,
+  restoreOriginalVehicleBodySchema,
   returnBodySchema,
   signatureBodySchema,
   signatureCallbackBodySchema,
@@ -178,6 +181,12 @@ contractRouter.get(
   validate({ params: contractAgreementHistoryParamsSchema }),
   downloadAgreementHistoryHandler,
 )
+contractRouter.get(
+  '/:id/pricing-reconciliation',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  validate({ params: idParamsSchema }),
+  getContractPricingReconciliationHandler,
+)
 contractRouter.get('/:id', requirePermission(PERMISSIONS.CONTRACT_VIEW), validate({ params: idParamsSchema }), getContractHandler)
 contractRouter.patch(
   '/:id',
@@ -256,6 +265,12 @@ contractRouter.post(
   requirePermission(PERMISSIONS.CONTRACT_REPLACE_VEHICLE),
   validate({ params: idParamsSchema, body: replaceVehicleBodySchema }),
   replaceVehicleHandler,
+)
+contractRouter.post(
+  '/:id/restore-original-vehicle',
+  requirePermission(PERMISSIONS.CONTRACT_REPLACE_VEHICLE),
+  validate({ params: idParamsSchema, body: restoreOriginalVehicleBodySchema }),
+  restoreOriginalVehicleHandler,
 )
 contractRouter.post(
   '/:id/handover',

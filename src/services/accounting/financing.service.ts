@@ -8,10 +8,11 @@ import {
   type FinanceAgreementType,
 } from '../../constants/accounting.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
-import { toPublicEnum } from '../../constants/vehicles.js'
+import { OWNERSHIP_TYPES, toPublicEnum } from '../../constants/vehicles.js'
 import { findMappedAccountId } from '../../repositories/accounting/accounting.repository.js'
 import {
   findFinanceAgreementById,
+  findFinanceAgreementByVehicleId,
   insertFinanceAgreement,
   insertFinancePayment,
   insertInvestorInterest,
@@ -32,6 +33,8 @@ import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
+import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
+import { assertAgreementMatchesVehicle } from '../vehicles/ownership-links.js'
 import { resolveAccountingOrganization } from './accounting-access.js'
 import { createJournalDraft, postJournal } from './posting.service.js'
 
@@ -153,6 +156,22 @@ export async function createFinancingAgreement(
     throw invalidField('agreementType', 'Unsupported agreement type.')
   }
   const principal = normalizeMoney(body.principal)
+  if (body.vehicleId) {
+    const vehicle = await findVehicleById(body.vehicleId)
+    if (!vehicle || vehicle.organizationId !== organizationId) throw notFound('Vehicle was not found.')
+    await assertAgreementMatchesVehicle(vehicle, body.agreementType)
+    if (
+      vehicle.ownershipType === OWNERSHIP_TYPES.FINANCED &&
+      vehicle.ownership?.financedAmount &&
+      compareMoney(principal, normalizeMoney(vehicle.ownership.financedAmount)) !== 0
+    ) {
+      throw invalidField('principal', 'Principal must match the vehicle financed principal.')
+    }
+    const existingAgreement = await findFinanceAgreementByVehicleId(organizationId, vehicle.id)
+    if (existingAgreement && existingAgreement.status !== FINANCE_AGREEMENT_STATUSES.CANCELLED) {
+      throw conflict('This vehicle already has a finance agreement.')
+    }
+  }
   const agreement = await insertFinanceAgreement({
     organizationId,
     legalEntityId: body.legalEntityId,
@@ -374,6 +393,21 @@ export async function createFinancingInvestor(
   const share = normalizeMoney(body.sharePercent)
   if (compareMoney(share, '0.00') <= 0 || compareMoney(share, '100.00') > 0) {
     throw invalidField('sharePercent', 'Share percent must be between 0 and 100.')
+  }
+  if (body.vehicleId) {
+    const vehicle = await findVehicleById(body.vehicleId)
+    if (!vehicle || vehicle.organizationId !== organizationId) throw notFound('Vehicle was not found.')
+    if (vehicle.ownershipType !== OWNERSHIP_TYPES.INVESTOR) {
+      throw invalidField('vehicleId', 'Investor interests apply to investor-owned vehicles.')
+    }
+    const expected =
+      vehicle.ownership?.ownershipPercentage ?? vehicle.ownership?.revenueSharePercent
+    if (expected && compareMoney(share, normalizeMoney(expected)) !== 0) {
+      throw invalidField(
+        'sharePercent',
+        'Share percent must match the vehicle ownership or revenue-share percentage.',
+      )
+    }
   }
   const interest = await insertInvestorInterest({
     organizationId,

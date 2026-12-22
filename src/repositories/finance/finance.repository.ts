@@ -70,6 +70,8 @@ export type InvoiceRecord = {
   documentNumber?: string
   customerId: string
   customerDisplayName: string
+  customerPhone?: string
+  customerTrn?: string
   contractId?: string
   currency: string
   documentDate: Date
@@ -194,6 +196,7 @@ export type CreditNoteRecord = {
   createdBy: string
   postedBy?: string
   postedAt?: Date
+  accountingJournalId?: string
   createdAt: Date
   updatedAt: Date
 }
@@ -248,6 +251,8 @@ function toInvoice(doc: LeanDoc): InvoiceRecord {
     documentNumber: doc.documentNumber ? String(doc.documentNumber) : undefined,
     customerId: strId(doc.customerId),
     customerDisplayName: String(doc.customerDisplayName),
+    customerPhone: doc.customerPhone ? String(doc.customerPhone) : undefined,
+    customerTrn: doc.customerTrn ? String(doc.customerTrn) : undefined,
     contractId: doc.contractId ? strId(doc.contractId) : undefined,
     currency: String(doc.currency),
     documentDate: doc.documentDate as Date,
@@ -380,6 +385,7 @@ function toCreditNote(doc: LeanDoc): CreditNoteRecord {
     createdBy: strId(doc.createdBy),
     postedBy: doc.postedBy ? strId(doc.postedBy) : undefined,
     postedAt: doc.postedAt as Date | undefined,
+    accountingJournalId: doc.accountingJournalId ? strId(doc.accountingJournalId) : undefined,
     createdAt: doc.createdAt as Date,
     updatedAt: doc.updatedAt as Date,
   }
@@ -502,6 +508,12 @@ export async function insertInvoice(input: Omit<InvoiceRecord, 'id' | 'createdAt
   }
 }
 
+export async function deleteInvoiceLines(invoiceId: string) {
+  const invId = toObjectId(invoiceId)
+  if (!invId) return
+  await InvoiceLine.deleteMany({ invoiceId: invId })
+}
+
 export async function replaceInvoiceLines(
   invoiceId: string,
   organizationId: string,
@@ -526,6 +538,22 @@ export async function replaceInvoiceLines(
   } catch (error) {
     rethrowDatabaseError(error, 'Invoice lines could not be saved. A charge may already be invoiced.')
   }
+}
+
+export async function listPostedInvoices(input: {
+  organizationId: string
+  branchIds?: string[]
+  legalEntityIds?: string[]
+}): Promise<InvoiceRecord[]> {
+  const organizationId = toObjectId(input.organizationId)
+  if (!organizationId) return []
+  const filter: FilterQuery<unknown> = { organizationId, status: DOC_STATUSES.POSTED }
+  if (input.branchIds) filter.branchId = { $in: input.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
+  if (input.legalEntityIds) {
+    filter.legalEntityId = { $in: input.legalEntityIds.map((id) => toObjectId(id)).filter(Boolean) }
+  }
+  const docs = await Invoice.find(filter).sort({ documentDate: -1, createdAt: -1 }).lean()
+  return docs.map((doc) => toInvoice(doc as LeanDoc))
 }
 
 export async function findInvoiceById(id: string): Promise<InvoiceRecord | null> {
@@ -555,6 +583,8 @@ export async function updateInvoiceDraft(
   patch: Partial<{
     customerId: string
     customerDisplayName: string
+    customerPhone?: string
+    customerTrn?: string
     contractId: string | null
     currency: string
     documentDate: Date
@@ -583,7 +613,7 @@ export async function updateInvoiceDraft(
   return doc ? toInvoice(doc as LeanDoc) : null
 }
 
-/** Snapshot fields refreshed from the linked contract (any invoice status). */
+/** Snapshot fields refreshed from the linked contract while the invoice is still a draft. */
 export async function patchInvoiceContractSnapshot(
   id: string,
   patch: Partial<{
@@ -594,12 +624,14 @@ export async function patchInvoiceContractSnapshot(
     rentalEndsAt: Date
     rentalDays: number
     finesTotal: string
+    customerPhone: string
+    customerTrn: string
   }>,
 ): Promise<InvoiceRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
   const doc = await Invoice.findOneAndUpdate(
-    { _id: objectId },
+    { _id: objectId, status: DOC_STATUSES.DRAFT },
     { $set: patch },
     { returnDocument: 'after' },
   ).lean()
@@ -610,7 +642,13 @@ export async function transitionInvoice(
   id: string,
   from: DocStatus,
   to: DocStatus,
-  meta: { actorUserId: string; documentNumber?: string; postedAt?: Date; voidedAt?: Date },
+  meta: {
+    actorUserId: string
+    documentNumber?: string
+    postedAt?: Date
+    voidedAt?: Date
+    accountingJournalId?: string
+  },
 ): Promise<InvoiceRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
@@ -619,6 +657,7 @@ export async function transitionInvoice(
     set.documentNumber = meta.documentNumber
     set.postedBy = oid(meta.actorUserId)
     set.postedAt = meta.postedAt ?? new Date()
+    if (meta.accountingJournalId) set.accountingJournalId = oid(meta.accountingJournalId)
   }
   if (to === DOC_STATUSES.VOIDED) {
     set.voidedBy = oid(meta.actorUserId)
@@ -1071,7 +1110,7 @@ export async function transitionCreditNote(
   id: string,
   from: DocStatus,
   to: DocStatus,
-  meta: { actorUserId: string; documentNumber?: string },
+  meta: { actorUserId: string; documentNumber?: string; accountingJournalId?: string },
 ): Promise<CreditNoteRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
@@ -1080,6 +1119,7 @@ export async function transitionCreditNote(
     set.documentNumber = meta.documentNumber
     set.postedBy = oid(meta.actorUserId)
     set.postedAt = new Date()
+    if (meta.accountingJournalId) set.accountingJournalId = oid(meta.accountingJournalId)
   }
   if (to === DOC_STATUSES.VOIDED) {
     set.voidedBy = oid(meta.actorUserId)
@@ -1220,7 +1260,7 @@ export async function transitionDebitNote(
   id: string,
   from: DocStatus,
   to: DocStatus,
-  meta: { actorUserId: string; documentNumber?: string },
+  meta: { actorUserId: string; documentNumber?: string; accountingJournalId?: string },
 ): Promise<DebitNoteRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
@@ -1229,6 +1269,7 @@ export async function transitionDebitNote(
     set.documentNumber = meta.documentNumber
     set.postedBy = oid(meta.actorUserId)
     set.postedAt = new Date()
+    if (meta.accountingJournalId) set.accountingJournalId = oid(meta.accountingJournalId)
   }
   if (to === DOC_STATUSES.VOIDED) {
     set.voidedBy = oid(meta.actorUserId)

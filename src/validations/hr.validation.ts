@@ -4,6 +4,7 @@ import {
   isEmployeeAccessModuleKey,
 } from '../constants/employee-access-modules.js'
 import {
+  EMPLOYEE_PAYMENT_FREQUENCIES,
   EMPLOYEE_SORT_FIELDS,
   EMPLOYMENT_STATUSES,
   EMPLOYMENT_TYPES,
@@ -14,7 +15,7 @@ import {
 } from '../constants/hr.js'
 import { ALLOWED_UPLOAD_MIME_TYPES, MAX_UPLOAD_BASE64_LENGTH } from '../constants/customers.js'
 import { objectIdSchema, paginationQuerySchema } from './common.validation.js'
-import { clearableText, enumInput, instantSchema, optionalText } from './vehicle.validation.js'
+import { clearableText, enumInput, instantSchema, moneySchema, optionalText } from './vehicle.validation.js'
 
 const moduleAccessSchema = z
   .array(
@@ -29,6 +30,7 @@ const moduleAccessSchema = z
 const employmentStatusInput = enumInput(Object.values(EMPLOYMENT_STATUSES))
 const employmentTypeInput = enumInput(Object.values(EMPLOYMENT_TYPES))
 const employeeCategoryInput = enumInput(Object.values(EMPLOYEE_CATEGORIES))
+const paymentFrequencyInput = enumInput(Object.values(EMPLOYEE_PAYMENT_FREQUENCIES))
 const entityStatusInput = enumInput(Object.values(HR_ENTITY_STATUSES))
 const documentTypeInput = enumInput(Object.values(HR_DOCUMENT_TYPES))
 const addressTypeInput = enumInput(Object.values(HR_ADDRESS_TYPES))
@@ -103,6 +105,25 @@ export const createEmployeeBodySchema = z.object({
     iban: optionalText(64),
     wpsPersonId: optionalText(64),
     labourCardNumber: optionalText(64),
+    labourCardExpiryDate: instantSchema.optional(),
+    passportNumber: optionalText(100),
+    passportExpiryDate: instantSchema.optional(),
+    visaNumber: optionalText(100),
+    visaExpiryDate: instantSchema.optional(),
+    drivingLicenseExpiryDate: instantSchema.optional(),
+    costCenter: optionalText(64),
+    employmentContractNumber: optionalText(64),
+    contractExpiryDate: instantSchema.optional(),
+    paymentFrequency: paymentFrequencyInput.optional(),
+    basicSalary: moneySchema.optional(),
+    allowanceAmount: moneySchema.optional(),
+    compensationStructureId: objectIdSchema.optional(),
+    compensationEffectiveDate: instantSchema.optional(),
+    workScheduleId: objectIdSchema.optional(),
+    shiftDefinitionId: objectIdSchema.optional(),
+    leavePolicyId: objectIdSchema.optional(),
+    holidayCalendarKey: optionalText(64),
+    commissionPlanId: objectIdSchema.optional(),
     createLoginAccount: z.boolean().optional(),
   password: z
     .string()
@@ -122,6 +143,7 @@ export const createEmployeeBodySchema = z.object({
   probationStartsAt: instantSchema.optional(),
   probationEndsAt: instantSchema.optional(),
   employmentStartsAt: instantSchema.optional(),
+  employmentEndsAt: instantSchema.optional(),
   notes: optionalText(4000),
 }).superRefine((value, context) => {
   if (value.createLoginAccount && (!value.workEmail || !value.password)) {
@@ -165,6 +187,25 @@ export const updateEmployeeBodySchema = z
     iban: clearableText(64),
     wpsPersonId: clearableText(64),
     labourCardNumber: clearableText(64),
+    labourCardExpiryDate: instantSchema.nullable().optional(),
+    passportNumber: clearableText(100),
+    passportExpiryDate: instantSchema.nullable().optional(),
+    visaNumber: clearableText(100),
+    visaExpiryDate: instantSchema.nullable().optional(),
+    drivingLicenseExpiryDate: instantSchema.nullable().optional(),
+    costCenter: clearableText(64),
+    employmentContractNumber: clearableText(64),
+    contractExpiryDate: instantSchema.nullable().optional(),
+    paymentFrequency: paymentFrequencyInput.nullable().optional(),
+    basicSalary: moneySchema.nullable().optional(),
+    allowanceAmount: moneySchema.nullable().optional(),
+    compensationStructureId: objectIdSchema.nullable().optional(),
+    compensationEffectiveDate: instantSchema.nullable().optional(),
+    workScheduleId: objectIdSchema.nullable().optional(),
+    shiftDefinitionId: objectIdSchema.nullable().optional(),
+    leavePolicyId: objectIdSchema.nullable().optional(),
+    holidayCalendarKey: clearableText(64),
+    commissionPlanId: objectIdSchema.nullable().optional(),
     password: z
       .string()
       .min(10, 'Password must be at least 10 characters')

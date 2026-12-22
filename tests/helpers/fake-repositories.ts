@@ -76,7 +76,15 @@ export function makeUser(
 }
 
 export function makeOrganization(id: string, code: string, name = code): OrganizationRecord {
-  return { id, code, name, status: ENTITY_STATUSES.ACTIVE, createdAt: NOW, updatedAt: NOW }
+  return {
+    id,
+    code,
+    name,
+    status: ENTITY_STATUSES.ACTIVE,
+    applyProratedRental: false,
+    createdAt: NOW,
+    updatedAt: NOW,
+  }
 }
 
 export function makeBranch(
@@ -286,11 +294,20 @@ export const organizationRepository = {
     )
     return { items: paginate(all, input.skip, input.take).map(clone), total: all.length }
   },
-  async createOrganization(input: { name: string; code: string; status: OrganizationRecord['status'] }) {
+  async createOrganization(input: {
+    name: string
+    code: string
+    status: OrganizationRecord['status']
+    applyProratedRental?: boolean
+  }) {
     if ([...db.organizations.values()].some((organization) => organization.code === input.code)) {
       throw new Error('duplicate code')
     }
-    const record = { ...makeOrganization(nextId(), input.code, input.name), status: input.status }
+    const record = {
+      ...makeOrganization(nextId(), input.code, input.name),
+      status: input.status,
+      applyProratedRental: input.applyProratedRental === true,
+    }
     db.organizations.set(record.id, record)
     return clone(record)
   },

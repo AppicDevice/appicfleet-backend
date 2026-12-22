@@ -242,6 +242,8 @@ const expenseSchema = new Schema(
     vendorName: { type: String, trim: true, maxlength: 200 },
     vehicleId: { type: Schema.Types.ObjectId, ref: 'Vehicle' },
     vehiclePlate: { type: String, trim: true, maxlength: 20 },
+    /** Snapshot of the vehicle ownership type at posting time. */
+    vehicleOwnershipType: { type: String, trim: true, uppercase: true, maxlength: 20 },
     contractId: { type: Schema.Types.ObjectId, ref: 'Contract' },
     employeeUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     expenseByEmployeeId: { type: Schema.Types.ObjectId, ref: 'Employee' },

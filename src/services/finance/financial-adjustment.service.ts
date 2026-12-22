@@ -35,7 +35,6 @@ import {
   findFinancialAdjustmentById,
   findFinancialAdjustmentByIdempotency,
   findOpenAdjustmentBySource,
-  sumOpenAdjustmentCreditsForInvoice,
   findSupplierAdjustmentByAdjustmentId,
   getCustomerCreditBalance,
   insertAdjustmentAllocation,
@@ -81,7 +80,9 @@ import {
   outstandingAfterCredit,
   remainingCreditable,
   requiresAdditionalTaxInvoice,
+  splitInclusiveCredit,
 } from './financial-adjustment-rules.js'
+import { reservedCreditsForInvoice, reservedCreditsForInvoiceLine } from './credit-capacity.service.js'
 import { toAdjustmentDetail, toAdjustmentResource } from './financial-adjustment.mapper.js'
 import { allocateDocumentNumber } from '../../repositories/finance/finance.repository.js'
 
@@ -166,11 +167,16 @@ async function ensureDefaultReasons(organizationId: string, userId: string) {
   return listAdjustmentReasons(organizationId)
 }
 
-async function creditedTowardInvoice(invoice: { id: string; creditedAmount?: string }, excludeAdjustmentId?: string) {
+async function creditedTowardInvoice(
+  invoice: { id: string; creditedAmount?: string },
+  excludeAdjustmentId?: string,
+  excludeCreditNoteId?: string,
+) {
   const posted = await sumPostedCreditsForInvoice(invoice.id)
   const recorded = invoice.creditedAmount || '0.00'
   const used = compareMoney(recorded, posted) > 0 ? recorded : posted
-  return addMoney(used, await sumOpenAdjustmentCreditsForInvoice(invoice.id, excludeAdjustmentId))
+  const reserved = await reservedCreditsForInvoice(invoice.id, { excludeAdjustmentId, excludeCreditNoteId })
+  return compareMoney(reserved, used) > 0 ? reserved : used
 }
 
 async function leftoverAllocatedToInvoice(invoice: { id: string; creditedAmount?: string }) {
@@ -184,42 +190,24 @@ async function previouslyCreditedForLine(
   lineId: string,
   lineTotal: string,
   excludeAdjustmentId?: string,
+  excludeCreditNoteId?: string,
 ) {
-  const { CreditNote, CreditNoteLine } = await import('../../models/finance.model.js')
-  const { toObjectId } = await import('../../repositories/object-id.js')
-  const { sumOpenAdjustmentCreditsForLine } = await import(
-    '../../repositories/finance/financial-adjustment.repository.js'
-  )
-  const invoiceObjectId = toObjectId(invoiceId)
-  const lineObjectId = toObjectId(lineId)
-  let posted = '0.00'
-  if (invoiceObjectId && lineObjectId) {
-    const notes = await CreditNote.find({ invoiceId: invoiceObjectId, status: DOC_STATUSES.POSTED }).select('_id').lean()
-    if (notes.length) {
-      const ids = notes.map((note) => note._id)
-      const lines = await CreditNoteLine.find({
-        creditNoteId: { $in: ids },
-        originalInvoiceLineId: lineObjectId,
-      })
-        .select('lineTotal')
-        .lean()
-      posted = lines.reduce((sum, line) => addMoney(sum, String(line.lineTotal)), '0.00')
-    }
-  }
-  const reserved = await sumOpenAdjustmentCreditsForLine(invoiceId, lineId, excludeAdjustmentId)
-  let previously = addMoney(posted, reserved)
+  const reserved = await reservedCreditsForInvoiceLine(invoiceId, lineId, {
+    excludeAdjustmentId,
+    excludeCreditNoteId,
+  })
+  let previously = reserved
   const invoice = await findInvoiceById(invoiceId)
   if (invoice) {
     let leftover = await leftoverAllocatedToInvoice(invoice)
     const invoiceLines = await listInvoiceLines(invoiceId)
     for (const invoiceLine of invoiceLines) {
       if (compareMoney(leftover, '0.00') <= 0) break
-      const linePosted = invoiceLine.id === lineId ? posted : await postedCreditsForLine(invoiceId, invoiceLine.id)
-      const lineReserved =
-        invoiceLine.id === lineId
-          ? reserved
-          : await sumOpenAdjustmentCreditsForLine(invoiceId, invoiceLine.id, excludeAdjustmentId)
-      const available = remainingCreditable(invoiceLine.lineTotal, addMoney(linePosted, lineReserved))
+      const lineReserved = await reservedCreditsForInvoiceLine(invoiceId, invoiceLine.id, {
+        excludeAdjustmentId,
+        excludeCreditNoteId,
+      })
+      const available = remainingCreditable(invoiceLine.lineTotal, lineReserved)
       const take = compareMoney(leftover, available) <= 0 ? leftover : available
       if (invoiceLine.id === lineId) previously = addMoney(previously, take)
       leftover = subtractMoney(leftover, take)
@@ -227,23 +215,6 @@ async function previouslyCreditedForLine(
   }
   void lineTotal
   return previously
-}
-
-async function postedCreditsForLine(invoiceId: string, lineId: string) {
-  const { CreditNote, CreditNoteLine } = await import('../../models/finance.model.js')
-  const { toObjectId } = await import('../../repositories/object-id.js')
-  const invoiceObjectId = toObjectId(invoiceId)
-  const lineObjectId = toObjectId(lineId)
-  if (!invoiceObjectId || !lineObjectId) return '0.00'
-  const notes = await CreditNote.find({ invoiceId: invoiceObjectId, status: DOC_STATUSES.POSTED }).select('_id').lean()
-  if (!notes.length) return '0.00'
-  const lines = await CreditNoteLine.find({
-    creditNoteId: { $in: notes.map((note) => note._id) },
-    originalInvoiceLineId: lineObjectId,
-  })
-    .select('lineTotal')
-    .lean()
-  return lines.reduce((sum, line) => addMoney(sum, String(line.lineTotal)), '0.00')
 }
 
 async function resolveIssuedDocumentMeta(row: FinancialAdjustmentRecord) {
@@ -426,6 +397,8 @@ export async function listEligibleInvoiceLines(ctx: AccessContext, invoiceId: st
   const result = []
   for (const line of lines) {
     const previously = await previouslyCreditedForLine(invoice.id, line.id, line.lineTotal)
+    const remaining = remainingCreditable(line.lineTotal, previously)
+    const remainingSplit = splitInclusiveCredit(remaining, line.taxRatePercent)
     result.push({
       id: line.id,
       description: line.description,
@@ -433,13 +406,15 @@ export async function listEligibleInvoiceLines(ctx: AccessContext, invoiceId: st
       unitPrice: line.unitPrice,
       originalAmount: line.lineTotal,
       previouslyCreditedAmount: previously,
-      remainingCreditableAmount: remainingCreditable(line.lineTotal, previously),
+      remainingCreditableAmount: remaining,
       taxRatePercent: line.taxRatePercent,
       taxCode: line.taxCode,
       taxTreatment: line.taxTreatment,
       taxCategory: line.taxCategory,
       taxableAmount: line.taxableAmount,
       taxAmount: line.taxAmount,
+      remainingTaxableAmount: remainingSplit.taxableAmount,
+      remainingVatAmount: remainingSplit.vatAmount,
     })
   }
   const credited = await creditedTowardInvoice(invoice)
@@ -461,43 +436,110 @@ export async function listEligibleInvoiceLines(ctx: AccessContext, invoiceId: st
   }
 }
 
-async function resolveCreditLines(invoiceId: string, lines: LineInput[], excludeAdjustmentId?: string) {
+async function resolveCreditLines(
+  invoiceId: string,
+  lines: LineInput[],
+  excludeAdjustmentId?: string,
+  excludeCreditNoteId?: string,
+) {
   const invoiceLines = await listInvoiceLines(invoiceId)
   const byId = new Map(invoiceLines.map((line) => [line.id, line]))
   const prepared: LineInput[] = []
+  const seen = new Set<string>()
   for (const line of lines) {
-    if (line.originalInvoiceLineId) {
-      const original = byId.get(line.originalInvoiceLineId)
-      if (!original) throw invalidField('originalInvoiceLineId', 'Invoice line was not found.')
-      const previously = await previouslyCreditedForLine(
-        invoiceId,
-        original.id,
-        original.lineTotal,
-        excludeAdjustmentId,
-      )
-      const remaining = remainingCreditable(original.lineTotal, previously)
-      const creditAmount = normalizeMoney(line.currentCreditAmount ?? line.unitPrice)
-      if (compareMoney(creditAmount, remaining) > 0) {
-        throw invalidField('currentCreditAmount', `Credit cannot exceed remaining creditable amount (${remaining}).`)
-      }
-      prepared.push({
-        description: line.description || original.description,
-        quantity: 1,
-        unitPrice: creditAmount,
-        discountAmount: '0.00',
-        taxRatePercent: original.taxRatePercent,
-        taxCode: original.taxCode,
-        taxTreatment: original.taxTreatment,
-        taxCategory: original.taxCategory,
-        pricingMode: 'INCLUSIVE',
-        originalInvoiceLineId: original.id,
-        currentCreditAmount: creditAmount,
-      })
-    } else {
-      prepared.push(line)
+    if (!line.originalInvoiceLineId) {
+      throw invalidField('originalInvoiceLineId', 'Each credit line must reference the original invoice line.')
     }
+    if (seen.has(line.originalInvoiceLineId)) {
+      throw invalidField('originalInvoiceLineId', 'The same invoice line cannot be credited twice in one request.')
+    }
+    seen.add(line.originalInvoiceLineId)
+    const original = byId.get(line.originalInvoiceLineId)
+    if (!original) throw invalidField('originalInvoiceLineId', 'Invoice line was not found.')
+    const previously = await previouslyCreditedForLine(
+      invoiceId,
+      original.id,
+      original.lineTotal,
+      excludeAdjustmentId,
+      excludeCreditNoteId,
+    )
+    const remaining = remainingCreditable(original.lineTotal, previously)
+    const creditAmount = normalizeMoney(line.currentCreditAmount ?? line.unitPrice)
+    if (compareMoney(creditAmount, '0.00') <= 0) {
+      throw invalidField('currentCreditAmount', 'Credit amount must be greater than zero.')
+    }
+    if (compareMoney(creditAmount, remaining) > 0) {
+      throw invalidField('currentCreditAmount', `Credit cannot exceed remaining creditable amount (${remaining}).`)
+    }
+    prepared.push({
+      description: line.description || original.description,
+      quantity: 1,
+      unitPrice: creditAmount,
+      discountAmount: '0.00',
+      taxRatePercent: original.taxRatePercent,
+      taxCode: original.taxCode,
+      taxTreatment: original.taxTreatment,
+      taxCategory: original.taxCategory,
+      pricingMode: 'INCLUSIVE',
+      originalInvoiceLineId: original.id,
+      currentCreditAmount: creditAmount,
+    })
   }
   return prepared
+}
+
+async function assertPreparedCreditTotals(
+  invoiceId: string,
+  prepared: LineInput[],
+  calculated: Array<{ lineTotal: string }>,
+  excludeAdjustmentId?: string,
+  excludeCreditNoteId?: string,
+) {
+  for (const [index, line] of prepared.entries()) {
+    if (!line.originalInvoiceLineId) continue
+    const previously = await previouslyCreditedForLine(
+      invoiceId,
+      line.originalInvoiceLineId,
+      line.currentCreditAmount ?? line.unitPrice,
+      excludeAdjustmentId,
+      excludeCreditNoteId,
+    )
+    const original = (await listInvoiceLines(invoiceId)).find((row) => row.id === line.originalInvoiceLineId)
+    if (!original) throw invalidField('originalInvoiceLineId', 'Invoice line was not found.')
+    const remaining = remainingCreditable(original.lineTotal, previously)
+    const creditedTotal = normalizeMoney(calculated[index]?.lineTotal ?? line.currentCreditAmount ?? line.unitPrice)
+    if (compareMoney(creditedTotal, remaining) > 0) {
+      throw invalidField('currentCreditAmount', `Credit cannot exceed remaining creditable amount (${remaining}).`)
+    }
+  }
+}
+
+async function assertDebitDoesNotDuplicateInvoiceLines(
+  invoiceId: string | undefined,
+  lines: Array<{ description: string; unitPrice: string; quantity: number }>,
+) {
+  if (!invoiceId) return
+  const invoiceLines = await listInvoiceLines(invoiceId)
+  for (const line of lines) {
+    const duplicateInvoiceLine = invoiceLines.find(
+      (invoiceLine) => invoiceLine.description.trim().toLowerCase() === line.description.trim().toLowerCase(),
+    )
+    if (duplicateInvoiceLine) {
+      throw invalidField(
+        'lines',
+        'Debit adjustments cannot duplicate an existing invoice line. Use an additional tax invoice for extra taxable consideration.',
+      )
+    }
+  }
+}
+
+function isCreditAdjustmentType(adjustmentType: string): boolean {
+  return (
+    adjustmentType === ADJUSTMENT_TYPES.CUSTOMER_CREDIT_NOTE ||
+    adjustmentType === ADJUSTMENT_TYPES.PARTIAL_INVOICE_REVERSAL ||
+    adjustmentType === ADJUSTMENT_TYPES.FULL_INVOICE_REVERSAL ||
+    adjustmentType === ADJUSTMENT_TYPES.INVOICE_CORRECTION
+  )
 }
 
 export async function createAdjustment(ctx: AccessContext, body: CreateAdjustmentBody, meta: RequestMeta) {
@@ -516,6 +558,9 @@ export async function createAdjustment(ctx: AccessContext, body: CreateAdjustmen
   const adjustmentType = body.adjustmentType.toUpperCase() as AdjustmentType
   if (!(Object.values(ADJUSTMENT_TYPES) as string[]).includes(adjustmentType)) {
     throw invalidField('adjustmentType', 'Unsupported adjustment type.')
+  }
+  if (!body.reasonCode?.trim()) {
+    throw invalidField('reasonCode', 'A reason is required for financial adjustments.')
   }
 
   if (
@@ -544,6 +589,10 @@ export async function createAdjustment(ctx: AccessContext, body: CreateAdjustmen
   let sourceId = body.sourceId ?? body.invoiceId ?? body.vendorBillId ?? `manual:${ctx.userId}:${Date.now()}`
   let preparedLines = body.lines
 
+  if (isCreditAdjustmentType(adjustmentType) && !body.invoiceId) {
+    throw invalidField('invoiceId', 'A customer credit note requires the original posted invoice.')
+  }
+
   if (body.invoiceId) {
     const invoice = await loadAccessibleInvoice(ctx, body.invoiceId)
     if (invoice.status !== DOC_STATUSES.POSTED) {
@@ -560,13 +609,11 @@ export async function createAdjustment(ctx: AccessContext, body: CreateAdjustmen
     originalDocumentNumber = invoice.documentNumber
     sourceType = body.sourceType ?? ADJUSTMENT_SOURCE_TYPES.SALES_INVOICE
     sourceId = body.sourceId ?? invoice.id
-    if (
-      adjustmentType === ADJUSTMENT_TYPES.CUSTOMER_CREDIT_NOTE ||
-      adjustmentType === ADJUSTMENT_TYPES.PARTIAL_INVOICE_REVERSAL ||
-      adjustmentType === ADJUSTMENT_TYPES.FULL_INVOICE_REVERSAL ||
-      adjustmentType === ADJUSTMENT_TYPES.INVOICE_CORRECTION
-    ) {
+    if (isCreditAdjustmentType(adjustmentType)) {
       preparedLines = await resolveCreditLines(invoice.id, body.lines)
+    }
+    if (adjustmentType === ADJUSTMENT_TYPES.CUSTOMER_DEBIT_NOTE) {
+      await assertDebitDoesNotDuplicateInvoiceLines(invoice.id, body.lines)
     }
   }
 
@@ -628,6 +675,7 @@ export async function createAdjustment(ctx: AccessContext, body: CreateAdjustmen
     if (compareMoney(totals.totalAmount, capacity) > 0) {
       throw invalidField('lines', `Credit total cannot exceed remaining invoice credit capacity (${capacity}).`)
     }
+    await assertPreparedCreditTotals(invoice.id, preparedLines, totals.lines)
   }
 
   const vatDeadlineTriggered = mapping.issuedDocumentType === 'credit_note'
@@ -683,31 +731,46 @@ export async function createAdjustment(ctx: AccessContext, body: CreateAdjustmen
     createdBy: ctx.userId,
   })
 
-  await replaceAdjustmentLines(
-    created.id,
-    created.organizationId,
-    totals.lines.map((line, index) => ({
-      originalInvoiceLineId: preparedLines[index]?.originalInvoiceLineId,
-      description: line.description,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      originalLineAmount: preparedLines[index]?.currentCreditAmount,
-      previouslyCreditedAmount: '0.00',
-      currentCreditAmount: line.lineTotal,
-      discountAmount: line.discountAmount,
-      taxableAmount: line.taxableAmount,
-      vatRate: line.taxRatePercent,
-      vatCategory: preparedLines[index]?.taxCategory,
-      vatAmount: line.taxAmount,
-      totalAmount: line.lineTotal,
-      taxCode: line.taxCode,
-      taxTreatment: line.taxTreatment,
-      pricingMode: line.pricingMode,
-      contractId,
-      vehicleId: body.vehicleId,
-      sortOrder: index,
-    })),
+  const invoiceLinesForSnapshot = originalDocumentId ? await listInvoiceLines(originalDocumentId) : []
+  const storedLines = await Promise.all(
+    totals.lines.map(async (line, index) => {
+      const originalInvoiceLineId = preparedLines[index]?.originalInvoiceLineId
+      const originalLine = originalInvoiceLineId
+        ? invoiceLinesForSnapshot.find((row) => row.id === originalInvoiceLineId)
+        : undefined
+      const previouslyCreditedAmount =
+        originalInvoiceLineId && originalDocumentId
+          ? await previouslyCreditedForLine(
+              originalDocumentId,
+              originalInvoiceLineId,
+              originalLine?.lineTotal ?? line.lineTotal,
+              created.id,
+            )
+          : '0.00'
+      return {
+        originalInvoiceLineId,
+        description: line.description,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+        originalLineAmount: originalLine?.lineTotal ?? preparedLines[index]?.currentCreditAmount,
+        previouslyCreditedAmount,
+        currentCreditAmount: line.lineTotal,
+        discountAmount: line.discountAmount,
+        taxableAmount: line.taxableAmount,
+        vatRate: line.taxRatePercent,
+        vatCategory: preparedLines[index]?.taxCategory,
+        vatAmount: line.taxAmount,
+        totalAmount: line.lineTotal,
+        taxCode: line.taxCode,
+        taxTreatment: line.taxTreatment,
+        pricingMode: line.pricingMode,
+        contractId,
+        vehicleId: body.vehicleId,
+        sortOrder: index,
+      }
+    }),
   )
+  await replaceAdjustmentLines(created.id, created.organizationId, storedLines)
 
   if (supplierId) {
     await insertSupplierAdjustment({
@@ -760,9 +823,14 @@ export async function updateAdjustmentDraft(
   if (body.reasonCode) patch.adjustmentReasonCode = body.reasonCode.toUpperCase()
   if (body.lines) {
     const prepared =
-      existing.originalDocumentId && existing.originalDocumentType === 'invoice'
+      existing.originalDocumentId &&
+      existing.originalDocumentType === 'invoice' &&
+      isCreditAdjustmentType(existing.adjustmentType)
         ? await resolveCreditLines(existing.originalDocumentId, body.lines, existing.id)
         : body.lines
+    if (existing.adjustmentType === ADJUSTMENT_TYPES.CUSTOMER_DEBIT_NOTE) {
+      await assertDebitDoesNotDuplicateInvoiceLines(existing.originalDocumentId, prepared)
+    }
     const totals = calculateInvoice(
       prepared.map((line) => ({
         description: line.description,
@@ -776,6 +844,13 @@ export async function updateAdjustmentDraft(
         pricingMode: line.pricingMode,
       })),
     )
+    if (
+      existing.originalDocumentId &&
+      existing.originalDocumentType === 'invoice' &&
+      isCreditAdjustmentType(existing.adjustmentType)
+    ) {
+      await assertPreparedCreditTotals(existing.originalDocumentId, prepared, totals.lines, existing.id)
+    }
     Object.assign(patch, {
       subtotal: totals.subtotal,
       discountAmount: totals.discountTotal,
@@ -830,6 +905,20 @@ export async function submitAdjustment(ctx: AccessContext, id: string, meta: Req
   const existing = await loadAccessibleAdjustment(ctx, id)
   if (!canTransitionAdjustment(existing.status, ADJUSTMENT_STATUSES.PENDING_APPROVAL) && existing.status !== ADJUSTMENT_STATUSES.DRAFT) {
     throw invalidField('status', `Adjustment cannot be submitted from ${toPublicEnum(existing.status)}.`)
+  }
+  if (isCreditAdjustmentType(existing.adjustmentType) && existing.originalDocumentId) {
+    const storedLines = await listAdjustmentLines(existing.id)
+    await resolveCreditLines(
+      existing.originalDocumentId,
+      storedLines.map((line) => ({
+        description: String(line.description),
+        quantity: Number(line.quantity),
+        unitPrice: String(line.unitPrice),
+        originalInvoiceLineId: line.originalInvoiceLineId ? String(line.originalInvoiceLineId) : undefined,
+        currentCreditAmount: String(line.currentCreditAmount ?? line.totalAmount),
+      })),
+      existing.id,
+    )
   }
   const skipApproval = await creatorRoleSkipsApproval(existing.createdBy)
   const levels = skipApproval
@@ -1025,6 +1114,7 @@ async function issueUnderlyingDocument(ctx: AccessContext, row: FinancialAdjustm
         })),
       },
       meta,
+      { excludeAdjustmentId: row.id },
     )
     return { issuedDocumentType: 'credit_note', issuedDocumentId: draft.id, issuedDocumentNumber: draft.documentNumber }
   }
@@ -1100,6 +1190,20 @@ export async function issueAdjustment(ctx: AccessContext, id: string, meta: Requ
   if (existing.status === ADJUSTMENT_STATUSES.DRAFT && existing.approvalStatus === ADJUSTMENT_APPROVAL_STATUSES.PENDING) {
     throw conflict('Submit and approve the adjustment before issuing.')
   }
+  if (isCreditAdjustmentType(existing.adjustmentType) && existing.originalDocumentId) {
+    const storedLines = await listAdjustmentLines(existing.id)
+    await resolveCreditLines(
+      existing.originalDocumentId,
+      storedLines.map((line) => ({
+        description: String(line.description),
+        quantity: Number(line.quantity),
+        unitPrice: String(line.unitPrice),
+        originalInvoiceLineId: line.originalInvoiceLineId ? String(line.originalInvoiceLineId) : undefined,
+        currentCreditAmount: String(line.currentCreditAmount ?? line.totalAmount),
+      })),
+      existing.id,
+    )
+  }
   const issuedDoc = await issueUnderlyingDocument(ctx, existing, meta)
   const adjustmentNumber =
     existing.adjustmentNumber ?? (await allocateDocumentNumber(existing.organizationId, 'financial_adjustment'))
@@ -1144,6 +1248,19 @@ export async function postAdjustment(ctx: AccessContext, id: string, meta: Reque
   let leftoverCustomerCredit = '0.00'
   if (existing.issuedDocumentType === 'credit_note' && existing.issuedDocumentId) {
     if (existing.originalDocumentId) {
+      const storedLines = await listAdjustmentLines(existing.id)
+      await resolveCreditLines(
+        existing.originalDocumentId,
+        storedLines.map((line) => ({
+          description: String(line.description),
+          quantity: Number(line.quantity),
+          unitPrice: String(line.unitPrice),
+          originalInvoiceLineId: line.originalInvoiceLineId ? String(line.originalInvoiceLineId) : undefined,
+          currentCreditAmount: String(line.currentCreditAmount ?? line.totalAmount),
+        })),
+        existing.id,
+        existing.issuedDocumentId,
+      )
       const originalInvoice = await findInvoiceById(existing.originalDocumentId)
       if (originalInvoice) {
         const split = outstandingAfterCredit(originalInvoice.outstandingAmount, existing.totalAmount)

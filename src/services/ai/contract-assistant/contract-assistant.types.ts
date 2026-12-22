@@ -5,17 +5,16 @@ export type AssistantChatMessage = {
   content: string
 }
 
+/** Canonical public contract types. Draft is a status, not a type. */
 export type ContractAssistantType =
   | 'b2c'
   | 'b2b'
   | 'lpo'
   | 'borrow'
   | 'old_contract'
-  | 'draft_b2c'
-  | 'draft_b2b'
   | 'non_revenue'
 
-export type ContractAssistantRentalPeriod = 'daily' | 'weekly' | 'monthly'
+export type ContractAssistantRentalPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly'
 
 /** Emirate value stored on contract details (tax report), matching the manual form. */
 export type ContractAssistantEmirate =
@@ -41,6 +40,22 @@ export type ContractAssistantAddonSelection = {
   qty?: string
 }
 
+export type ContractAssistantOcrPending = {
+  kind: 'identity' | 'license'
+  detectedType?: string
+  fullName?: string
+  identityDocumentType?: 'emirates_id' | 'passport'
+  identityNumber?: string
+  nationality?: string
+  dateOfBirth?: string
+  identityIssuedOn?: string
+  identityExpiresOn?: string
+  identityIssuePlace?: string
+  licenseNumber?: string
+  licenseIssuedOn?: string
+  licenseExpiresOn?: string
+}
+
 export type ContractAssistantDraft = {
   type?: ContractAssistantType
   emirate?: ContractAssistantEmirate
@@ -48,6 +63,8 @@ export type ContractAssistantDraft = {
   customerName?: string
   customerPhone?: string
   customerEmail?: string
+  customerVerified?: boolean
+  companyName?: string
   vehicleId?: string
   vehiclePlate?: string
   vehicleName?: string
@@ -56,13 +73,25 @@ export type ContractAssistantDraft = {
   vehicleYear?: string
   vehicleCategory?: string
   vehicleColor?: string
+  vehicleTransmission?: 'automatic' | 'manual'
+  vehicleFuelType?: 'petrol' | 'diesel' | 'hybrid' | 'electric'
+  vehicleSeatingCapacity?: string
+  vehicleVerified?: boolean
   startsAt?: string
   endsAt?: string
   /** Rate amount for the chosen rental period (stored as details.dailyRate). */
   dailyRate?: string
   rentalPeriod?: ContractAssistantRentalPeriod
   vatMode?: ContractAssistantVatMode
+  discount?: string
+  discountConfirmed?: boolean
   driverName?: string
+  driverPhone?: string
+  hirerActingAsDriver?: boolean
+  driverConfirmed?: boolean
+  licenseNumber?: string
+  licenseIssuedOn?: string
+  licenseExpiresOn?: string
   notes?: string
   createNewCustomer?: boolean
   createNewVehicle?: boolean
@@ -73,11 +102,19 @@ export type ContractAssistantDraft = {
   identityIssuedOn?: string
   identityExpiresOn?: string
   identityIssuePlace?: string
+  ocrPending?: ContractAssistantOcrPending
+  ocrConfirmed?: boolean
   /** undefined = not asked yet; true/false after user answers. */
   wantAddons?: boolean
   /** true once the user confirmed addon choices (including “none”). */
   addonsConfirmed?: boolean
   selectedAddons?: ContractAssistantAddonSelection[]
+  advanceMethod?: string
+  advanceType?: 'full' | 'custom' | 'none'
+  advanceAmount?: string
+  depositMethod?: string
+  depositAmount?: string
+  paymentConfirmed?: boolean
 }
 
 export type ContractAssistantSuggestion = {
@@ -92,11 +129,34 @@ export type ContractAssistantAddonSuggestion = {
   category?: string
 }
 
+export type ContractAssistantPricingPreview = {
+  rentalDays: number
+  rentalUnits: number
+  rentalAmount: string
+  extrasTotal: string
+  discount: string
+  netAmount: string
+  vatAmount: string
+  grandTotal: string
+  billingFrequency: string
+}
+
+export type ContractAssistantCustomerVerification = {
+  id: string
+  displayName: string
+  phone?: string
+  type: string
+  status: string
+  blacklisted: boolean
+}
+
 export type ContractAssistantTurnResult = {
   reply: string
   draft: ContractAssistantDraft
   missingFields: string[]
   readyToCreate: boolean
+  pricing: ContractAssistantPricingPreview | null
+  customerVerification: ContractAssistantCustomerVerification | null
   suggestions: {
     customers: ContractAssistantSuggestion[]
     vehicles: ContractAssistantSuggestion[]

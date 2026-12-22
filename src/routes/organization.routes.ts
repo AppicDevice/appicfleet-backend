@@ -40,7 +40,6 @@ organizationRouter.get(
 )
 organizationRouter.get(
   '/:id',
-  requirePermission(PERMISSIONS.ORGANIZATIONS_VIEW),
   validate({ params: organizationIdParamsSchema }),
   getOrganizationHandler,
 )

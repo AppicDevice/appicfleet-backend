@@ -28,6 +28,7 @@ import {
   regenerateContractDocuments,
   rejectContract,
   replaceVehicle,
+  restoreOriginalVehicle,
   restoreContract,
   resumeContract,
   signContract,
@@ -37,6 +38,7 @@ import {
   updateDraft,
 } from '../../services/contracts/contract.service.js'
 import { downloadAgreementHistoryPdf } from '../../services/contracts/contract-agreement-history.service.js'
+import { reconcileContractRentalInvoices } from '../../services/finance/rental-invoice-reconciliation.service.js'
 import {
   createContractDamage,
   downloadContractDamageImage,
@@ -70,6 +72,7 @@ import type {
   TradeLicenseOcrBody,
   QuoteQuery,
   ReplaceVehicleBody,
+  RestoreOriginalVehicleBody,
   ReturnBody,
   SignatureBody,
   SignatureCallbackBody,
@@ -228,6 +231,12 @@ export const getContractHandler = asyncHandler(async (req, res) => {
   sendSuccess(res, 'Contract loaded successfully.', contract)
 })
 
+export const getContractPricingReconciliationHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  const report = await reconcileContractRentalInvoices(requireAccess(req), params.id)
+  sendSuccess(res, 'Rental invoice reconciliation loaded.', report)
+})
+
 export const updateContractHandler = asyncHandler(async (req, res) => {
   const { body, params } = getValidated<ValidatedRequest<UpdateContractBody, unknown, CustomerIdParams>>(req)
   const contract = await updateDraft(requireAccess(req), params.id, body, getRequestMeta(req))
@@ -316,6 +325,12 @@ export const replaceVehicleHandler = asyncHandler(async (req, res) => {
   const { body, params } = getValidated<ValidatedRequest<ReplaceVehicleBody, unknown, CustomerIdParams>>(req)
   const contract = await replaceVehicle(requireAccess(req), params.id, body, getRequestMeta(req))
   sendSuccess(res, 'Vehicle replaced on the same contract.', contract)
+})
+
+export const restoreOriginalVehicleHandler = asyncHandler(async (req, res) => {
+  const { body, params } = getValidated<ValidatedRequest<RestoreOriginalVehicleBody, unknown, CustomerIdParams>>(req)
+  const contract = await restoreOriginalVehicle(requireAccess(req), params.id, body, getRequestMeta(req))
+  sendSuccess(res, 'Original vehicle restored on the same contract.', contract)
 })
 
 export const handoverHandler = asyncHandler(async (req, res) => {

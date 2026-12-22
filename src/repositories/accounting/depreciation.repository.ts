@@ -83,6 +83,16 @@ export async function findFixedAssetById(id: string) {
   return doc ? toAsset(doc as Lean) : null
 }
 
+export async function findFixedAssetByVehicleId(organizationId: string, vehicleId: string) {
+  const orgId = toObjectId(organizationId)
+  const vehId = toObjectId(vehicleId)
+  if (!orgId || !vehId) return null
+  const doc = await FixedAsset.findOne({ organizationId: orgId, vehicleId: vehId })
+    .sort({ createdAt: -1 })
+    .lean()
+  return doc ? toAsset(doc as Lean) : null
+}
+
 export async function listFixedAssets(input: {
   organizationId: string
   legalEntityId?: string

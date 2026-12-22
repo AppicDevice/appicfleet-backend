@@ -77,6 +77,15 @@ export const HR_HISTORY_KINDS = {
 } as const
 export type HrHistoryKind = (typeof HR_HISTORY_KINDS)[keyof typeof HR_HISTORY_KINDS]
 
+export const EMPLOYEE_PAYMENT_FREQUENCIES = {
+  MONTHLY: 'MONTHLY',
+  WEEKLY: 'WEEKLY',
+  BIWEEKLY: 'BIWEEKLY',
+  OTHER: 'OTHER',
+} as const
+export type EmployeePaymentFrequency =
+  (typeof EMPLOYEE_PAYMENT_FREQUENCIES)[keyof typeof EMPLOYEE_PAYMENT_FREQUENCIES]
+
 export const EMPLOYEE_SORT_FIELDS = [
   'employeeNumber',
   'lastName',
@@ -107,4 +116,13 @@ export const EMPLOYEE_SENSITIVE_FIELDS = [
   'dateOfExpiry',
   'emergencyContacts',
   'addresses',
+  'labourCardNumber',
+  'labourCardExpiryDate',
+  'passportNumber',
+  'passportExpiryDate',
+  'visaNumber',
+  'visaExpiryDate',
+  'drivingLicenseExpiryDate',
+  'basicSalary',
+  'allowanceAmount',
 ] as const

@@ -120,7 +120,7 @@ async function ensureAttendanceShell(input: {
   const holiday = await findHolidayForDate(
     employee.organizationId,
     businessDate,
-    employee.branchId,
+    employee.holidayCalendarKey === 'organization' ? undefined : employee.branchId,
     employee.legalEntityId,
   )
 
@@ -369,15 +369,26 @@ export async function clockOut(
 }
 
 export async function getTodayAttendance(ctx: AccessContext, organizationId?: string) {
-  const self = await loadSelfEmployee(ctx, organizationId)
+  const self = await loadSelfEmployee(ctx, organizationId).catch(() => null)
+  if (!self) {
+    return {
+      personalAttendance: false,
+      employeeId: null,
+      status: null,
+      businessDate: null,
+      clockInAt: null,
+      clockOutAt: null,
+    }
+  }
   const at = new Date()
-  return ensureAttendanceShell({
+  const record = await ensureAttendanceShell({
     ctx,
     employeeId: self.id,
     at,
     source: ATTENDANCE_SOURCES.SYSTEM,
     organizationId,
   })
+  return { ...record, personalAttendance: true }
 }
 
 export async function listAttendanceService(
@@ -394,15 +405,16 @@ export async function listAttendanceService(
   },
 ) {
   const organizationId = await requireWorkforceOrganization(ctx, query.organizationId)
-  const canManage = hasPermission(ctx, PERMISSIONS.ATTENDANCE_MANAGE) ||
+  const canSeeTeam =
+    hasPermission(ctx, PERMISSIONS.ATTENDANCE_MANAGE) ||
+    hasPermission(ctx, PERMISSIONS.ATTENDANCE_APPROVE) ||
     hasPermission(ctx, PERMISSIONS.ATTENDANCE_VIEW)
   const self = await loadSelfEmployee(ctx, organizationId).catch(() => null)
   let employeeId = query.employeeId
-  if (!hasPermission(ctx, PERMISSIONS.ATTENDANCE_MANAGE) && !hasPermission(ctx, PERMISSIONS.ATTENDANCE_APPROVE)) {
+  if (!canSeeTeam) {
     if (!self) throw forbiddenError('Employee profile required.')
     employeeId = self.id
   }
-  void canManage
   const { skip, pageSize } = parseWorkforcePage(query)
   return listAttendance({
     organizationId,

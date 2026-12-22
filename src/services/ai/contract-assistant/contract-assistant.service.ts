@@ -1,5 +1,4 @@
-import { CONTRACT_TYPES, type ContractType } from '../../../constants/contracts.js'
-import { CUSTOMER_DOCUMENT_TYPES, CUSTOMER_TYPES } from '../../../constants/customers.js'
+import { CUSTOMER_STATUSES, CUSTOMER_TYPES } from '../../../constants/customers.js'
 import { PERMISSIONS } from '../../../constants/permissions.js'
 import { ENTITY_STATUSES } from '../../../constants/roles.js'
 import {
@@ -8,8 +7,9 @@ import {
   VEHICLE_STATUSES,
   VEHICLE_TRANSMISSIONS,
 } from '../../../constants/vehicles.js'
-import { listAddons } from '../../../repositories/addons/addon.repository.js'
-import { listCustomers } from '../../../repositories/customers/customer.repository.js'
+import { listAddons, type AddonRecord } from '../../../repositories/addons/addon.repository.js'
+import { findCustomerById, listCustomers } from '../../../repositories/customers/customer.repository.js'
+import { findOrganizationById } from '../../../repositories/organizations/organization.repository.js'
 import {
   findVehicleById,
   findVehicleByPlateInOrganization,
@@ -17,39 +17,54 @@ import {
 } from '../../../repositories/vehicles/vehicle.repository.js'
 import { env } from '../../../config/env.js'
 import type { AccessContext, RequestMeta } from '../../../types/access.js'
-import { conflict, invalidField } from '../../../utils/httpErrors.js'
-import { assertPermission } from '../../authorization/authorization.service.js'
+import { conflict, invalidField, notFound } from '../../../utils/httpErrors.js'
+import { assertPermission, hasPermission } from '../../authorization/authorization.service.js'
 import { resolveContractOrganization } from '../../contracts/contract-access.js'
-import {
-  computeContractTotals,
-  money as formatMoney,
-  periodUnits,
-  type RentalPeriod,
-} from '../../contracts/contract-pricing.js'
-import { createDraft } from '../../contracts/contract.service.js'
+import { requiredCustomerType } from '../../contracts/contract-rules.js'
+import { createDraft, submitForApproval } from '../../contracts/contract.service.js'
+import { canAccessCustomer } from '../../customers/customer-access.js'
 import { addVehicle } from '../../vehicles/vehicle.service.js'
+import { vehicleRentabilityReasons } from '../../vehicles/availability-rules.js'
+import {
+  evaluateVehicleAvailability,
+  findUnavailableVehicleIds,
+} from '../../vehicles/vehicle-availability.service.js'
+import { addonAppliesToVehicleType } from '../../addons/addon-vehicle-types.js'
+import { resolveAddonFeeString } from '../../addons/addon-period-fee.js'
 import { createChatCompletion, isOpenAiConfigured } from '../openai.client.js'
+import {
+  applyUserDocumentEdits,
+  coerceMoney,
+  confirmPendingOcr,
+  customerSearchTerm,
+  mapAssistantDraftToCreateBody,
+  missingFieldsOf,
+  normalizeAssistantType,
+  normalizePaymentMethod,
+  normalizeRentalPeriod,
+  previewAssistantPricing,
+  rejectPendingOcr,
+  type AssistantAddonCatalogItem,
+  sanitizeModelTrustFlags,
+  text,
+  toContractType,
+  userConfirmedOcr,
+  userRejectedOcr,
+} from './contract-assistant.mapping.js'
 import {
   buildUserContextBlock,
   CONTRACT_ASSISTANT_SYSTEM_PROMPT,
 } from './contract-assistant.prompt.js'
 import type {
   AssistantChatMessage,
+  ContractAssistantCustomerVerification,
   ContractAssistantDraft,
-  ContractAssistantRentalPeriod,
   ContractAssistantTurnResult,
-  ContractAssistantType,
   ModelTurnPayload,
 } from './contract-assistant.types.js'
 
 const DEFAULT_TERMS =
   'Rental terms confirmed via the AI contract assistant. Standard company terms and conditions apply upon activation and handover.'
-
-function text(value: unknown): string | undefined {
-  if (value == null) return undefined
-  const trimmed = String(value).trim()
-  return trimmed || undefined
-}
 
 function mergeDraft(
   base: ContractAssistantDraft | undefined,
@@ -64,6 +79,10 @@ function mergeDraft(
     if (typeof value === 'string' && !value.trim()) continue
     if (key === 'selectedAddons' && Array.isArray(value)) {
       merged.selectedAddons = value
+      continue
+    }
+    if (key === 'ocrPending' && typeof value === 'object') {
+      merged.ocrPending = value as ContractAssistantDraft['ocrPending']
       continue
     }
     ;(merged as Record<string, unknown>)[key] = value
@@ -90,61 +109,75 @@ function parseModelPayload(raw: string): ModelTurnPayload {
   }
 }
 
-function missingFieldsOf(draft: ContractAssistantDraft): string[] {
-  const missing: string[] = []
-  if (!draft.type) missing.push('type')
-  if (!draft.emirate?.trim()) missing.push('emirate')
-  const hasCustomer =
-    Boolean(draft.customerId) || (Boolean(draft.customerName) && Boolean(draft.customerPhone))
-  if (!hasCustomer) missing.push('customer')
-  if (draft.createNewVehicle) {
-    if (!draft.vehiclePlate?.trim()) missing.push('vehicle')
-    else if (!draft.vehicleMake?.trim()) missing.push('vehicle')
-    else if (!draft.vehicleModel?.trim()) missing.push('vehicle')
-  } else if (!draft.vehicleId) {
-    missing.push('vehicle')
-  }
-  if (!draft.startsAt) missing.push('startsAt')
-  if (!draft.endsAt) missing.push('endsAt')
-  if (!draft.rentalPeriod) missing.push('rentalPeriod')
-  if (!draft.dailyRate?.trim()) missing.push('rate')
-  if (!draft.vatMode) missing.push('vat')
-  if (draft.wantAddons === undefined || !draft.addonsConfirmed) missing.push('addons')
-  return missing
+function isObjectId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f\d]{24}$/i.test(value.trim())
 }
 
-function toContractType(value: ContractAssistantType | undefined): ContractType {
-  switch (value) {
-    case 'b2b':
-      return CONTRACT_TYPES.B2B
-    case 'lpo':
-      return CONTRACT_TYPES.LPO
-    case 'borrow':
-      return CONTRACT_TYPES.BORROW
-    case 'old_contract':
-      return CONTRACT_TYPES.OLD_CONTRACT
-    case 'draft_b2c':
-      return CONTRACT_TYPES.DRAFT_B2C
-    case 'draft_b2b':
-      return CONTRACT_TYPES.DRAFT_B2B
-    case 'non_revenue':
-      return CONTRACT_TYPES.NON_REVENUE
-    case 'b2c':
-    default:
-      return CONTRACT_TYPES.B2C
+function sanitizeDraftIds(draft: ContractAssistantDraft): ContractAssistantDraft {
+  const next = { ...draft }
+  if (next.customerId != null && !isObjectId(next.customerId)) next.customerId = undefined
+  if (next.vehicleId != null && !isObjectId(next.vehicleId)) next.vehicleId = undefined
+  const type = normalizeAssistantType(next.type)
+  next.type = type
+  if (next.dailyRate) next.dailyRate = coerceMoney(next.dailyRate) ?? next.dailyRate
+  if (next.discount) next.discount = coerceMoney(next.discount) ?? next.discount
+  if (next.advanceAmount) next.advanceAmount = coerceMoney(next.advanceAmount) ?? next.advanceAmount
+  if (next.depositAmount) next.depositAmount = coerceMoney(next.depositAmount) ?? next.depositAmount
+  if (next.advanceMethod) next.advanceMethod = normalizePaymentMethod(next.advanceMethod)
+  if (next.depositMethod) next.depositMethod = normalizePaymentMethod(next.depositMethod)
+  if (next.vehicleTransmission) {
+    const transmission = String(next.vehicleTransmission).trim().toLowerCase()
+    next.vehicleTransmission = transmission === 'manual' ? 'manual' : transmission === 'automatic' ? 'automatic' : undefined
   }
+  if (next.vehicleFuelType) {
+    const fuel = String(next.vehicleFuelType).trim().toLowerCase()
+    next.vehicleFuelType =
+      fuel === 'diesel' || fuel === 'hybrid' || fuel === 'electric' || fuel === 'petrol' ? fuel : undefined
+  }
+  return next
 }
 
-function normalizeRentalPeriod(value: unknown): ContractAssistantRentalPeriod | undefined {
-  const raw = String(value ?? '')
-    .trim()
-    .toLowerCase()
-  if (raw === 'daily' || raw === 'day' || raw === 'يوم' || raw === 'يومي') return 'daily'
-  if (raw === 'weekly' || raw === 'week' || raw === 'أسبوع' || raw === 'اسبوعي' || raw === 'أسبوعي') {
-    return 'weekly'
+function restoreVerifiedFacts(
+  prior: ContractAssistantDraft,
+  draft: ContractAssistantDraft,
+): ContractAssistantDraft {
+  const next = { ...draft }
+  if (prior.customerId && prior.customerId === next.customerId && prior.customerVerified) {
+    next.customerVerified = true
+    next.customerName = prior.customerName ?? next.customerName
+    next.customerPhone = prior.customerPhone ?? next.customerPhone
+  } else if (prior.createNewCustomer && next.createNewCustomer && prior.customerVerified) {
+    next.customerVerified = true
+  } else if (next.customerId && prior.customerId === next.customerId && prior.customerVerified !== true) {
+    next.customerVerified = prior.customerVerified
   }
-  if (raw === 'monthly' || raw === 'month' || raw === 'شهر' || raw === 'شهري') return 'monthly'
-  return undefined
+  if (prior.vehicleId && prior.vehicleId === next.vehicleId && prior.vehicleVerified) {
+    next.vehicleVerified = true
+    next.vehiclePlate = prior.vehiclePlate ?? next.vehiclePlate
+    next.vehicleName = prior.vehicleName ?? next.vehicleName
+  }
+  if (prior.ocrConfirmed && !next.ocrPending) next.ocrConfirmed = true
+  if (prior.discountConfirmed && (next.discount ?? prior.discount) === prior.discount) {
+    next.discountConfirmed = true
+    next.discount = prior.discount ?? next.discount
+  }
+  if (prior.driverConfirmed && (next.driverName ?? prior.driverName) === prior.driverName) {
+    next.driverConfirmed = true
+    next.driverName = prior.driverName ?? next.driverName
+    next.hirerActingAsDriver = prior.hirerActingAsDriver ?? next.hirerActingAsDriver
+  }
+  if (prior.paymentConfirmed) next.paymentConfirmed = prior.paymentConfirmed
+  if (prior.vehicleId && next.vehicleId && prior.vehicleId !== next.vehicleId) {
+    next.addonsConfirmed = false
+    next.wantAddons = undefined
+    next.selectedAddons = []
+  } else if (prior.addonsConfirmed && next.addonsConfirmed !== false) {
+    next.addonsConfirmed = prior.addonsConfirmed
+    next.wantAddons = prior.wantAddons ?? next.wantAddons
+    next.selectedAddons = next.selectedAddons ?? prior.selectedAddons
+  }
+  if (prior.ocrPending && !next.ocrPending) next.ocrPending = prior.ocrPending
+  return next
 }
 
 const MONTHS: Record<string, number> = {
@@ -174,19 +207,8 @@ const MONTHS: Record<string, number> = {
   dec: 11,
 }
 
-function isObjectId(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-f\d]{24}$/i.test(value.trim())
-}
-
-function sanitizeDraftIds(draft: ContractAssistantDraft): ContractAssistantDraft {
-  const next = { ...draft }
-  if (next.customerId != null && !isObjectId(next.customerId)) next.customerId = undefined
-  if (next.vehicleId != null && !isObjectId(next.vehicleId)) next.vehicleId = undefined
-  return next
-}
-
-function parseClock(text: string): { hours: number; minutes: number } {
-  const match = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i)
+function parseClock(textValue: string): { hours: number; minutes: number } {
+  const match = textValue.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i)
   if (!match) return { hours: 10, minutes: 0 }
   let hours = Number.parseInt(match[1]!, 10)
   const minutes = Number.parseInt(match[2] || '0', 10)
@@ -204,15 +226,11 @@ function dubaiIso(year: number, monthIndex: number, day: number, hours: number, 
   return `${year}-${mo}-${dd}T${hh}:${mm}:00+04:00`
 }
 
-/**
- * Accept natural phrases such as "December 17 to December 20 at 10 AM".
- * Uses Asia/Dubai (+04:00) for UAE desk operations.
- */
 function parseNaturalRentalWindow(
-  text: string,
+  textValue: string,
   now: Date,
 ): { startsAt?: string; endsAt?: string } {
-  const lower = text.toLowerCase()
+  const lower = textValue.toLowerCase()
   const month = 'january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec'
   const range = lower.match(
     new RegExp(
@@ -235,102 +253,12 @@ function parseNaturalRentalWindow(
   }
 }
 
-function vatFlagsFromMode(mode: ContractAssistantDraft['vatMode']): {
-  addVat: boolean
-  amountContainsVat: boolean
-} {
-  if (mode === 'included') return { addVat: true, amountContainsVat: true }
-  if (mode === 'add') return { addVat: true, amountContainsVat: false }
-  return { addVat: false, amountContainsVat: false }
-}
-
-function buildContractDetails(
-  draft: ContractAssistantDraft,
-  options?: { startsAt?: Date; endsAt?: Date },
-): Record<string, unknown> {
-  const vat = vatFlagsFromMode(draft.vatMode)
-  const details: Record<string, unknown> = {
-    rentalPeriod: draft.rentalPeriod ?? 'daily',
-    addVat: vat.addVat,
-    amountContainsVat: vat.amountContainsVat,
-  }
-  if (draft.emirate) details.emirate = draft.emirate
-  if (draft.dailyRate) details.dailyRate = draft.dailyRate
-  if (draft.customerName) details.custName = draft.customerName
-  if (draft.customerPhone) details.custMobile = draft.customerPhone
-  if (draft.customerEmail) details.custEmail = draft.customerEmail
-  if (draft.nationality) details.custNationality = draft.nationality
-  if (draft.dateOfBirth) details.custDob = draft.dateOfBirth
-  if (draft.identityNumber) details.custIdNumber = draft.identityNumber
-  if (draft.identityIssuedOn) details.custIdIssueDate = draft.identityIssuedOn
-  if (draft.identityExpiresOn) details.custIdExpiry = draft.identityExpiresOn
-  if (draft.identityIssuePlace) details.custIdIssuePlace = draft.identityIssuePlace
-
-  const customAddons: Record<string, { enabled: boolean; fee: string; qty: string; address: string }> =
-    {}
-  let extrasTotal = 0
-  if (draft.wantAddons && draft.selectedAddons?.length) {
-    for (const addon of draft.selectedAddons) {
-      const code = addon.code.trim().toUpperCase()
-      if (!code) continue
-      const fee = addon.fee?.trim() ?? ''
-      const qty = addon.qty?.trim() || '1'
-      const lineTotal = Number.parseFloat(fee || '0') * Math.max(1, Number.parseFloat(qty) || 1)
-      if (Number.isFinite(lineTotal)) extrasTotal += lineTotal
-      if (code === 'DELIVER') {
-        details.deliver = true
-        details.deliveryFee = fee
-        continue
-      }
-      if (code === 'BABY_SEATS') {
-        details.babySeats = true
-        details.babySeatFee = fee
-        details.babySeatCount = qty
-        continue
-      }
-      if (code === 'INSURANCE') {
-        details.insurance = true
-        details.insuranceFee = fee
-        continue
-      }
-      customAddons[code] = { enabled: true, fee, qty, address: '' }
-    }
-  }
-  details.customAddons = customAddons
-
-  const start = options?.startsAt
-  const end = options?.endsAt
-  if (start && end && !Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime()) && end > start) {
-    const MS_PER_DAY = 86_400_000
-    const days = Math.max(1, Math.ceil((end.getTime() - start.getTime()) / MS_PER_DAY))
-    const period = (draft.rentalPeriod ?? 'daily') as RentalPeriod
-    const units = periodUnits(days, period)
-    const totals = computeContractTotals({
-      rate: Number.parseFloat(draft.dailyRate ?? '0') || 0,
-      units,
-      amountOverride: '',
-      extrasTotal,
-      addVat: vat.addVat,
-      amountContainsVat: vat.amountContainsVat,
-    })
-    details.rentalDays = days
-    details.rentalUnits = units
-    details.currency = 'AED'
-    details.netAmount = formatMoney(totals.net)
-    details.vatAmount = formatMoney(totals.vat)
-    details.grandTotal = formatMoney(totals.total)
-  }
-
-  return details
-}
-
 function vehicleLabel(row: { plateNumber: string; make: string; model: string }): string {
   return `${row.plateNumber} · ${row.make} ${row.model}`.trim()
 }
 
-/** Pull a likely plate token from free text (e.g. "D 12345", "ABC-7788"). */
-function extractPlateCandidate(text: string): string | undefined {
-  const match = text.match(/\b([A-Za-z]{1,4})\s*[-]?\s*(\d{2,6})\b/)
+function extractPlateCandidate(textValue: string): string | undefined {
+  const match = textValue.match(/\b([A-Za-z]{1,4})\s*[-]?\s*(\d{2,6})\b/)
   if (!match) return undefined
   return `${match[1]!.toUpperCase()} ${match[2]}`
 }
@@ -343,7 +271,75 @@ function lastUserText(messages: AssistantChatMessage[]): string {
   return ''
 }
 
+async function loadVerifiedCustomer(
+  ctx: AccessContext,
+  organizationId: string,
+  draft: ContractAssistantDraft,
+): Promise<ContractAssistantCustomerVerification | null> {
+  if (!draft.customerId) return null
+  const customer = await findCustomerById(draft.customerId)
+  if (!customer || customer.organizationId !== organizationId || !canAccessCustomer(ctx, customer)) {
+    throw notFound('Customer was not found.')
+  }
+  return {
+    id: customer.id,
+    displayName: customer.displayName,
+    phone: customer.phone,
+    type: customer.type,
+    status: customer.status,
+    blacklisted: customer.blacklisted === true,
+  }
+}
+
+async function assertCustomerReady(
+  ctx: AccessContext,
+  organizationId: string,
+  draft: ContractAssistantDraft,
+): Promise<void> {
+  if (draft.customerId && !draft.createNewCustomer) {
+    const customer = await findCustomerById(draft.customerId)
+    if (!customer || customer.organizationId !== organizationId || !canAccessCustomer(ctx, customer)) {
+      throw notFound('Customer was not found.')
+    }
+    if (customer.blacklisted) throw invalidField('customerId', 'Customer is blacklisted in this organization')
+    if (customer.status !== CUSTOMER_STATUSES.ACTIVE) {
+      throw invalidField('customerId', 'The customer must be active.')
+    }
+    const required = requiredCustomerType(toContractType(draft.type))
+    if (required && customer.type !== required) {
+      throw invalidField('customerId', `This contract type requires a ${required.toLowerCase()} customer.`)
+    }
+    return
+  }
+  if (!draft.createNewCustomer) throw invalidField('draft.customerId', 'Verify the customer before creating the contract.')
+  const required = requiredCustomerType(toContractType(draft.type))
+  if (required === CUSTOMER_TYPES.CORPORATE && !(draft.companyName || draft.customerName)) {
+    throw invalidField('draft.companyName', 'B2B and LPO contracts require a corporate customer.')
+  }
+}
+
+async function vehicleAvailableForDraft(
+  organizationId: string,
+  vehicleId: string,
+  draft: ContractAssistantDraft,
+): Promise<boolean> {
+  const vehicle = await findVehicleById(vehicleId)
+  if (!vehicle || vehicle.organizationId !== organizationId) return false
+  if (vehicle.status !== VEHICLE_STATUSES.AVAILABLE) return false
+  if (vehicleRentabilityReasons(vehicle).length) return false
+  if (draft.type === 'borrow' && vehicle.ownershipType !== OWNERSHIP_TYPES.BORROWED) return false
+  if (!draft.startsAt || !draft.endsAt) return true
+  const startsAt = new Date(draft.startsAt)
+  const endsAt = new Date(draft.endsAt)
+  if (Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || !(endsAt > startsAt)) {
+    return true
+  }
+  const result = await evaluateVehicleAvailability(vehicle, { startsAt, endsAt })
+  return result.available
+}
+
 async function resolveSuggestions(
+  ctx: AccessContext,
   organizationId: string,
   draft: ContractAssistantDraft,
   options?: {
@@ -371,38 +367,24 @@ async function resolveSuggestions(
     customers.push({ id, label })
   }
 
-  const customerSearch = draft.customerPhone || draft.customerName
-  if (customerSearch) {
-    const page = await listCustomers({
-      organizationId,
-      skip: 0,
-      take: 8,
-      search: customerSearch,
-      sort: 'displayName',
-      order: 'asc',
-    })
-    for (const row of page.items) {
-      pushCustomer(
-        row.id,
-        [row.displayName, row.phone, row.customerNumber].filter(Boolean).join(' · '),
-      )
-    }
-  }
-
-  if (options?.includeCustomers && customers.length < 8) {
-    const page = await listCustomers({
-      organizationId,
-      skip: 0,
-      take: 8,
-      sort: 'displayName',
-      order: 'asc',
-    })
-    for (const row of page.items) {
-      pushCustomer(
-        row.id,
-        [row.displayName, row.phone, row.customerNumber].filter(Boolean).join(' · '),
-      )
-      if (customers.length >= 8) break
+  if (options?.includeCustomers && hasPermission(ctx, PERMISSIONS.CONTRACT_CREATE)) {
+    const search = customerSearchTerm(draft, options.latestUserText ?? '')
+    if (search) {
+      const page = await listCustomers({
+        organizationId,
+        skip: 0,
+        take: 8,
+        search,
+        sort: 'displayName',
+        order: 'asc',
+      })
+      for (const row of page.items) {
+        if (!canAccessCustomer(ctx, row)) continue
+        pushCustomer(
+          row.id,
+          [row.displayName, row.phone, row.customerNumber].filter(Boolean).join(' · '),
+        )
+      }
     }
   }
 
@@ -412,25 +394,55 @@ async function resolveSuggestions(
     extractPlateCandidate(options?.latestUserText ?? '') ||
     undefined
 
+  const windowReady = Boolean(draft.startsAt && draft.endsAt)
+  const startsAt = draft.startsAt ? new Date(draft.startsAt) : undefined
+  const endsAt = draft.endsAt ? new Date(draft.endsAt) : undefined
+  const windowIsValid = Boolean(
+    windowReady &&
+      startsAt &&
+      endsAt &&
+      !Number.isNaN(startsAt.getTime()) &&
+      !Number.isNaN(endsAt.getTime()) &&
+      endsAt > startsAt,
+  )
+  const unavailableIds =
+    windowIsValid && startsAt && endsAt
+      ? new Set(await findUnavailableVehicleIds(organizationId, startsAt, endsAt))
+      : new Set<string>()
+
+  async function considerVehicle(row: Awaited<ReturnType<typeof findVehicleById>>) {
+    if (!row) return
+    if (row.status !== VEHICLE_STATUSES.AVAILABLE) return
+    if (vehicleRentabilityReasons(row).length) return
+    if (unavailableIds.has(row.id)) return
+    if (windowIsValid && startsAt && endsAt) {
+      const availability = await evaluateVehicleAvailability(row, { startsAt, endsAt })
+      if (!availability.available) return
+    }
+    if (draft.type === 'borrow' && row.ownershipType !== OWNERSHIP_TYPES.BORROWED) return
+    pushVehicle(row.id, vehicleLabel(row))
+  }
+
+  const availableList = {
+    organizationId,
+    skip: 0,
+    status: VEHICLE_STATUSES.AVAILABLE,
+    excludeVehicleIds: unavailableIds.size ? [...unavailableIds] : undefined,
+    sort: 'plateNumber' as const,
+    order: 'asc' as const,
+  }
+
   if (vehicleSearch) {
     const exact = draft.vehiclePlate
       ? await findVehicleByPlateInOrganization(organizationId, draft.vehiclePlate)
       : null
-    if (exact) {
-      pushVehicle(exact.id, vehicleLabel(exact))
-    }
+    await considerVehicle(exact)
     const page = await listVehicles({
-      organizationId,
-      skip: 0,
+      ...availableList,
       take: 8,
       search: vehicleSearch,
-      status: VEHICLE_STATUSES.AVAILABLE,
-      sort: 'plateNumber',
-      order: 'asc',
     })
-    for (const row of page.items) {
-      pushVehicle(row.id, vehicleLabel(row))
-    }
+    for (const row of page.items) await considerVehicle(row)
   }
 
   const needsFleet =
@@ -442,33 +454,24 @@ async function resolveSuggestions(
 
   if (needsFleet && vehicles.length < 8) {
     const page = await listVehicles({
-      organizationId,
-      skip: 0,
-      take: 8,
-      status: VEHICLE_STATUSES.AVAILABLE,
-      sort: 'plateNumber',
-      order: 'asc',
+      ...availableList,
+      take: 24,
     })
     for (const row of page.items) {
-      pushVehicle(row.id, vehicleLabel(row))
+      await considerVehicle(row)
       if (vehicles.length >= 8) break
     }
   }
 
   if (options?.includeAddons) {
-    const page = await listAddons({
-      organizationId,
-      skip: 0,
-      take: 40,
-      status: ENTITY_STATUSES.ACTIVE,
-      showOnContract: true,
-    })
-    for (const row of page.items) {
-      const fee = row.defaultFee != null && row.defaultFee > 0 ? String(row.defaultFee) : undefined
+    const catalog = await listApplicableContractAddons(organizationId, draft)
+    for (const row of catalog) {
+      const fee = resolveAddonFeeString(row, draft.rentalPeriod)
+      const money = fee != null && Number(fee) > 0 ? Number(fee).toFixed(2) : undefined
       addons.push({
         id: row.code,
-        label: fee ? `${row.name} · ${fee} AED` : row.name,
-        fee,
+        label: money ? `${row.name} · ${money} AED` : row.name,
+        fee: money,
         category: row.category,
       })
     }
@@ -483,26 +486,24 @@ async function hydrateDraftIds(
 ): Promise<ContractAssistantDraft> {
   const next = { ...draft }
 
-  if (!next.createNewCustomer && !next.customerId && next.customerPhone) {
-    const page = await listCustomers({
-      organizationId,
-      skip: 0,
-      take: 2,
-      search: next.customerPhone,
-      sort: 'displayName',
-      order: 'asc',
-    })
-    if (page.items.length === 1) {
-      next.customerId = page.items[0]!.id
-      next.customerName = page.items[0]!.displayName
-      next.createNewCustomer = false
+  if (!next.createNewVehicle && !next.vehicleId && next.vehiclePlate) {
+    const vehicle = await findVehicleByPlateInOrganization(organizationId, next.vehiclePlate)
+    if (
+      vehicle &&
+      vehicle.status === VEHICLE_STATUSES.AVAILABLE &&
+      vehicleRentabilityReasons(vehicle).length === 0
+    ) {
+      next.vehicleId = vehicle.id
+      next.vehiclePlate = vehicle.plateNumber
+      next.vehicleName = `${vehicle.make} ${vehicle.model}`.trim()
+      next.vehicleCategory = vehicle.category
     }
   }
 
-  if (!next.createNewVehicle && !next.vehicleId && next.vehiclePlate) {
-    const vehicle = await findVehicleByPlateInOrganization(organizationId, next.vehiclePlate)
-    if (vehicle) {
-      next.vehicleId = vehicle.id
+  if (next.vehicleId && !next.createNewVehicle) {
+    const vehicle = await findVehicleById(next.vehicleId)
+    if (vehicle && vehicle.organizationId === organizationId) {
+      next.vehicleCategory = vehicle.category
       next.vehiclePlate = vehicle.plateNumber
       next.vehicleName = `${vehicle.make} ${vehicle.model}`.trim()
     }
@@ -511,35 +512,123 @@ async function hydrateDraftIds(
   return next
 }
 
-function splitPersonName(fullName: string): { firstName: string; lastName: string } {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean)
-  if (parts.length === 0) return { firstName: 'Customer', lastName: 'Guest' }
-  if (parts.length === 1) return { firstName: parts[0]!, lastName: 'Guest' }
-  return { firstName: parts[0]!, lastName: parts.slice(1).join(' ') }
+async function resolveDraftVehicleCategory(draft: ContractAssistantDraft): Promise<string | undefined> {
+  const fromDraft = draft.vehicleCategory?.trim()
+  if (fromDraft) return fromDraft
+  if (!draft.vehicleId) return undefined
+  const vehicle = await findVehicleById(draft.vehicleId)
+  return vehicle?.category?.trim() || undefined
 }
 
-/** Map public (`emirates_id`) or storage (`EMIRATES_ID`) values to the customer model enum. */
-function toCustomerIdentityDocumentType(
-  value: string | undefined,
-): typeof CUSTOMER_DOCUMENT_TYPES.EMIRATES_ID | typeof CUSTOMER_DOCUMENT_TYPES.PASSPORT | undefined {
-  if (!value?.trim()) return undefined
-  const key = value.trim().toUpperCase().replace(/[\s-]+/g, '_')
-  if (key === 'EMIRATES_ID' || key === 'EMIRATESID' || key === 'EID') {
-    return CUSTOMER_DOCUMENT_TYPES.EMIRATES_ID
+async function listApplicableContractAddons(
+  organizationId: string,
+  draft: ContractAssistantDraft,
+): Promise<AddonRecord[]> {
+  const category = await resolveDraftVehicleCategory(draft)
+  if (!category) return []
+  const page = await listAddons({
+    organizationId,
+    skip: 0,
+    take: 500,
+    status: ENTITY_STATUSES.ACTIVE,
+    showOnContract: true,
+  })
+  return page.items.filter((row) => addonAppliesToVehicleType(row, category))
+}
+
+function catalogOf(rows: AddonRecord[]): AssistantAddonCatalogItem[] {
+  return rows.map((row) => ({
+    code: row.code,
+    category: row.category,
+    chargeType: row.chargeType,
+  }))
+}
+
+async function alignSelectedAddons(
+  organizationId: string,
+  draft: ContractAssistantDraft,
+): Promise<{ draft: ContractAssistantDraft; catalog: AddonRecord[] }> {
+  const catalog = await listApplicableContractAddons(organizationId, draft)
+  const byCode = new Map(catalog.map((row) => [row.code.toUpperCase(), row]))
+  const next = { ...draft }
+  if (!next.selectedAddons?.length) return { draft: next, catalog }
+  const selected = []
+  for (const addon of next.selectedAddons) {
+    const row = byCode.get(addon.code.trim().toUpperCase())
+    if (!row) continue
+    const catalogFee = resolveAddonFeeString(row, next.rentalPeriod)
+    const fee = addon.fee?.trim() || (catalogFee != null ? Number(catalogFee).toFixed(2) : '')
+    selected.push({
+      code: row.code,
+      name: addon.name?.trim() || row.name,
+      fee,
+      qty: addon.qty?.trim() || '1',
+    })
   }
-  if (key === 'PASSPORT') return CUSTOMER_DOCUMENT_TYPES.PASSPORT
-  return undefined
+  next.selectedAddons = selected
+  if (next.wantAddons && selected.length === 0) {
+    next.addonsConfirmed = false
+  }
+  return { draft: next, catalog }
 }
 
-function dateOnlyOrUndefined(value: string | undefined): string | undefined {
-  const trimmed = text(value)
-  if (!trimmed) return undefined
-  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : undefined
+function applyConversationConfirmations(
+  draft: ContractAssistantDraft,
+  latestUserText: string,
+  prior: ContractAssistantDraft,
+): ContractAssistantDraft {
+  let next = applyUserDocumentEdits(draft, latestUserText)
+  if (next.ocrPending && userConfirmedOcr(latestUserText) && !userRejectedOcr(latestUserText)) {
+    next = confirmPendingOcr(next)
+  } else if (next.ocrPending && userRejectedOcr(latestUserText)) {
+    next = rejectPendingOcr(next)
+  }
+  if (
+    prior.customerId &&
+    next.customerId === prior.customerId &&
+    /\b(confirm|confirmed|yes|use this customer|مؤكد|نعم)\b/i.test(latestUserText)
+  ) {
+    next.customerVerified = true
+  }
+  if (
+    next.createNewCustomer &&
+    next.customerName &&
+    next.customerPhone &&
+    /\b(confirm|confirmed|yes|مؤكد|نعم)\b/i.test(latestUserText)
+  ) {
+    next.customerVerified = true
+  }
+  if (
+    next.vehicleId &&
+    /\b(confirm|confirmed|yes|use this vehicle|مؤكد|نعم)\b/i.test(latestUserText)
+  ) {
+    next.vehicleVerified = true
+  }
+  if (/\b(hirer is the driver|same as customer|customer is the driver|العميل هو السائق)\b/i.test(latestUserText)) {
+    next.hirerActingAsDriver = true
+    next.driverName = next.customerName || next.driverName
+    next.driverConfirmed = Boolean(next.driverName)
+  }
+  if (/\b(no discount|without discount|zero discount|بدون خصم)\b/i.test(latestUserText)) {
+    next.discount = '0.00'
+    next.discountConfirmed = true
+  }
+  if (next.discount && /\b(confirm discount|discount confirmed)\b/i.test(latestUserText)) {
+    next.discountConfirmed = true
+  }
+  if (/\b(no advance|no payment|pay later|بدون دفعة)\b/i.test(latestUserText)) {
+    next.advanceType = 'none'
+    next.advanceMethod = next.advanceMethod || 'Cash'
+    next.depositMethod = next.depositMethod || 'Cash'
+    next.depositAmount = next.depositAmount || '0.00'
+    next.paymentConfirmed = true
+  }
+  if (/\b(confirm payment|payment confirmed)\b/i.test(latestUserText) && next.advanceMethod) {
+    next.paymentConfirmed = true
+  }
+  return next
 }
 
-/**
- * Conversational turn: extract draft fields via GPT and resolve fleet matches.
- */
 export async function runContractAssistantTurn(
   ctx: AccessContext,
   input: {
@@ -558,7 +647,7 @@ export async function runContractAssistantTurn(
   }
 
   const organizationId = resolveContractOrganization(ctx, input.organizationId)
-  const prior = input.draft ?? {}
+  const prior = sanitizeDraftIds(input.draft ?? {})
   const latestUserText = lastUserText(input.messages)
   const inferredPlate = extractPlateCandidate(latestUserText)
   const seededPrior =
@@ -568,7 +657,7 @@ export async function runContractAssistantTurn(
   const vehicleIsNext =
     priorMissing[0] === 'vehicle' && !seededPrior.createNewVehicle && !seededPrior.vehicleId
   const addonsIsNext = priorMissing[0] === 'addons'
-  const earlySuggestions = await resolveSuggestions(organizationId, seededPrior, {
+  const earlySuggestions = await resolveSuggestions(ctx, organizationId, seededPrior, {
     latestUserText,
     includeCustomers: customerIsNext,
     includeAvailableFleet: vehicleIsNext,
@@ -602,14 +691,25 @@ export async function runContractAssistantTurn(
   })
 
   const model = parseModelPayload(content)
-  let draft = sanitizeDraftIds(mergeDraft(seededPrior, sanitizeDraftIds(model.draft ?? {})))
+  const trustedModel = sanitizeModelTrustFlags(seededPrior, sanitizeDraftIds(model.draft ?? {}))
+  let draft = sanitizeDraftIds(mergeDraft(seededPrior, trustedModel))
+  draft = restoreVerifiedFacts(seededPrior, draft)
+  if (seededPrior.customerVerified && seededPrior.customerId) {
+    draft.customerId = seededPrior.customerId
+    draft.customerVerified = true
+    draft.createNewCustomer = false
+  }
+  if (seededPrior.vehicleVerified && seededPrior.vehicleId) {
+    draft.vehicleId = seededPrior.vehicleId
+    draft.vehicleVerified = true
+    draft.createNewVehicle = false
+  }
   if (!draft.vehiclePlate && inferredPlate) draft.vehiclePlate = inferredPlate
   const inferredPeriod = normalizeRentalPeriod(model.draft?.rentalPeriod ?? latestUserText)
   if (!draft.rentalPeriod && inferredPeriod) draft.rentalPeriod = inferredPeriod
   const naturalWindow = parseNaturalRentalWindow(latestUserText, new Date())
   if (!draft.startsAt && naturalWindow.startsAt) draft.startsAt = naturalWindow.startsAt
   if (!draft.endsAt && naturalWindow.endsAt) draft.endsAt = naturalWindow.endsAt
-  // Prefer natural range from the latest user message when both ends are present.
   if (naturalWindow.startsAt && naturalWindow.endsAt) {
     draft.startsAt = naturalWindow.startsAt
     draft.endsAt = naturalWindow.endsAt
@@ -618,27 +718,45 @@ export async function runContractAssistantTurn(
     draft.addonsConfirmed = true
     draft.selectedAddons = []
   }
+  draft = applyConversationConfirmations(draft, latestUserText, seededPrior)
   draft = await hydrateDraftIds(organizationId, draft)
   draft = sanitizeDraftIds(draft)
-  if (draft.createNewCustomer) {
-    draft.customerId = undefined
+  if (draft.createNewCustomer) draft.customerId = undefined
+  if (draft.createNewVehicle) draft.vehicleId = undefined
+  const alignedTurn = await alignSelectedAddons(organizationId, draft)
+  draft = alignedTurn.draft
+  const addonCatalog = catalogOf(alignedTurn.catalog)
+
+  if (draft.customerId) {
+    const verification = await loadVerifiedCustomer(ctx, organizationId, draft)
+    if (verification) {
+      draft.customerName = verification.displayName
+      draft.customerPhone = verification.phone || draft.customerPhone
+      if (verification.blacklisted || verification.status !== CUSTOMER_STATUSES.ACTIVE) {
+        draft.customerVerified = false
+      }
+    }
   }
-  if (draft.createNewVehicle) {
-    draft.vehicleId = undefined
+  if (draft.vehicleId && draft.startsAt && draft.endsAt) {
+    const available = await vehicleAvailableForDraft(organizationId, draft.vehicleId, draft)
+    if (!available) {
+      draft.vehicleVerified = false
+    }
   }
-  // New customers must never send a fake customerId.
-  if (!draft.customerId && draft.customerName && draft.customerPhone) {
-    draft.createNewCustomer = true
-  }
+
   const missingFields = missingFieldsOf(draft)
-  const suggestions = await resolveSuggestions(organizationId, draft, {
+  const suggestions = await resolveSuggestions(ctx, organizationId, draft, {
     latestUserText,
     includeCustomers: missingFields[0] === 'customer' && !draft.createNewCustomer,
     includeAvailableFleet: missingFields[0] === 'vehicle' && !draft.createNewVehicle && !draft.vehicleId,
     includeAddons: missingFields[0] === 'addons',
   })
-  const readyToCreate =
-    missingFields.length === 0 && (Boolean(draft.vehicleId) || Boolean(draft.createNewVehicle))
+  const organization = await findOrganizationById(organizationId)
+  const pricing = previewAssistantPricing(draft, organization?.applyProratedRental === true, addonCatalog)
+  const customerVerification = draft.customerId
+    ? await loadVerifiedCustomer(ctx, organizationId, draft)
+    : null
+  const readyToCreate = missingFields.length === 0 && Boolean(draft.vehicleId || draft.createNewVehicle)
 
   let reply = model.reply.trim()
   reply = reply
@@ -652,13 +770,12 @@ export async function runContractAssistantTurn(
   if (readyToCreate) {
     const createCue =
       locale === 'ar'
-        ? 'المسودة مكتملة. يرجى مراجعة الملخص ثم الضغط على زر «إنشاء العقد».'
-        : 'The draft is complete. Please review the summary, then press Create contract.'
-    if (!/إنشاء العقد|Create contract/i.test(reply)) {
+        ? 'المسودة مكتملة. راجع الملخص ثم احفظ المسودة أو أرسلها للمراجعة.'
+        : 'The draft is complete. Review the summary, then Save draft or Review/Activate.'
+    if (!/Save draft|Review\/Activate|احفظ المسودة/i.test(reply)) {
       reply = `${reply}\n\n${createCue}`
     }
   } else {
-    // Never show a “ready / create” cue while required fields are still missing.
     reply = reply
       .replace(/The draft is complete[^.]*\./gi, '')
       .replace(/All required details are ready[^.]*\./gi, '')
@@ -668,8 +785,18 @@ export async function runContractAssistantTurn(
       .trim()
   }
 
-  // Only list vehicles / add-ons in the reply when that field is still the next required step.
-  if (
+  if (draft.ocrPending) {
+    const pending = draft.ocrPending
+    const lines = [
+      locale === 'ar'
+        ? 'استخرجت البيانات التالية من المستند. لا تُعتمد حتى تؤكدها:'
+        : 'I extracted the following from the document. These values are not trusted until you confirm them:',
+    ]
+    if (pending.fullName) lines.push(`• ${pending.fullName}`)
+    if (pending.identityNumber) lines.push(`• ${pending.identityNumber}`)
+    if (pending.licenseNumber) lines.push(`• ${pending.licenseNumber}`)
+    reply = `${reply}\n\n${lines.join('\n')}`
+  } else if (
     !readyToCreate &&
     missingFields[0] === 'customer' &&
     !draft.createNewCustomer &&
@@ -677,8 +804,8 @@ export async function runContractAssistantTurn(
   ) {
     const header =
       locale === 'ar'
-        ? 'العملاء الحاليون (اختر من خيارات المحادثة أو أضف عميلاً جديدًا):'
-        : 'Existing customers (pick from the chat options, or add a new customer):'
+        ? 'نتائج البحث عن العملاء (اختر عميلاً ثم أكّده):'
+        : 'Customer search results (pick a customer, then confirm):'
     const alreadyLists = suggestions.customers.some((item) => reply.includes(item.label.split(' · ')[0]!))
     if (!alreadyLists) {
       const lines = suggestions.customers.map((item) => `• ${item.label}`).join('\n')
@@ -702,6 +829,20 @@ export async function runContractAssistantTurn(
       const lines = suggestions.vehicles.map((item) => `• ${item.label}`).join('\n')
       reply = `${reply ? `${reply}\n\n` : ''}${header}\n${lines}`
     }
+  } else if (
+    !readyToCreate &&
+    missingFields[0] === 'vehicle' &&
+    !draft.vehicleId &&
+    !draft.createNewVehicle &&
+    suggestions.vehicles.length === 0
+  ) {
+    const none =
+      locale === 'ar'
+        ? 'لا توجد مركبات متاحة حاليًا. اختر لوحة أخرى أو أضف مركبة جديدة.'
+        : 'No vehicles are available right now. Try another plate, or add a new vehicle.'
+    if (!/No vehicles are available|لا توجد مركبات متاحة/i.test(reply)) {
+      reply = `${reply ? `${reply}\n\n` : ''}${none}`
+    }
   } else if (!readyToCreate && missingFields[0] === 'addons' && suggestions.addons.length) {
     const header =
       locale === 'ar'
@@ -715,36 +856,36 @@ export async function runContractAssistantTurn(
   } else if (!readyToCreate && missingFields.length && !/\?/.test(reply)) {
     const hints: Record<string, { en: string; ar: string }> = {
       type: {
-        en: 'Which contract type do you want — B2C, B2B, LPO, Borrow, Old contract, Draft B2C, Draft B2B, or Non-revenue?',
-        ar: 'ما نوع العقد المطلوب — أفراد (B2C)، شركات (B2B)، LPO، إعارة، عقد قديم، مسودة أفراد، مسودة شركات، أو غير إيرادي؟',
+        en: 'Which contract type do you want — B2C, B2B, LPO, Borrow, Old contract, or Non-revenue?',
+        ar: 'ما نوع العقد المطلوب — أفراد (B2C)، شركات (B2B)، LPO، إعارة، عقد قديم، أو غير إيرادي؟',
       },
       emirate: {
         en: 'Which emirate should appear on the tax report?',
         ar: 'أي إمارة يجب أن تظهر في التقرير الضريبي؟',
       },
+      ocr: {
+        en: 'Please confirm the extracted document values, or correct anything that is wrong. I will not use unconfirmed OCR results.',
+        ar: 'يرجى تأكيد القيم المستخرجة من المستند أو تصحيح أي خطأ. لن أستخدم نتائج المسح قبل التأكيد.',
+      },
       customer: {
         en: draft.createNewCustomer
-          ? 'Please provide the new customer’s full name and mobile number.'
-          : 'Choose an existing customer from the chat options, or tap Add new customer.',
+          ? 'Please provide the new customer’s full name and mobile number, then confirm.'
+          : 'Search for an existing customer by name, phone, or customer number, or add a new customer.',
         ar: draft.createNewCustomer
-          ? 'يرجى تزويدي بالاسم الكامل ورقم جوال العميل الجديد.'
-          : 'اختر عميلاً موجودًا من خيارات المحادثة، أو اضغط إضافة عميل جديد.',
+          ? 'يرجى تزويدي بالاسم الكامل ورقم جوال العميل الجديد ثم التأكيد.'
+          : 'ابحث عن عميل حالي بالاسم أو الهاتف أو رقم العميل، أو أضف عميلاً جديدًا.',
       },
       vehicle: {
         en: draft.createNewVehicle
-          ? !draft.vehiclePlate
-            ? 'What is the new vehicle plate number?'
-            : !draft.vehicleMake
-              ? 'What is the vehicle make (e.g. Toyota)?'
-              : 'What is the vehicle model (e.g. Camry), and optionally the year?'
-          : 'Choose a vehicle from the chat options, or tap Add new vehicle.',
+          ? 'Please provide the new vehicle plate, make, model, year, category, transmission, and fuel type.'
+          : 'Choose an available vehicle, or add a new vehicle with plate, make, model, and year.',
         ar: draft.createNewVehicle
-          ? !draft.vehiclePlate
-            ? 'ما رقم لوحة المركبة الجديدة؟'
-            : !draft.vehicleMake
-              ? 'ما ماركة المركبة (مثل تويوتا)؟'
-              : 'ما موديل المركبة (مثل كامري)، ويمكن إضافة سنة الصنع؟'
-          : 'اختر مركبة من خيارات المحادثة، أو اضغط إضافة مركبة جديدة.',
+          ? 'يرجى تزويدي بلوحة المركبة الجديدة والماركة والموديل والسنة والفئة وناقل الحركة ونوع الوقود.'
+          : 'اختر مركبة متاحة، أو أضف مركبة جديدة مع اللوحة والماركة والموديل والسنة.',
+      },
+      driver: {
+        en: 'Is the hirer also the driver? If not, provide the driver name and phone.',
+        ar: 'هل المستأجر هو السائق أيضًا؟ إن لم يكن كذلك، زوّدني باسم السائق وهاتفه.',
       },
       startsAt: {
         en: 'When does the rental start? For example: December 17 at 10 AM.',
@@ -755,12 +896,16 @@ export async function runContractAssistantTurn(
         ar: 'متى ينتهي الإيجار؟ مثال: 20 ديسمبر الساعة 10 صباحًا.',
       },
       rentalPeriod: {
-        en: 'Is the rental charged daily, weekly, or monthly?',
-        ar: 'هل التسعير يومي أم أسبوعي أم شهري؟',
+        en: 'Is the rental charged daily, weekly, monthly, or yearly?',
+        ar: 'هل التسعير يومي أم أسبوعي أم شهري أم سنوي؟',
       },
       rate: {
         en: `What is the ${draft.rentalPeriod ?? 'rental'} rate in AED?`,
-        ar: `ما قيمة الأجرة ${draft.rentalPeriod === 'weekly' ? 'الأسبوعية' : draft.rentalPeriod === 'monthly' ? 'الشهرية' : 'اليومية'} بالدرهم؟`,
+        ar: `ما قيمة الأجرة ${draft.rentalPeriod === 'weekly' ? 'الأسبوعية' : draft.rentalPeriod === 'monthly' ? 'الشهرية' : draft.rentalPeriod === 'yearly' ? 'السنوية' : 'اليومية'} بالدرهم؟`,
+      },
+      discount: {
+        en: 'Is there a discount amount in AED, or none?',
+        ar: 'هل يوجد خصم بالدرهم، أم لا يوجد خصم؟',
       },
       vat: {
         en: 'How should VAT apply to this rate — no VAT, add VAT on top, or amount already includes VAT?',
@@ -770,10 +915,22 @@ export async function runContractAssistantTurn(
         en: 'Select any add-ons from the chat options, then confirm — or choose no add-ons.',
         ar: 'اختر الإضافات من خيارات المحادثة ثم أكّد — أو اختر بدون إضافات.',
       },
+      payment: {
+        en: 'Please provide the advance payment method, whether the advance is full, custom, or none, and any deposit.',
+        ar: 'يرجى تحديد طريقة الدفعة المقدمة، وهل هي كاملة أم مخصصة أم لا توجد، وأي تأمين.',
+      },
     }
     const key = missingFields[0] ?? ''
     const hint = hints[key]
     if (hint) reply = `${reply}\n\n${locale === 'ar' ? hint.ar : hint.en}`
+  }
+
+  if (customerVerification && !draft.customerVerified) {
+    const line =
+      locale === 'ar'
+        ? `تحقق من العميل قبل المتابعة: ${customerVerification.displayName} · ${customerVerification.phone ?? ''} · ${customerVerification.status}`
+        : `Verify this customer before continuing: ${customerVerification.displayName} · ${customerVerification.phone ?? ''} · ${customerVerification.status}`
+    reply = `${reply}\n\n${line}`
   }
 
   return {
@@ -781,12 +938,98 @@ export async function runContractAssistantTurn(
     draft,
     missingFields,
     readyToCreate,
+    pricing,
+    customerVerification,
     suggestions,
   }
 }
 
+async function ensureVehicleForDraft(
+  ctx: AccessContext,
+  meta: RequestMeta,
+  organizationId: string,
+  draft: ContractAssistantDraft,
+): Promise<ContractAssistantDraft> {
+  const next = { ...draft }
+  if (!next.createNewVehicle || next.vehicleId) return next
+  if (next.type === 'borrow') {
+    throw invalidField('draft.vehicleId', 'A borrow contract must use an existing borrowed vehicle.')
+  }
+  assertPermission(ctx, PERMISSIONS.VEHICLE_CREATE)
+  if (
+    !next.vehiclePlate ||
+    !next.vehicleMake ||
+    !next.vehicleModel ||
+    !next.vehicleYear ||
+    !next.vehicleCategory ||
+    !next.vehicleTransmission ||
+    !next.vehicleFuelType ||
+    !next.vehicleSeatingCapacity
+  ) {
+    throw invalidField(
+      'draft.vehiclePlate',
+      'New vehicles need plate, make, model, year, category, transmission, fuel type, and seating capacity.',
+    )
+  }
+  const existing = await findVehicleByPlateInOrganization(organizationId, next.vehiclePlate)
+  if (existing) {
+    next.vehicleId = existing.id
+    next.vehiclePlate = existing.plateNumber
+    next.vehicleName = `${existing.make} ${existing.model}`.trim()
+    next.createNewVehicle = false
+    next.vehicleVerified = true
+    return next
+  }
+  const year = Number.parseInt(String(next.vehicleYear), 10)
+  if (!Number.isFinite(year) || year < 1980) {
+    throw invalidField('draft.vehicleYear', 'Enter the vehicle year.')
+  }
+  const seatingCapacity = Number.parseInt(String(next.vehicleSeatingCapacity), 10)
+  if (!Number.isFinite(seatingCapacity) || seatingCapacity < 1 || seatingCapacity > 60) {
+    throw invalidField('draft.vehicleSeatingCapacity', 'Enter the vehicle seating capacity.')
+  }
+  const branchId = ctx.branchIds[0]
+  if (!branchId) {
+    throw invalidField('branchId', 'Could not resolve a branch for the new vehicle.')
+  }
+  const created = await addVehicle(
+    ctx,
+    {
+      organizationId,
+      branchId,
+      plateNumber: next.vehiclePlate,
+      make: next.vehicleMake,
+      model: next.vehicleModel,
+      year,
+      category: next.vehicleCategory,
+      color: next.vehicleColor,
+      transmission:
+        next.vehicleTransmission === 'manual' ? VEHICLE_TRANSMISSIONS.MANUAL : VEHICLE_TRANSMISSIONS.AUTOMATIC,
+      fuelType:
+        next.vehicleFuelType === 'diesel'
+          ? VEHICLE_FUEL_TYPES.DIESEL
+          : next.vehicleFuelType === 'hybrid'
+            ? VEHICLE_FUEL_TYPES.HYBRID
+            : next.vehicleFuelType === 'electric'
+              ? VEHICLE_FUEL_TYPES.ELECTRIC
+              : VEHICLE_FUEL_TYPES.PETROL,
+      seatingCapacity,
+      mileageKm: 0,
+      ownershipType: OWNERSHIP_TYPES.COMPANY,
+    },
+    meta,
+  )
+  next.vehicleId = created.id
+  next.vehiclePlate = created.plateNumber
+  next.vehicleName = `${created.make} ${created.model}`.trim()
+  next.createNewVehicle = false
+  next.vehicleVerified = true
+  return next
+}
+
 /**
- * Creates a contract from a completed assistant draft (existing createDraft path).
+ * Creates a contract from a completed assistant draft through the shared createDraft path.
+ * Review submits the draft for approval and never skips lifecycle permissions.
  */
 export async function createContractFromAssistantDraft(
   ctx: AccessContext,
@@ -795,80 +1038,45 @@ export async function createContractFromAssistantDraft(
     organizationId?: string
     draft: ContractAssistantDraft
     signerName?: string
+    action?: 'draft' | 'review'
   },
 ) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_CREATE)
+  if (input.action === 'review') assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
   const organizationId = resolveContractOrganization(ctx, input.organizationId)
   let draft = sanitizeDraftIds({ ...input.draft })
-  if (!draft.customerId && draft.customerName && draft.customerPhone) {
-    draft.createNewCustomer = true
-  }
   draft = await hydrateDraftIds(organizationId, draft)
   draft = sanitizeDraftIds(draft)
   if (draft.createNewCustomer) draft.customerId = undefined
+  const alignedCreate = await alignSelectedAddons(organizationId, draft)
+  draft = alignedCreate.draft
+  let addonCatalog = catalogOf(alignedCreate.catalog)
   const missing = missingFieldsOf(draft)
-  if (
-    missing.length ||
-    (!draft.vehicleId && !draft.createNewVehicle) ||
-    !draft.startsAt ||
-    !draft.endsAt
-  ) {
+  if (missing.length || (!draft.vehicleId && !draft.createNewVehicle) || !draft.startsAt || !draft.endsAt) {
     throw invalidField(
       'draft',
       `Draft is incomplete (${(missing.length ? missing : ['vehicleId']).join(', ')}). Continue the chat first.`,
     )
   }
-
-  if (draft.createNewVehicle && !draft.vehicleId) {
-    assertPermission(ctx, PERMISSIONS.VEHICLE_CREATE)
-    if (!draft.vehiclePlate || !draft.vehicleMake || !draft.vehicleModel) {
-      throw invalidField('draft.vehiclePlate', 'New vehicles need plate, make, and model.')
-    }
-    const existing = await findVehicleByPlateInOrganization(organizationId, draft.vehiclePlate)
-    if (existing) {
-      draft.vehicleId = existing.id
-      draft.vehiclePlate = existing.plateNumber
-      draft.vehicleName = `${existing.make} ${existing.model}`.trim()
-      draft.createNewVehicle = false
-    } else {
-      const yearRaw = Number.parseInt(String(draft.vehicleYear ?? ''), 10)
-      const year = Number.isFinite(yearRaw) && yearRaw >= 1980 ? yearRaw : new Date().getFullYear()
-      const branchId = ctx.branchIds[0]
-      if (!branchId) {
-        throw invalidField('branchId', 'Could not resolve a branch for the new vehicle.')
-      }
-      const created = await addVehicle(
-        ctx,
-        {
-          organizationId,
-          branchId,
-          plateNumber: draft.vehiclePlate,
-          make: draft.vehicleMake,
-          model: draft.vehicleModel,
-          year,
-          category: draft.vehicleCategory?.trim() || 'Sedan',
-          color: draft.vehicleColor,
-          transmission: VEHICLE_TRANSMISSIONS.AUTOMATIC,
-          fuelType: VEHICLE_FUEL_TYPES.PETROL,
-          seatingCapacity: 5,
-          mileageKm: 0,
-          ownershipType: OWNERSHIP_TYPES.COMPANY,
-        },
-        meta,
-      )
-      draft.vehicleId = created.id
-      draft.vehiclePlate = created.plateNumber
-      draft.vehicleName = `${created.make} ${created.model}`.trim()
-      draft.createNewVehicle = false
-    }
+  if (draft.ocrPending) {
+    throw invalidField('draft.ocrPending', 'Confirm extracted document values before creating the contract.')
   }
 
+  await assertCustomerReady(ctx, organizationId, draft)
+  draft = await ensureVehicleForDraft(ctx, meta, organizationId, draft)
   if (!draft.vehicleId) {
     throw invalidField('draft.vehicleId', 'A vehicle is required to create the contract.')
   }
+  if (!(await vehicleAvailableForDraft(organizationId, draft.vehicleId, draft))) {
+    throw conflict('That vehicle is no longer available for this period.')
+  }
+  draft = await hydrateDraftIds(organizationId, draft)
+  const alignedAfterVehicle = await alignSelectedAddons(organizationId, draft)
+  draft = alignedAfterVehicle.draft
+  addonCatalog = catalogOf(alignedAfterVehicle.catalog)
 
-  const startsAt = new Date(draft.startsAt)
-  const endsAt = new Date(draft.endsAt)
+  const startsAt = new Date(draft.startsAt!)
+  const endsAt = new Date(draft.endsAt!)
   if (Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime())) {
     throw invalidField('draft.startsAt', 'Use valid start and end date-times.')
   }
@@ -876,75 +1084,45 @@ export async function createContractFromAssistantDraft(
     throw invalidField('draft.endsAt', 'Return must be after pickup.')
   }
 
-  const type = toContractType(draft.type)
-  const details = buildContractDetails(draft, { startsAt, endsAt })
-
-  if (draft.customerId && !draft.createNewCustomer) {
-    return createDraft(
-      ctx,
-      {
-        organizationId,
-        type,
-        customerId: draft.customerId,
-        vehicleId: draft.vehicleId,
-        startsAt,
-        endsAt,
-        terms: DEFAULT_TERMS,
-        signerName: text(input.signerName) || draft.driverName || draft.customerName,
-        driverName: draft.driverName || draft.customerName,
-        notes: draft.notes,
-        details,
-      },
-      meta,
-    )
-  }
-
-  if (!draft.customerName || !draft.customerPhone) {
-    throw invalidField('draft.customerName', 'New customers need a name and phone number.')
-  }
-
-  const { firstName, lastName } = splitPersonName(draft.customerName)
-  const vehicle = draft.vehicleId ? await findVehicleById(draft.vehicleId) : null
+  const vehicle = await findVehicleById(draft.vehicleId)
   const branchId = vehicle?.branchId || ctx.branchIds[0]
   if (!branchId) {
-    throw invalidField('branchId', 'Could not resolve a branch for the new customer.')
+    throw invalidField('branchId', 'Could not resolve a branch for the new contract.')
   }
 
-  return createDraft(
+  const body = mapAssistantDraftToCreateBody({
+    organizationId,
+    branchId,
+    draft,
+    signerName: input.signerName,
+    terms: DEFAULT_TERMS,
+    catalog: addonCatalog,
+  })
+
+  const created = await createDraft(
     ctx,
     {
-      organizationId,
-      type,
-      newCustomer: {
-        organizationId,
-        branchId,
-        type: CUSTOMER_TYPES.INDIVIDUAL,
-        displayName: draft.customerName,
-        phone: draft.customerPhone,
-        email: draft.customerEmail,
-        identityDocumentType: toCustomerIdentityDocumentType(draft.identityDocumentType),
-        identityNumber: draft.identityNumber,
-        identityIssuedOn: dateOnlyOrUndefined(draft.identityIssuedOn),
-        identityExpiresOn: dateOnlyOrUndefined(draft.identityExpiresOn),
-        identityIssuePlace: draft.identityIssuePlace,
-        individual: {
-          firstName,
-          lastName,
-          nationality: draft.nationality,
-          dateOfBirth: dateOnlyOrUndefined(draft.dateOfBirth),
-        },
-      },
-      vehicleId: draft.vehicleId,
-      startsAt,
-      endsAt,
-      terms: DEFAULT_TERMS,
-      signerName: text(input.signerName) || draft.driverName || draft.customerName,
-      driverName: draft.driverName || draft.customerName,
-      notes: draft.notes,
-      details,
+      organizationId: body.organizationId,
+      type: body.type,
+      customerId: body.customerId,
+      newCustomer: body.newCustomer as never,
+      vehicleId: body.vehicleId,
+      startsAt: body.startsAt,
+      endsAt: body.endsAt,
+      terms: body.terms,
+      signerName: body.signerName,
+      driverName: body.driverName,
+      notes: body.notes,
+      details: body.details,
     },
     meta,
   )
+
+  if (input.action === 'review') {
+    assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
+    return submitForApproval(ctx, created.id, meta)
+  }
+  return created
 }
 
 export function contractAssistantStatus() {

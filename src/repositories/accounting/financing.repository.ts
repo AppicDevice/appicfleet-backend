@@ -99,6 +99,16 @@ export async function findFinanceAgreementById(id: string) {
   return doc ? toAgreement(doc as Lean) : null
 }
 
+export async function findFinanceAgreementByVehicleId(organizationId: string, vehicleId: string) {
+  const orgId = toObjectId(organizationId)
+  const vehId = toObjectId(vehicleId)
+  if (!orgId || !vehId) return null
+  const doc = await FinanceAgreement.findOne({ organizationId: orgId, vehicleId: vehId })
+    .sort({ createdAt: -1 })
+    .lean()
+  return doc ? toAgreement(doc as Lean) : null
+}
+
 export async function listFinanceAgreements(input: {
   organizationId: string
   legalEntityId?: string
@@ -157,6 +167,27 @@ export async function listFinancePayments(agreementId: string) {
     .sort({ paymentDate: -1 })
     .lean()
   return items.map((doc) => toPayment(doc as Lean))
+}
+
+export async function findInvestorInterestById(id: string) {
+  const objectId = toObjectId(id)
+  if (!objectId) return null
+  const doc = await InvestorInterest.findById(objectId).lean()
+  return doc ? toInterest(doc as Lean) : null
+}
+
+export async function findInvestorInterestByVehicleId(organizationId: string, vehicleId: string) {
+  const orgId = toObjectId(organizationId)
+  const vehId = toObjectId(vehicleId)
+  if (!orgId || !vehId) return null
+  const doc = await InvestorInterest.findOne({
+    organizationId: orgId,
+    vehicleId: vehId,
+    status: INVESTOR_INTEREST_STATUSES.ACTIVE,
+  })
+    .sort({ createdAt: -1 })
+    .lean()
+  return doc ? toInterest(doc as Lean) : null
 }
 
 export async function insertInvestorInterest(

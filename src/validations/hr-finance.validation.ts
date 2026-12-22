@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   COMMISSION_BASES,
+  COMMISSION_TIER_MODES,
   RECOVERY_SOURCE_TYPES,
   SETTLEMENT_REASONS,
 } from '../constants/hr-finance.js'
@@ -23,8 +24,28 @@ export const createCommissionPlanBodySchema = z.object({
   ratePercent: moneySchema.optional(),
   fixedAmount: moneySchema.optional(),
   targetAmount: moneySchema.optional(),
+  tierMode: enumInput(Object.values(COMMISSION_TIER_MODES)).optional(),
+  tiers: z
+    .array(
+      z.object({
+        fromAmount: moneySchema,
+        toAmount: moneySchema.optional(),
+        ratePercent: moneySchema,
+      }),
+    )
+    .max(20)
+    .optional(),
   currency: z.string().trim().length(3).optional(),
   effectiveFrom: instantSchema.optional(),
+})
+
+export const settlementPreviewQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  employeeId: objectIdSchema,
+  payrollAlreadySettled: z
+    .union([z.boolean(), z.enum(['true', 'false'])])
+    .optional()
+    .transform((value) => value === true || value === 'true'),
 })
 
 export const assignCommissionBodySchema = z.object({

@@ -30,6 +30,7 @@ import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { assertBranchAccess, assertPermission } from '../authorization/authorization.service.js'
 import { AUDIT_ACTIONS, recordAuditEvent } from '../audit/audit.service.js'
+import { assertAcquisitionMatchesOwnership } from './ownership-links.js'
 import { loadAccessibleVehicle } from './vehicle-access.js'
 
 function oid(value: string) {
@@ -125,6 +126,7 @@ export async function bulkImportVehicles(
           mileageKm: Number(row.mileageKm ?? 0),
           ownershipType: (String(row.ownershipType ?? 'company').toLowerCase() as
             | 'company'
+            | 'financed'
             | 'investor'
             | 'borrowed'
             | 'leased'),
@@ -574,6 +576,7 @@ export async function updateAcquisition(
 ) {
   assertPermission(ctx, PERMISSIONS.VEHICLE_UPDATE)
   const vehicle = await loadAccessibleVehicle(ctx, vehicleId)
+  await assertAcquisitionMatchesOwnership(vehicle, body)
   const existing = vehicle.acquisition ?? {}
   const next = {
     purchaseOrderId: body.purchaseOrderId ?? existing.purchaseOrderId,
@@ -757,6 +760,9 @@ export async function getFleetCalendar(
       _id: 1,
       plateNumber: 1,
       status: 1,
+      physicalStatus: 1,
+      preparationRequired: 1,
+      complianceState: 1,
       make: 1,
       model: 1,
       year: 1,
@@ -777,19 +783,53 @@ export async function getFleetCalendar(
       .filter((branch): branch is NonNullable<typeof branch> => Boolean(branch))
       .map((branch) => [branch.id, branch.name]),
   )
+  const { resolveFleetTimezone } = await import('./fleet-timezone.js')
+  const { FLEET_DEFAULT_TIMEZONE, TURNAROUND_BUFFER_MINUTES } = await import('../../constants/vehicles.js')
+  const filteredBranch = query.branchId ? branches.find((branch) => branch?.id === query.branchId) : undefined
+  const timezone = resolveFleetTimezone(filteredBranch?.timezone ?? FLEET_DEFAULT_TIMEZONE)
 
   const { VehicleAssignment } = await import('../../models/vehicle-assignment.model.js')
   const { Contract } = await import('../../models/contract.model.js')
-  const { CONTRACT_STATUSES } = await import('../../constants/contracts.js')
+  const { WorkOrder } = await import('../../models/procurement.model.js')
+  const { CONTRACT_STATUSES, ASSIGNMENT_TYPES } = await import('../../constants/contracts.js')
+  const { WORK_ORDER_STATUSES } = await import('../../constants/procurement.js')
+  const { INSPECTION_KINDS, INSPECTION_STATUSES } = await import('../../constants/vehicles.js')
+  const {
+    FLEET_CALENDAR_CONTRACT_STATUSES,
+    assignmentVisibleOnFleetCalendar,
+    calendarEventEnd,
+    contractIsOpenRental,
+    contractIsReserved,
+    contractVisibleOnFleetCalendar,
+  } = await import('../contracts/contract-rules.js')
+  const now = new Date()
 
-  const [assignments, transfers, contractsInWindow] = await Promise.all([
+  const contractSelect = {
+    _id: 1,
+    contractNumber: 1,
+    status: 1,
+    type: 1,
+    customerId: 1,
+    customerSnapshot: 1,
+    currentVehicleId: 1,
+    currentPlate: 1,
+    currentVehicleName: 1,
+    startsAt: 1,
+    endsAt: 1,
+    driverName: 1,
+    branchId: 1,
+    details: 1,
+    deletedAt: 1,
+  }
+
+  const [assignments, transfers, contractsInWindow, workOrders, inspections] = await Promise.all([
     vehicleIds.length === 0
       ? Promise.resolve([])
       : VehicleAssignment.find({
           organizationId: oid(organizationId),
           vehicleId: { $in: vehicleIds },
           startsAt: { $lt: to },
-          endsAt: { $gt: from },
+          $or: [{ endsAt: { $gt: from } }, { status: 'ACTIVE', endsAt: { $lte: from } }],
         }).lean(),
     vehicleIds.length === 0
       ? Promise.resolve([])
@@ -803,35 +843,42 @@ export async function getFleetCalendar(
       : Contract.find({
           organizationId: oid(organizationId),
           currentVehicleId: { $in: vehicleIds },
+          deletedAt: null,
           startsAt: { $lt: to },
-          endsAt: { $gt: from },
+          status: { $in: [...FLEET_CALENDAR_CONTRACT_STATUSES] },
+          $or: [
+            { endsAt: { $gt: from } },
+            { status: { $in: [CONTRACT_STATUSES.ACTIVE, CONTRACT_STATUSES.SUSPENDED] }, endsAt: { $lte: from } },
+          ],
+        })
+          .select(contractSelect)
+          .lean(),
+    vehicleIds.length === 0
+      ? Promise.resolve([])
+      : WorkOrder.find({
+          organizationId: oid(organizationId),
+          vehicleId: { $in: vehicleIds },
           status: {
             $in: [
-              CONTRACT_STATUSES.DRAFT,
-              CONTRACT_STATUSES.PENDING_APPROVAL,
-              CONTRACT_STATUSES.APPROVED,
-              CONTRACT_STATUSES.ACTIVE,
-              CONTRACT_STATUSES.SUSPENDED,
+              WORK_ORDER_STATUSES.APPROVED,
+              WORK_ORDER_STATUSES.SCHEDULED,
+              WORK_ORDER_STATUSES.IN_PROGRESS,
+              WORK_ORDER_STATUSES.WAITING_FOR_PARTS,
+              WORK_ORDER_STATUSES.COMPLETED,
             ],
           },
-        })
-          .select({
-            _id: 1,
-            contractNumber: 1,
-            status: 1,
-            type: 1,
-            customerId: 1,
-            customerSnapshot: 1,
-            currentVehicleId: 1,
-            currentPlate: 1,
-            currentVehicleName: 1,
-            startsAt: 1,
-            endsAt: 1,
-            driverName: 1,
-            branchId: 1,
-            details: 1,
-          })
-          .lean(),
+        }).lean(),
+    vehicleIds.length === 0
+      ? Promise.resolve([])
+      : VehicleInspection.find({
+          organizationId: oid(organizationId),
+          vehicleId: { $in: vehicleIds },
+          occurredAt: { $lt: to },
+          $or: [
+            { status: { $in: [INSPECTION_STATUSES.OPEN, INSPECTION_STATUSES.DISPUTED] } },
+            { occurredAt: { $gte: from } },
+          ],
+        }).lean(),
   ])
 
   const contractById = new Map(
@@ -844,22 +891,7 @@ export async function getFleetCalendar(
     const extraContracts = await Contract.find({
       _id: { $in: assignmentContractIds.map((id) => oid(id)).filter(Boolean) },
     })
-      .select({
-        _id: 1,
-        contractNumber: 1,
-        status: 1,
-        type: 1,
-        customerId: 1,
-        customerSnapshot: 1,
-        currentVehicleId: 1,
-        currentPlate: 1,
-        currentVehicleName: 1,
-        startsAt: 1,
-        endsAt: 1,
-        driverName: 1,
-        branchId: 1,
-        details: 1,
-      })
+      .select(contractSelect)
       .lean()
     for (const contract of extraContracts) {
       contractById.set(contract._id.toString(), contract)
@@ -887,9 +919,13 @@ export async function getFleetCalendar(
     customerName?: string
     driverName?: string
     dailyRate?: string
+    rateAmount?: string
+    ratePeriod?: string
     rentalPeriod?: string
     totalAmount?: string
     currency?: string
+    assignmentType?: string
+    overdue?: boolean
     title: string
   }
 
@@ -936,78 +972,204 @@ export async function getFleetCalendar(
     return undefined
   }
 
+  function ratePeriodOf(details: unknown): string {
+    const raw = (detailString(details, 'rentalPeriod') || detailString(details, 'ratePeriod') || 'daily').toLowerCase()
+    if (raw.includes('month')) return 'monthly'
+    if (raw.includes('week')) return 'weekly'
+    if (raw.includes('year')) return 'yearly'
+    return 'daily'
+  }
+
+  function contractPricing(details: unknown) {
+    const rateAmount =
+      detailString(details, 'dailyRate') ||
+      detailString(details, 'rate') ||
+      detailString(details, 'unitAmount') ||
+      undefined
+    const ratePeriod = ratePeriodOf(details)
+    return {
+      dailyRate: rateAmount,
+      rateAmount,
+      ratePeriod,
+      rentalPeriod: ratePeriod,
+      totalAmount:
+        detailString(details, 'grandTotal') ||
+        detailString(details, 'totalAmount') ||
+        undefined,
+      currency: detailString(details, 'currency') || 'AED',
+    }
+  }
+
+  function eventKindForContract(status: string): CalendarEvent['kind'] {
+    if (contractIsOpenRental(status) || status === CONTRACT_STATUSES.COMPLETED || status === CONTRACT_STATUSES.TERMINATED) {
+      return 'in_use'
+    }
+    if (contractIsReserved(status)) return 'available'
+    return 'blocked'
+  }
+
+  const emittedContractVehicles = new Set<string>()
+
+  for (const assignment of assignments) {
+    const contractId = assignment.contractId ? String(assignment.contractId) : undefined
+    const vehicleId = String(assignment.vehicleId)
+    if (!vehicleById.has(vehicleId)) continue
+    const contract = contractId ? contractById.get(contractId) : undefined
+    if (
+      !assignmentVisibleOnFleetCalendar({
+        assignmentStatus: String(assignment.status),
+        contract: contract
+          ? {
+              status: String(contract.status),
+              deletedAt: (contract.deletedAt as Date | null | undefined) ?? null,
+            }
+          : null,
+      })
+    ) {
+      continue
+    }
+    const vehicle = vehicleLabel(vehicleId)
+    const status = contract ? String(contract.status) : String(assignment.status)
+    const assignmentType = String(assignment.assignmentType ?? '')
+    const customerName =
+      contract?.customerSnapshot?.displayName ||
+      contract?.customerSnapshot?.companyName ||
+      detailString(contract?.details, 'custName') ||
+      undefined
+    const endsAt = calendarEventEnd({
+      status: contract && String(assignment.status) === 'ACTIVE' ? status : 'COMPLETED',
+      endsAt: assignment.endsAt as Date,
+      now,
+      viewTo: to,
+    })
+    const overdue =
+      String(assignment.status) === 'ACTIVE' &&
+      Boolean(contract && contractIsOpenRental(status)) &&
+      (assignment.endsAt as Date).getTime() < now.getTime()
+    const titleParts = [vehicle.vehicleName]
+    if (customerName) titleParts.push(customerName)
+    if (assignmentType === ASSIGNMENT_TYPES.REPLACEMENT) titleParts.push('Replacement')
+    if (assignmentType === ASSIGNMENT_TYPES.RESTORATION) titleParts.push('Restored')
+    if (assignmentType === ASSIGNMENT_TYPES.HOLD) titleParts.push('Hold')
+    if (overdue) titleParts.push('Overdue')
+    events.push({
+      id: `assignment-${assignment._id.toString()}`,
+      kind: contract ? eventKindForContract(status) : 'in_use',
+      vehicleId,
+      ...vehicle,
+      startsAt: (assignment.startsAt as Date).toISOString(),
+      endsAt: endsAt.toISOString(),
+      contractId,
+      contractNumber: contract ? String(contract.contractNumber ?? '') : undefined,
+      contractStatus: contract ? status.toLowerCase() : String(assignment.status).toLowerCase(),
+      customerId: contract?.customerId ? String(contract.customerId) : undefined,
+      customerName,
+      driverName: contract?.driverName || undefined,
+      ...contractPricing(contract?.details),
+      assignmentType: assignmentType ? assignmentType.toLowerCase() : undefined,
+      overdue,
+      title: titleParts.join(' · '),
+    })
+    if (contractId) emittedContractVehicles.add(`${contractId}:${vehicleId}`)
+  }
+
   for (const contract of contractsInWindow) {
+    if (
+      !contractVisibleOnFleetCalendar({
+        status: String(contract.status),
+        deletedAt: (contract.deletedAt as Date | null | undefined) ?? null,
+      })
+    ) {
+      continue
+    }
     const vehicleId = contract.currentVehicleId ? String(contract.currentVehicleId) : ''
     if (!vehicleId || !vehicleById.has(vehicleId)) continue
+    if (emittedContractVehicles.has(`${contract._id.toString()}:${vehicleId}`)) continue
     const vehicle = vehicleLabel(vehicleId)
     const status = String(contract.status)
-    const kind: CalendarEvent['kind'] =
-      status === CONTRACT_STATUSES.ACTIVE || status === CONTRACT_STATUSES.SUSPENDED
-        ? 'in_use'
-        : 'available'
     const customerName =
       contract.customerSnapshot?.displayName ||
       contract.customerSnapshot?.companyName ||
       detailString(contract.details, 'custName') ||
       undefined
+    const overdue = contractIsOpenRental(status) && (contract.endsAt as Date).getTime() < now.getTime()
     const titleParts = [vehicle.vehicleName]
     if (customerName) titleParts.push(customerName)
+    if (overdue) titleParts.push('Overdue')
     events.push({
       id: `contract-${contract._id.toString()}`,
-      kind,
+      kind: eventKindForContract(status),
       vehicleId,
       ...vehicle,
       startsAt: (contract.startsAt as Date).toISOString(),
-      endsAt: (contract.endsAt as Date).toISOString(),
+      endsAt: calendarEventEnd({
+        status,
+        endsAt: contract.endsAt as Date,
+        now,
+        viewTo: to,
+      }).toISOString(),
       contractId: contract._id.toString(),
       contractNumber: String(contract.contractNumber ?? ''),
       contractStatus: status.toLowerCase(),
       customerId: contract.customerId ? String(contract.customerId) : undefined,
       customerName,
       driverName: contract.driverName || undefined,
-      dailyRate:
-        detailString(contract.details, 'dailyRate') ||
-        detailString(contract.details, 'rate') ||
-        undefined,
-      rentalPeriod: detailString(contract.details, 'rentalPeriod'),
-      totalAmount:
-        detailString(contract.details, 'grandTotal') ||
-        detailString(contract.details, 'totalAmount') ||
-        undefined,
-      currency: detailString(contract.details, 'currency') || 'AED',
+      ...contractPricing(contract.details),
+      overdue,
       title: titleParts.join(' · '),
+    })
+    emittedContractVehicles.add(`${contract._id.toString()}:${vehicleId}`)
+  }
+
+  for (const workOrder of workOrders) {
+    const vehicleId = String(workOrder.vehicleId)
+    if (!vehicleById.has(vehicleId)) continue
+    const startsAt = (workOrder.downtimeStartsAt ?? workOrder.startedAt ?? workOrder.scheduledAt) as Date | undefined
+    if (!startsAt) continue
+    const open =
+      String(workOrder.status) !== WORK_ORDER_STATUSES.COMPLETED &&
+      String(workOrder.status) !== WORK_ORDER_STATUSES.CANCELLED
+    const endsAt = (workOrder.downtimeEndsAt ?? workOrder.completedAt ?? (open ? (now < to ? now : to) : startsAt)) as Date
+    if (endsAt <= from || startsAt >= to) continue
+    const vehicle = vehicleLabel(vehicleId)
+    events.push({
+      id: `work-order-${workOrder._id.toString()}`,
+      kind: 'maintenance',
+      vehicleId,
+      ...vehicle,
+      startsAt: startsAt.toISOString(),
+      endsAt: (endsAt > startsAt ? endsAt : new Date(startsAt.getTime() + 60 * 60 * 1000)).toISOString(),
+      title: `${vehicle.vehicleName} · Maintenance`,
     })
   }
 
-  for (const assignment of assignments) {
-    const contractId = assignment.contractId ? String(assignment.contractId) : undefined
-    if (contractId && contractById.has(contractId)) continue
-    const vehicleId = String(assignment.vehicleId)
+  for (const inspection of inspections) {
+    const vehicleId = String(inspection.vehicleId)
     if (!vehicleById.has(vehicleId)) continue
+    const kind = String(inspection.kind)
+    if (
+      kind !== INSPECTION_KINDS.DAMAGE &&
+      kind !== INSPECTION_KINDS.PREP &&
+      kind !== INSPECTION_KINDS.RETURN &&
+      kind !== INSPECTION_KINDS.PERIODIC
+    ) {
+      continue
+    }
+    const startsAt = inspection.occurredAt as Date
+    const open =
+      String(inspection.status) === INSPECTION_STATUSES.OPEN ||
+      String(inspection.status) === INSPECTION_STATUSES.DISPUTED
+    const endsAt = open ? (now < to ? now : to) : new Date(startsAt.getTime() + 60 * 60 * 1000)
+    if (endsAt <= from || startsAt >= to) continue
     const vehicle = vehicleLabel(vehicleId)
-    const contract = contractId ? contractById.get(contractId) : undefined
-    const customerName =
-      contract?.customerSnapshot?.displayName ||
-      contract?.customerSnapshot?.companyName ||
-      undefined
     events.push({
-      id: `assignment-${assignment._id.toString()}`,
-      kind: 'in_use',
+      id: `inspection-${inspection._id.toString()}`,
+      kind: kind === INSPECTION_KINDS.DAMAGE ? 'blocked' : 'maintenance',
       vehicleId,
       ...vehicle,
-      startsAt: (assignment.startsAt as Date).toISOString(),
-      endsAt: (assignment.endsAt as Date).toISOString(),
-      contractId,
-      contractNumber: contract ? String(contract.contractNumber ?? '') : undefined,
-      contractStatus: contract ? String(contract.status).toLowerCase() : String(assignment.status).toLowerCase(),
-      customerId: contract?.customerId ? String(contract.customerId) : undefined,
-      customerName,
-      driverName: contract?.driverName || undefined,
-      dailyRate: detailString(contract?.details, 'dailyRate'),
-      rentalPeriod: detailString(contract?.details, 'rentalPeriod'),
-      totalAmount: detailString(contract?.details, 'grandTotal'),
-      currency: detailString(contract?.details, 'currency') || 'AED',
-      title: [vehicle.vehicleName, customerName].filter(Boolean).join(' · '),
+      startsAt: startsAt.toISOString(),
+      endsAt: endsAt.toISOString(),
+      title: `${vehicle.vehicleName} · ${kind === INSPECTION_KINDS.DAMAGE ? 'Damage' : 'Inspection'}`,
     })
   }
 
@@ -1028,34 +1190,42 @@ export async function getFleetCalendar(
 
   for (const vehicle of vehicles) {
     const status = String(vehicle.status)
-    if (status !== VEHICLE_STATUSES.MAINTENANCE && status !== VEHICLE_STATUSES.INSPECTION) {
-      if (status === VEHICLE_STATUSES.OUT_OF_SERVICE) {
-        const label = vehicleLabel(vehicle._id.toString())
-        events.push({
-          id: `blocked-${vehicle._id.toString()}`,
-          kind: 'blocked',
-          vehicleId: vehicle._id.toString(),
-          ...label,
-          startsAt: from.toISOString(),
-          endsAt: to.toISOString(),
-          title: `${label.vehicleName} · Blocked`,
-        })
-      }
+    const vehicleId = vehicle._id.toString()
+    const hasCurrentBlock = events.some(
+      (event) =>
+        event.vehicleId === vehicleId &&
+        (event.kind === 'maintenance' || event.kind === 'blocked') &&
+        new Date(event.startsAt) <= now &&
+        new Date(event.endsAt) >= now,
+    )
+    if (hasCurrentBlock) continue
+    if (status === VEHICLE_STATUSES.OUT_OF_SERVICE || status === VEHICLE_STATUSES.INACTIVE) {
+      const label = vehicleLabel(vehicleId)
+      events.push({
+        id: `blocked-${vehicleId}`,
+        kind: 'blocked',
+        vehicleId,
+        ...label,
+        startsAt: from.toISOString(),
+        endsAt: to.toISOString(),
+        title: `${label.vehicleName} · Blocked`,
+      })
       continue
     }
-    const label = vehicleLabel(vehicle._id.toString())
-    events.push({
-      id: `maintenance-${vehicle._id.toString()}`,
-      kind: 'maintenance',
-      vehicleId: vehicle._id.toString(),
-      ...label,
-      startsAt: from.toISOString(),
-      endsAt: to.toISOString(),
-      title: `${label.vehicleName} · Maintenance`,
-    })
+    if (status === VEHICLE_STATUSES.MAINTENANCE || status === VEHICLE_STATUSES.INSPECTION) {
+      const label = vehicleLabel(vehicleId)
+      events.push({
+        id: `maintenance-${vehicleId}`,
+        kind: 'maintenance',
+        vehicleId,
+        ...label,
+        startsAt: (now > from ? now : from).toISOString(),
+        endsAt: to.toISOString(),
+        title: `${label.vehicleName} · ${status === VEHICLE_STATUSES.INSPECTION ? 'Inspection' : 'Maintenance'}`,
+      })
+    }
   }
 
-  const now = new Date()
   const total = vehicles.length
   const inUse = vehicles.filter((v) => String(v.status) === VEHICLE_STATUSES.RENTED).length
   const available = vehicles.filter((v) => String(v.status) === VEHICLE_STATUSES.AVAILABLE).length
@@ -1067,12 +1237,15 @@ export async function getFleetCalendar(
   const upcomingReservations = events.filter(
     (event) =>
       event.kind === 'available' &&
+      Boolean(event.contractId) &&
       new Date(event.startsAt).getTime() >= now.getTime(),
   ).length
 
   return {
     from: from.toISOString(),
     to: to.toISOString(),
+    timezone,
+    turnaroundBufferMinutes: TURNAROUND_BUFFER_MINUTES,
     summary: {
       total,
       inUse,

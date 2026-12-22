@@ -782,6 +782,7 @@ export type ContractPdfVehicle = {
   inDate?: string
   inTime?: string
   kmIn?: string
+  fuelIn?: string
   receivedBy?: string
 }
 
@@ -1172,7 +1173,7 @@ function ContractDetailsPage({
   const summary = data.chargesSummary
   const currency = summary?.currency || data.currency || 'AED'
   const isReplacement = Boolean(data.isReplacementDocument)
-  const showChargesAndTerms = !data.hideChargesAndTerms && !isReplacement
+  const showChargesAndTerms = !data.hideChargesAndTerms
   const vehicleSections = data.vehicleSections ?? []
   const replacedSection = isReplacement ? vehicleSections[0] : undefined
   const currentSection = isReplacement ? vehicleSections[1] ?? vehicleSections[0] : undefined
@@ -1222,7 +1223,7 @@ function ContractDetailsPage({
   const toPlate = display(pageVehicle.plate) || '—'
 
   return (
-    <Page size="A4" style={contractPageStyle(branding)} wrap={false}>
+    <Page size="A4" style={contractPageStyle(branding)} wrap={isReplacement}>
       <PdfHeader branding={branding} />
       <View style={contentStyle(branding)}>
       <View style={s.titleRow}>
@@ -1397,7 +1398,10 @@ function ContractDetailsPage({
 
       <View style={s.twinRow}>
         <View style={s.half}>
-          <SectionHead en="Handover / OUT" ar="التسليم / الخروج" />
+          <SectionHead
+            en={isReplacement ? 'Replacement handover / OUT' : 'Handover / OUT'}
+            ar={isReplacement ? 'تسليم مركبة الاستبدال / خروج' : 'التسليم / الخروج'}
+          />
           <View style={s.fieldGrid}>
             <FieldCell en="Start date & time" ar="تاريخ ووقت البدء" value={startWhen} full />
             <FieldCell en="KM OUT" ar="عداد الخروج" value={pageVehicle.kmOut} />
@@ -1406,11 +1410,18 @@ function ContractDetailsPage({
           </View>
         </View>
         <View style={s.half}>
-          <SectionHead en="Scheduled Return / IN" ar="الإرجاع المجدول / الدخول" />
+          <SectionHead
+            en={isReplacement ? 'Replacement return / IN' : 'Scheduled Return / IN'}
+            ar={isReplacement ? 'إرجاع مركبة الاستبدال / دخول' : 'الإرجاع المجدول / الدخول'}
+          />
           <View style={s.fieldGrid}>
             <FieldCell en="Due date & time" ar="تاريخ ووقت الاستحقاق" value={endWhen} full />
             <FieldCell en="KM IN" ar="عداد الإرجاع" value={pageVehicle.kmIn} />
-            <FieldCell en="Fuel IN" ar="الوقود عند الإرجاع" value="" />
+            <FieldCell
+              en="Fuel IN"
+              ar="الوقود عند الإرجاع"
+              value={display(pageVehicle.fuelIn) ? `${display(pageVehicle.fuelIn)}%` : ''}
+            />
             <FieldCell
               en="Received by"
               ar="تم الاستلام بواسطة"
@@ -1422,6 +1433,61 @@ function ContractDetailsPage({
         </View>
       </View>
 
+      {isReplacement && replacedVehicle ? (
+        <View style={s.twinRow}>
+          <View style={s.half}>
+            <SectionHead en="Replaced vehicle custody" ar="عهدة المركبة المستبدلة" />
+            <View style={s.fieldGrid}>
+              <FieldCell
+                en="Assignment period"
+                ar="فترة التخصيص"
+                value={joinParts(
+                  joinParts(replacedVehicle.outDate, replacedVehicle.outTime),
+                  joinParts(replacedVehicle.inDate, replacedVehicle.inTime),
+                )}
+                full
+              />
+              <FieldCell en="KM OUT" ar="عداد الخروج" value={replacedVehicle.kmOut} />
+              <FieldCell en="KM IN" ar="عداد الإرجاع" value={replacedVehicle.kmIn} />
+              <FieldCell
+                en="Fuel OUT"
+                ar="الوقود عند التسليم"
+                value={display(replacedVehicle.fuelPercent) ? `${display(replacedVehicle.fuelPercent)}%` : ''}
+              />
+              <FieldCell
+                en="Fuel IN"
+                ar="الوقود عند الإرجاع"
+                value={display(replacedVehicle.fuelIn) ? `${display(replacedVehicle.fuelIn)}%` : ''}
+                lastRow
+              />
+            </View>
+          </View>
+          <View style={s.half}>
+            <SectionHead en="Replacement vehicle custody" ar="عهدة مركبة الاستبدال" />
+            <View style={s.fieldGrid}>
+              <FieldCell
+                en="Assignment period"
+                ar="فترة التخصيص"
+                value={joinParts(
+                  joinParts(pageVehicle.outDate, pageVehicle.outTime),
+                  joinParts(pageVehicle.inDate, pageVehicle.inTime),
+                )}
+                full
+              />
+              <FieldCell en="KM OUT" ar="عداد الخروج" value={pageVehicle.kmOut} />
+              <FieldCell en="KM IN" ar="عداد الإرجاع" value={pageVehicle.kmIn} />
+              <FieldCell en="Fuel OUT" ar="الوقود عند التسليم" value={fuelOut} />
+              <FieldCell
+                en="Fuel IN"
+                ar="الوقود عند الإرجاع"
+                value={display(pageVehicle.fuelIn) ? `${display(pageVehicle.fuelIn)}%` : ''}
+                lastRow
+              />
+            </View>
+          </View>
+        </View>
+      ) : null}
+
       {isReplacement ? (
         <View style={s.twinRow}>
           <View style={s.half}>
@@ -1430,7 +1496,28 @@ function ContractDetailsPage({
               <FieldCell en="Agreement no." ar="رقم الاتفاقية" value={data.contractNumber} />
               <FieldCell en="From plate" ar="من اللوحة" value={fromPlate} />
               <FieldCell en="To plate" ar="إلى اللوحة" value={toPlate} />
-              <FieldCell en="Rental period" ar="فترة الإيجار" value={joinParts(data.startsAt, data.endsAt)} lastRow />
+              <FieldCell
+                en="Replacement date"
+                ar="تاريخ الاستبدال"
+                value={joinParts(replacedVehicle?.inDate, replacedVehicle?.inTime) || joinParts(pageVehicle.outDate, pageVehicle.outTime)}
+              />
+              <FieldCell
+                en="Replaced vehicle period"
+                ar="فترة المركبة المستبدلة"
+                value={joinParts(
+                  joinParts(replacedVehicle?.outDate, replacedVehicle?.outTime),
+                  joinParts(replacedVehicle?.inDate, replacedVehicle?.inTime),
+                )}
+              />
+              <FieldCell
+                en="Replacement vehicle period"
+                ar="فترة مركبة الاستبدال"
+                value={joinParts(
+                  joinParts(pageVehicle.outDate, pageVehicle.outTime),
+                  joinParts(pageVehicle.inDate, pageVehicle.inTime),
+                )}
+                lastRow
+              />
             </View>
           </View>
           <View style={{ flex: 1 }}>
@@ -1777,7 +1864,9 @@ function ConditionAndDamagePage({
               </View>
               <View style={s.inspectMetaCell}>
                 <BiLabel en="Fuel level" ar="مستوى الوقود" />
-                <Text style={s.fieldValue}> </Text>
+                <Text style={s.fieldValue}>
+                  {display(vehicle.fuelIn) ? `${display(vehicle.fuelIn)}%` : ' '}
+                </Text>
               </View>
               <View style={[s.inspectMetaCell, { borderRightWidth: 0 }]}>
                 <BiLabel en="Inspected by" ar="تم الفحص بواسطة" />

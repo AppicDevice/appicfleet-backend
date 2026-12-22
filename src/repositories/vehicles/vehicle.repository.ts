@@ -1,5 +1,7 @@
 import type { FilterQuery, SortOrder } from 'mongoose'
 import {
+  COMPLIANCE_STATES,
+  PHYSICAL_STATUSES,
   VEHICLE_STATUSES,
   type ComplianceState,
   type FinancialStatus,
@@ -112,20 +114,49 @@ const NOT_DELETED: FilterQuery<IVehicle> = { deletedAt: null }
 function toOwnership(value: IVehicleOwnership | null | undefined): IVehicleOwnership | undefined {
   if (!value) return undefined
   const result = omitUndefined({
+    purchasePrice: value.purchasePrice,
+    purchaseDate: value.purchaseDate,
+    supplierName: value.supplierName,
+    acquisitionExpenses: value.acquisitionExpenses,
+    depreciationMethod: value.depreciationMethod,
+    usefulLifeMonths: value.usefulLifeMonths,
+    residualValue: value.residualValue,
+    decliningRatePercent: value.decliningRatePercent,
+    downPayment: value.downPayment,
+    financedAmount: value.financedAmount,
+    financerName: value.financerName,
+    interestRate: value.interestRate,
+    financingStartsOn: value.financingStartsOn,
+    financingEndsOn: value.financingEndsOn,
+    installmentAmount: value.installmentAmount,
+    numberOfInstallments: value.numberOfInstallments,
+    repaymentSchedule: value.repaymentSchedule,
+    outstandingBalance: value.outstandingBalance,
+    installmentPrincipal: value.installmentPrincipal,
+    installmentInterest: value.installmentInterest,
+    financingCurrency: value.financingCurrency,
     investorName: value.investorName,
     investorReference: value.investorReference,
+    investmentAgreement: value.investmentAgreement,
+    ownershipPercentage: value.ownershipPercentage,
+    revenueSharePercent: value.revenueSharePercent,
+    profitDistribution: value.profitDistribution,
+    settlementNotes: value.settlementNotes,
     lenderName: value.lenderName,
+    borrowingAgreement: value.borrowingAgreement,
+    borrowStartsOn: value.borrowStartsOn,
     expectedReturnOn: value.expectedReturnOn,
+    agreedCharges: value.agreedCharges,
+    chargesCurrency: value.chargesCurrency,
+    returnConditions: value.returnConditions,
     lessorName: value.lessorName,
+    leaseAgreement: value.leaseAgreement,
     leaseStartsOn: value.leaseStartsOn,
     leaseEndsOn: value.leaseEndsOn,
     leaseAmount: value.leaseAmount,
     leaseCurrency: value.leaseCurrency,
-    purchasePrice: value.purchasePrice,
-    downPayment: value.downPayment,
-    financedAmount: value.financedAmount,
-    interestRate: value.interestRate,
-    numberOfInstallments: value.numberOfInstallments,
+    securityDeposit: value.securityDeposit,
+    paymentFrequency: value.paymentFrequency,
   })
   return Object.keys(result).length > 0 ? result : undefined
 }
@@ -248,6 +279,8 @@ export type ListVehiclesInput = {
   legalEntityIds?: readonly string[]
   /** Exclude vehicles that are busy in the requested rental window. */
   excludeVehicleIds?: readonly string[]
+  /** When listing a rental window, hide units that cannot be assigned. */
+  rentableOnly?: boolean
   sort: VehicleSortField
   order: 'asc' | 'desc'
 }
@@ -260,6 +293,21 @@ export async function listVehicles(
 
   const filter: FilterQuery<IVehicle> = { organizationId, ...NOT_DELETED }
   if (input.status) filter.status = input.status
+  else if (input.rentableOnly) {
+    filter.status = {
+      $nin: [
+        VEHICLE_STATUSES.INACTIVE,
+        VEHICLE_STATUSES.OUT_OF_SERVICE,
+        VEHICLE_STATUSES.MAINTENANCE,
+        VEHICLE_STATUSES.INSPECTION,
+      ],
+    }
+    filter.physicalStatus = {
+      $nin: [PHYSICAL_STATUSES.DAMAGED, PHYSICAL_STATUSES.NEEDS_PREP, PHYSICAL_STATUSES.IN_INSPECTION],
+    }
+    filter.preparationRequired = { $ne: true }
+    filter.complianceState = { $ne: COMPLIANCE_STATES.EXPIRED }
+  }
   if (input.ownershipType) filter.ownershipType = input.ownershipType
   if (input.complianceState) filter.complianceState = input.complianceState
   if (input.category?.trim()) {

@@ -100,3 +100,18 @@ export function requirePermission(permission: PermissionInput): RequestHandler {
     next()
   }
 }
+
+export function requireAnyPermission(permissions: readonly PermissionInput[]): RequestHandler {
+  return (req, _res, next) => {
+    if (!req.user || !req.access) {
+      next(new AppError('Authentication is required.', 401, ERROR_CODES.UNAUTHENTICATED))
+      return
+    }
+    const access = req.access
+    if (!permissions.some((permission) => hasPermission(access, permission))) {
+      next(new AppError('You do not have permission to do that.', 403, ERROR_CODES.FORBIDDEN))
+      return
+    }
+    next()
+  }
+}

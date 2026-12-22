@@ -8,6 +8,7 @@ import {
   DOCUMENT_STATUSES,
   DOCUMENT_TYPES,
   OWNERSHIP_TYPES,
+  PAYMENT_FREQUENCIES,
   RATE_STATUSES,
   RATE_TYPES,
   VEHICLE_FUEL_TYPES,
@@ -16,7 +17,8 @@ import {
   VEHICLE_TRANSMISSIONS,
 } from '../constants/vehicles.js'
 import { MONEY_REGEX, SIGNED_MONEY_REGEX, isZeroMoney, normalizeMoney } from '../utils/money.js'
-import { validateOwnership } from '../services/vehicles/ownership-rules.js'
+import { DEPRECIATION_METHODS } from '../constants/accounting.js'
+import { coerceLegacyLeasedFinancing, validateOwnership } from '../services/vehicles/ownership-rules.js'
 import {
   AT_LEAST_ONE_FIELD_MESSAGE,
   atLeastOneField,
@@ -202,21 +204,54 @@ const interestRateSchema = z
   .regex(/^\d{1,3}(\.\d{1,4})?$/, 'Use a rate such as 5.5')
   .refine((value) => Number(value) <= 100, 'Interest rate must be at most 100')
 
+const percentSchema = interestRateSchema
+const paymentFrequencyInput = enumInput(Object.values(PAYMENT_FREQUENCIES))
+const depreciationMethodInput = enumInput(Object.values(DEPRECIATION_METHODS))
+
 const ownershipInputSchema = z.object({
+  purchasePrice: moneySchema.optional(),
+  purchaseDate: dateOnlySchema.optional(),
+  supplierName: text(120).optional(),
+  acquisitionExpenses: moneySchema.optional(),
+  depreciationMethod: depreciationMethodInput.optional(),
+  usefulLifeMonths: z.number().int().min(1).max(600).optional(),
+  residualValue: moneySchema.optional(),
+  decliningRatePercent: percentSchema.optional(),
+  downPayment: moneySchema.optional(),
+  financedAmount: moneySchema.optional(),
+  financerName: text(120).optional(),
+  interestRate: interestRateSchema.optional(),
+  financingStartsOn: dateOnlySchema.optional(),
+  financingEndsOn: dateOnlySchema.optional(),
+  installmentAmount: moneySchema.optional(),
+  numberOfInstallments: z.number().int().min(1).max(600).optional(),
+  repaymentSchedule: text(500).optional(),
+  outstandingBalance: moneySchema.optional(),
+  installmentPrincipal: moneySchema.optional(),
+  installmentInterest: moneySchema.optional(),
+  financingCurrency: currencySchema.optional(),
   investorName: text(120).optional(),
   investorReference: text(80).optional(),
+  investmentAgreement: text(120).optional(),
+  ownershipPercentage: percentSchema.optional(),
+  revenueSharePercent: percentSchema.optional(),
+  profitDistribution: text(500).optional(),
+  settlementNotes: text(500).optional(),
   lenderName: text(120).optional(),
+  borrowingAgreement: text(120).optional(),
+  borrowStartsOn: dateOnlySchema.optional(),
   expectedReturnOn: dateOnlySchema.optional(),
+  agreedCharges: moneySchema.optional(),
+  chargesCurrency: currencySchema.optional(),
+  returnConditions: text(500).optional(),
   lessorName: text(120).optional(),
+  leaseAgreement: text(120).optional(),
   leaseStartsOn: dateOnlySchema.optional(),
   leaseEndsOn: dateOnlySchema.optional(),
   leaseAmount: moneySchema.optional(),
   leaseCurrency: currencySchema.optional(),
-  purchasePrice: moneySchema.optional(),
-  downPayment: moneySchema.optional(),
-  financedAmount: moneySchema.optional(),
-  interestRate: interestRateSchema.optional(),
-  numberOfInstallments: z.number().int().min(1).max(600).optional(),
+  securityDeposit: moneySchema.optional(),
+  paymentFrequency: paymentFrequencyInput.optional(),
 })
 
 const complianceCreateSchema = z.object({
@@ -263,10 +298,15 @@ export const createVehicleBodySchema = z
     compliance: complianceCreateSchema.optional(),
   })
   .superRefine((value, ctx) => {
-    const errors = validateOwnership(value.ownershipType, value.ownership)
+    const coerced = coerceLegacyLeasedFinancing(value.ownershipType, value.ownership)
+    const errors = validateOwnership(coerced.type, coerced.ownership)
     for (const [field, message] of Object.entries(errors)) {
       ctx.addIssue({ code: 'custom', message, path: ['ownership', field] })
     }
+  })
+  .transform((value) => {
+    const coerced = coerceLegacyLeasedFinancing(value.ownershipType, value.ownership)
+    return { ...value, ownershipType: coerced.type, ownership: coerced.ownership }
   })
 
 /**

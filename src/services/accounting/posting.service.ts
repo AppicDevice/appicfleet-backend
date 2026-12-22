@@ -184,7 +184,30 @@ export async function createJournalDraft(
 
   if (body.sourceIdempotencyKey) {
     const existing = await findJournalBySourceKey(organizationId, body.sourceIdempotencyKey)
-    if (existing) return detail(existing)
+    if (existing) {
+      // Operational retries may edit the source document before the journal posts.
+      if (options?.trustOperationalCaller && existing.status === JOURNAL_STATUSES.DRAFT) {
+        const refreshedLines = await resolveLines(organizationId, body.branchId, body.lines)
+        const totalDebit = sumDebits(refreshedLines)
+        const totalCredit = sumCredits(refreshedLines)
+        const updated = await persistJournalDraftFields(existing.id, {
+          description: body.description.trim(),
+          accountingDate: body.accountingDate,
+          journalType,
+          totalDebit,
+          totalCredit,
+          updatedBy: ctx.userId,
+        })
+        if (!updated) {
+          const current = await findJournalBySourceKey(organizationId, body.sourceIdempotencyKey)
+          if (current) return detail(current)
+          throw conflict('Journal could not be updated.')
+        }
+        await replaceJournalLines(existing.id, organizationId, refreshedLines)
+        return detail(updated)
+      }
+      return detail(existing)
+    }
   }
 
   if (!(Object.values(JOURNAL_TYPES) as string[]).includes(journalType)) {

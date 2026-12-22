@@ -46,6 +46,7 @@ function mapPlan(doc: LeanDoc) {
     ratePercent: doc.ratePercent ? sid(doc.ratePercent) : undefined,
     fixedAmount: doc.fixedAmount ? sid(doc.fixedAmount) : undefined,
     targetAmount: doc.targetAmount ? sid(doc.targetAmount) : undefined,
+    tierMode: doc.tierMode ? sid(doc.tierMode) : 'WHOLE_AMOUNT',
     tiers: (doc.tiers as Array<{ fromAmount: string; toAmount?: string; ratePercent: string }>) ?? [],
     currency: sid(doc.currency),
     status: sid(doc.status),

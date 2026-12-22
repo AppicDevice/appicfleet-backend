@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { COMMISSION_BASES } from '../../src/constants/hr-finance.js'
+import { COMMISSION_BASES, COMMISSION_TIER_MODES } from '../../src/constants/hr-finance.js'
 import {
   commissionAmount,
   eligibleCollectionAmount,
@@ -53,7 +53,32 @@ describe('HR finance calculations', () => {
     assert.equal(splitAmount('50.00', '40.00'), '20.00')
   })
 
-  it('prepares final settlement net from manual amounts', () => {
+  it('calculates whole-amount and incremental tier commission separately', () => {
+    const tiers = [
+      { fromAmount: '0.00', toAmount: '10000.00', ratePercent: '2.00' },
+      { fromAmount: '10000.00', toAmount: '20000.00', ratePercent: '5.00' },
+    ]
+    assert.equal(
+      commissionAmount({
+        basis: COMMISSION_BASES.TIER,
+        eligibleAmount: '15000.00',
+        tiers,
+        tierMode: COMMISSION_TIER_MODES.WHOLE_AMOUNT,
+      }),
+      '750.00',
+    )
+    assert.equal(
+      commissionAmount({
+        basis: COMMISSION_BASES.TIER,
+        eligibleAmount: '15000.00',
+        tiers,
+        tierMode: COMMISSION_TIER_MODES.INCREMENTAL,
+      }),
+      '450.00',
+    )
+  })
+
+  it('prepares final settlement net from HR-sourced amounts', () => {
     assert.equal(
       settlementNet({
         outstandingSalary: '2000.00',

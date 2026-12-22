@@ -1,8 +1,10 @@
 import {
+  ACCOUNT_ROLES,
   ACCOUNT_STATUSES,
   ACCOUNT_TYPES,
   CHART_ACTIONS,
   DEFAULT_CHART_SEED,
+  type AccountRole,
   type AccountStatus,
   type AccountType,
   type ChartAction,
@@ -11,6 +13,8 @@ import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   countChildAccounts,
   findAccountByCode,
+  findAccountByRole,
+  findMappedAccountId,
   insertAccount,
   listAccounts,
   listAllAccounts,
@@ -356,6 +360,63 @@ export async function seedDefaultChart(
     meta,
   })
   return { created, total: DEFAULT_CHART_SEED.length }
+}
+
+const VAT_ROLE_SEEDS: Array<{ role: AccountRole; code: string }> = [
+  { role: ACCOUNT_ROLES.OUTPUT_VAT, code: '2150' },
+  { role: ACCOUNT_ROLES.INPUT_VAT, code: '1270' },
+]
+
+/**
+ * Invoice posting needs an Output VAT account when the invoice has tax.
+ * Existing charts may pre-date the VAT seed rows, so create and map them on demand.
+ */
+export async function ensureVatAccountsForLegalEntity(
+  organizationId: string,
+  legalEntityId: string,
+  actorUserId: string,
+) {
+  for (const item of VAT_ROLE_SEEDS) {
+    const mapped = await findMappedAccountId(organizationId, legalEntityId, item.role)
+    if (mapped) continue
+    const seed = DEFAULT_CHART_SEED.find((row) => row.role === item.role)
+    if (!seed) continue
+    let account =
+      (await findAccountByRole(organizationId, item.role)) ??
+      (await findAccountByCode(organizationId, seed.code))
+    if (!account) {
+      const parent = seed.parentCode ? await findAccountByCode(organizationId, seed.parentCode) : null
+      try {
+        account = await insertAccount({
+          organizationId,
+          legalEntityId,
+          code: seed.code,
+          name: seed.name,
+          accountType: seed.accountType,
+          normalBalance: normalBalanceForType(seed.accountType),
+          parentAccountId: parent?.id,
+          isSystem: true,
+          systemRole: seed.role,
+          isPostable: true,
+          status: ACCOUNT_STATUSES.ACTIVE,
+          isActive: true,
+          createdBy: actorUserId,
+        })
+      } catch {
+        account =
+          (await findAccountByRole(organizationId, item.role)) ??
+          (await findAccountByCode(organizationId, seed.code))
+      }
+    }
+    if (!account) continue
+    await upsertAccountMapping({
+      organizationId,
+      legalEntityId,
+      role: item.role,
+      accountId: account.id,
+      updatedBy: actorUserId,
+    })
+  }
 }
 
 /**

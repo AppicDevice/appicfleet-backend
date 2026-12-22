@@ -29,6 +29,8 @@ export function toInvoiceResource(invoice: InvoiceRecord) {
     branchId: invoice.branchId,
     customerId: invoice.customerId,
     customerName: invoice.customerDisplayName,
+    customerPhone: invoice.customerPhone,
+    customerTrn: invoice.customerTrn,
     contractId: invoice.contractId,
     currency: invoice.currency,
     documentDate: invoice.documentDate.toISOString(),
@@ -255,6 +257,7 @@ export function toCreditNoteResource(note: CreditNoteRecord) {
     totalAmount: note.totalAmount,
     notes: note.notes,
     postedAt: iso(note.postedAt),
+    accountingJournalId: note.accountingJournalId,
     createdAt: note.createdAt.toISOString(),
     updatedAt: note.updatedAt.toISOString(),
   }
@@ -296,6 +299,7 @@ export function toDebitNoteResource(note: DebitNoteRecord) {
     totalAmount: note.totalAmount,
     notes: note.notes,
     postedAt: iso(note.postedAt),
+    accountingJournalId: note.accountingJournalId,
     createdAt: note.createdAt.toISOString(),
     updatedAt: note.updatedAt.toISOString(),
   }

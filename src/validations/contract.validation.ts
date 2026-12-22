@@ -37,8 +37,9 @@ export const createContractBodySchema = z
     customerId: objectIdSchema.optional(),
     newCustomer: createCustomerBodySchema.optional(),
     vehicleId: objectIdSchema.optional(),
-    ...windowFields,
-    terms: z.string().trim().min(3).max(20000),
+    startsAt: instantSchema.optional(),
+    endsAt: instantSchema.optional(),
+    terms: z.string().trim().max(20000).optional(),
     signerName: optionalText(200),
     driverName: optionalText(200),
     authorizedContactName: optionalText(200),
@@ -48,13 +49,10 @@ export const createContractBodySchema = z
     details: z.record(z.string(), z.unknown()).optional(),
   })
   .superRefine((value, ctx) => {
-    if (!value.customerId && !value.newCustomer) {
-      ctx.addIssue({ code: 'custom', message: 'Choose a customer or provide new customer details', path: ['customerId'] })
-    }
     if (value.customerId && value.newCustomer) {
       ctx.addIssue({ code: 'custom', message: 'Choose either an existing customer or new customer details', path: ['newCustomer'] })
     }
-    if (value.endsAt.getTime() <= value.startsAt.getTime()) {
+    if (value.startsAt && value.endsAt && value.endsAt.getTime() <= value.startsAt.getTime()) {
       ctx.addIssue({ code: 'custom', message: 'Return must be after pickup', path: ['endsAt'] })
     }
   })
@@ -139,7 +137,7 @@ export const extendContractBodySchema = z
     /** D037 — explicit consent; invoices alone must never extend rental. */
     renewalConsent: z.boolean(),
     /** Billing basis for the extension window (defaults to contract.details.rentalPeriod). */
-    rentalPeriod: z.enum(['daily', 'weekly', 'monthly']).optional(),
+    rentalPeriod: z.enum(['daily', 'weekly', 'monthly', 'yearly', 'custom']).optional(),
     /** Required extension unit rate — not taken from the original contract rate. */
     unitAmount: moneySchema,
     /** Same VAT flags as contract create — add 5% on top. */
@@ -222,6 +220,10 @@ export const replaceVehicleBodySchema = z
     /** Temporary replacements: when the original vehicle is expected back. */
     expectedReturnAt: instantSchema.optional(),
     replacementBillingReason: optionalText(500),
+    /** Operational status for the previous vehicle after the swap. */
+    previousVehicleStatus: z
+      .enum(['available', 'reserved', 'maintenance', 'inspection', 'out_of_service'])
+      .optional(),
   })
   .superRefine((value, ctx) => {
     const newKm = value.newMileageKm ?? value.mileageKm
@@ -314,6 +316,18 @@ const inspectionFields = {
   notes: optionalText(2000),
   acknowledged: z.boolean(),
 }
+
+export const restoreOriginalVehicleBodySchema = z.object({
+  occurredAt: instantSchema,
+  originalMileageKm: z.coerce.number().int().min(0).max(5_000_000),
+  originalFuelPercent: z.coerce.number().int().min(0).max(100),
+  replacementMileageKm: z.coerce.number().int().min(0).max(5_000_000),
+  replacementFuelPercent: z.coerce.number().int().min(0).max(100),
+  replacementDamageNotes: optionalText(2000),
+  replacementVehicleStatus: z
+    .enum(['available', 'reserved', 'maintenance', 'inspection', 'out_of_service'])
+    .optional(),
+})
 
 export const handoverBodySchema = z.object(inspectionFields)
 
@@ -468,6 +482,8 @@ const contractAssistantDraftSchema = z.object({
   customerName: optionalText(200),
   customerPhone: optionalText(40),
   customerEmail: optionalText(200),
+  customerVerified: z.boolean().optional(),
+  companyName: optionalText(200),
   vehicleId: optionalDraftObjectId,
   vehiclePlate: optionalText(40),
   vehicleName: optionalText(200),
@@ -476,12 +492,24 @@ const contractAssistantDraftSchema = z.object({
   vehicleYear: optionalText(8),
   vehicleCategory: optionalText(60),
   vehicleColor: optionalText(40),
+  vehicleTransmission: z.enum(['automatic', 'manual']).optional(),
+  vehicleFuelType: z.enum(['petrol', 'diesel', 'hybrid', 'electric']).optional(),
+  vehicleSeatingCapacity: optionalText(4),
+  vehicleVerified: z.boolean().optional(),
   startsAt: z.string().trim().min(1).max(40).optional(),
   endsAt: z.string().trim().min(1).max(40).optional(),
-  dailyRate: moneySchema.optional(),
-  rentalPeriod: z.enum(['daily', 'weekly', 'monthly']).optional(),
+  dailyRate: optionalText(20),
+  rentalPeriod: z.enum(['daily', 'weekly', 'monthly', 'yearly', 'custom']).optional(),
   vatMode: z.enum(['none', 'add', 'included']).optional(),
+  discount: optionalText(20),
+  discountConfirmed: z.boolean().optional(),
   driverName: optionalText(200),
+  driverPhone: optionalText(40),
+  hirerActingAsDriver: z.boolean().optional(),
+  driverConfirmed: z.boolean().optional(),
+  licenseNumber: optionalText(80),
+  licenseIssuedOn: optionalText(20),
+  licenseExpiresOn: optionalText(20),
   notes: optionalText(2000),
   createNewCustomer: z.boolean().optional(),
   createNewVehicle: z.boolean().optional(),
@@ -492,6 +520,24 @@ const contractAssistantDraftSchema = z.object({
   identityIssuedOn: optionalText(20),
   identityExpiresOn: optionalText(20),
   identityIssuePlace: optionalText(100),
+  ocrPending: z
+    .object({
+      kind: z.enum(['identity', 'license']),
+      detectedType: optionalText(40),
+      fullName: optionalText(200),
+      identityDocumentType: z.enum(['emirates_id', 'passport']).optional(),
+      identityNumber: optionalText(80),
+      nationality: optionalText(60),
+      dateOfBirth: optionalText(20),
+      identityIssuedOn: optionalText(20),
+      identityExpiresOn: optionalText(20),
+      identityIssuePlace: optionalText(100),
+      licenseNumber: optionalText(80),
+      licenseIssuedOn: optionalText(20),
+      licenseExpiresOn: optionalText(20),
+    })
+    .optional(),
+  ocrConfirmed: z.boolean().optional(),
   wantAddons: z.boolean().optional(),
   addonsConfirmed: z.boolean().optional(),
   selectedAddons: z
@@ -505,6 +551,12 @@ const contractAssistantDraftSchema = z.object({
     )
     .max(40)
     .optional(),
+  advanceMethod: optionalText(40),
+  advanceType: z.enum(['full', 'custom', 'none']).optional(),
+  advanceAmount: optionalText(20),
+  depositMethod: optionalText(40),
+  depositAmount: optionalText(20),
+  paymentConfirmed: z.boolean().optional(),
 })
 
 export const contractAssistantTurnBodySchema = z.object({
@@ -525,6 +577,7 @@ export const contractAssistantTurnBodySchema = z.object({
 export const contractAssistantCreateBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   signerName: optionalText(200),
+  action: z.enum(['draft', 'review']).optional(),
   draft: contractAssistantDraftSchema,
 })
 
@@ -536,6 +589,7 @@ export type QuoteQuery = z.infer<typeof quoteQuerySchema>
 export type ExtendContractBody = z.infer<typeof extendContractBodySchema>
 export type AmendPricingBody = z.infer<typeof amendPricingBodySchema>
 export type ReplaceVehicleBody = z.infer<typeof replaceVehicleBodySchema>
+export type RestoreOriginalVehicleBody = z.infer<typeof restoreOriginalVehicleBodySchema>
 export type HandoverBody = z.infer<typeof handoverBodySchema>
 export type ReturnBody = z.infer<typeof returnBodySchema>
 export type SignatureBody = z.infer<typeof signatureBodySchema>

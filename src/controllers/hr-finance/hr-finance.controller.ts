@@ -25,6 +25,7 @@ import {
   listSettlementsService,
   lockPayrollInputs,
   postSettlement,
+  previewSettlementService,
   repayRecovery,
   saveCommissionAttribution,
 } from '../../services/hr-finance/hr-finance.service.js'
@@ -124,6 +125,13 @@ export const approveEncashmentHandler = asyncHandler(async (req, res) => {
 export const listSettlementsHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, Record<string, unknown>>>(req)
   sendSuccess(res, 'Final settlements loaded.', await listSettlementsService(requireAccess(req), query))
+})
+
+export const previewSettlementHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<
+    ValidatedRequest<unknown, { organizationId?: string; employeeId: string; payrollAlreadySettled?: boolean }>
+  >(req)
+  sendSuccess(res, 'Final settlement preview loaded.', await previewSettlementService(requireAccess(req), query))
 })
 
 export const createSettlementHandler = asyncHandler(async (req, res) => {

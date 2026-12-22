@@ -16,6 +16,7 @@ import {
   listReplacements,
   type ContractRecord,
 } from '../../repositories/contracts/contract.repository.js'
+import { listAssignmentsForContract } from '../../repositories/vehicles/vehicle-assignment.repository.js'
 import {
   AGREEMENT_HISTORY_REASON_REPLACED,
   buildContractPdfVehicle,
@@ -38,6 +39,13 @@ import { listVehicleDocuments } from '../../repositories/vehicles/vehicle-docume
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
+import {
+  applyProratedRentalFromDetails,
+  partialPeriodPolicyFromFlag,
+  periodFeeForWindow,
+  resolveCustomPeriodDays,
+  resolveRentalPeriod,
+} from '../pricing/rental-pricing.service.js'
 import { getStorage } from '../storage/index.js'
 import { buildInvoicePdfData } from './build-invoice-pdf-data.js'
 import { ContractPdfDocument, type ContractPdfAttachment } from './contract-pdf.js'
@@ -83,16 +91,12 @@ function appendDetailAddonCharges(
     })
   }
 
-  const periodRaw = String(details.rentalPeriod || 'daily').trim().toLowerCase()
-  const period =
-    periodRaw === 'weekly' || periodRaw === 'monthly' ? periodRaw : 'daily'
+  const period = resolveRentalPeriod(details.rentalPeriod)
   const days = Math.max(1, Number(details.rentalDays) || Number(details.rentalUnits) || 1)
-  const units =
-    period === 'weekly'
-      ? Math.max(1, Math.ceil(days / 7))
-      : period === 'monthly'
-        ? Math.max(1, Math.ceil(days / 30))
-        : days
+  const customPeriodDays = resolveCustomPeriodDays(details.customPeriodDays)
+  const policy = partialPeriodPolicyFromFlag(applyProratedRentalFromDetails(details))
+  const windowFee = (fee: string, qty = 1) =>
+    (Number(periodFeeForWindow(fee, days, period, policy, customPeriodDays)) * qty).toFixed(2)
 
   if (!hasKind(/baby\s*seat/i)) {
     const unit = money(details.babySeatFee)
@@ -100,7 +104,7 @@ function appendDetailAddonCharges(
     const total =
       money(details.babySeatCharge) ||
       (unit && (details.babySeats === true || details.babySeats === 'true')
-        ? (Number(unit) * count * units).toFixed(2)
+        ? windowFee(unit, count)
         : undefined)
     if (total) push('Baby Seat', total)
   }
@@ -111,7 +115,7 @@ function appendDetailAddonCharges(
   if (!hasKind(/insurance/i)) {
     const fee = money(details.insuranceFee) || money(details.insurance)
     if (fee && (details.insurance === true || details.insurance === 'true' || fee)) {
-      push('Insurance', (Number(fee) * units).toFixed(2))
+      push('Insurance', windowFee(fee))
     }
   }
   return rows
@@ -393,6 +397,7 @@ export async function generateContractPdfDocument(
     attachmentBundle,
     replacements,
     staffDriverEmployee,
+    assignments,
   ] = await Promise.all([
     listCharges(contract.id),
     listContractDamages(contract.id, contract.organizationId),
@@ -409,6 +414,7 @@ export async function generateContractPdfDocument(
     }),
     listReplacements(contract.id),
     staffDriverIdLooksValid ? findEmployeeById(staffDriverId!) : Promise.resolve(null),
+    listAssignmentsForContract(contract.id, contract.organizationId),
   ])
   const attachments = attachmentBundle.attachments
   const hirerSignatureSrc = attachmentBundle.hirerSignatureSrc
@@ -496,6 +502,8 @@ export async function generateContractPdfDocument(
         textOf(details.driverLicense) ||
         textOf(details.drivingLicense) ||
         textOf(details.custLicenseNumber) ||
+        textOf(details.licenseNumber) ||
+        textOf(details.drvLicenseNumber) ||
         customer?.licenseNumber
   const driverLicenseIssue = useStaffAsDriver
     ? moneyDate(staffDriverEmployee?.dateOfIssue) ||
@@ -566,7 +574,11 @@ export async function generateContractPdfDocument(
   const activeCharges = charges.filter((row) => !row.supersededBy)
   // Rental agreement PDF stays like a normal single-vehicle contract: no replacement adjustment lines.
   const pdfCharges = asReplacementDocument
-    ? activeCharges
+    ? activeCharges.filter(
+        (row) =>
+          String(row.kind) === CHARGE_KINDS.VEHICLE_ADJUSTMENT ||
+          String(row.sourceId ?? '').startsWith('replacement:'),
+      )
     : activeCharges.filter((row) => String(row.kind) !== CHARGE_KINDS.VEHICLE_ADJUSTMENT)
   const chargeTaxTotal = pdfCharges.reduce((sum, row) => {
     const tax = Number(row.taxAmount ?? 0)
@@ -598,6 +610,10 @@ export async function generateContractPdfDocument(
       vehicleReturn && typeof vehicleReturn.mileageKm === 'number'
         ? String(vehicleReturn.mileageKm)
         : textOf(details.kmIn),
+    fuelIn:
+      vehicleReturn && typeof vehicleReturn.fuelPercent === 'number'
+        ? String(vehicleReturn.fuelPercent)
+        : textOf(details.fuelIn),
     givenBy: textOf(details.givenBy) || textOf(details.staffDriverName) || undefined,
     receivedBy: textOf(details.receivedBy) || textOf(details.recBy),
   }
@@ -611,6 +627,7 @@ export async function generateContractPdfDocument(
           contract,
           currentVehicle: vehicle,
           replacements,
+          assignments,
           damages,
           context: vehicleContext,
         })
@@ -720,9 +737,21 @@ export async function generateContractPdfDocument(
         vehicleSections,
         isReplacementDocument: asReplacementDocument,
         // Same document shell as rental; only rental charge blocks are omitted.
-        hideChargesAndTerms: asReplacementDocument,
+        hideChargesAndTerms: false,
         charges: asReplacementDocument
-          ? []
+          ? pdfCharges.map((row) => ({
+              kind: titleCase(toPublicEnum(String(row.kind))) ?? toPublicEnum(String(row.kind)),
+              unitAmount: String(row.unitAmount),
+              totalAmount: String(row.totalAmount),
+              taxAmount: row.taxAmount != null ? String(row.taxAmount) : undefined,
+              currency: String(row.currency),
+              quantityDays: Number(row.quantityDays) || undefined,
+              rateType: row.rateType
+                ? titleCase(toPublicEnum(String(row.rateType)))
+                : undefined,
+              periodStart: moneyDate(row.periodStart instanceof Date ? row.periodStart : undefined),
+              periodEnd: moneyDate(row.periodEnd instanceof Date ? row.periodEnd : undefined),
+            }))
           : appendDetailAddonCharges(
               pdfCharges.map((row) => ({
                 kind: titleCase(toPublicEnum(String(row.kind))) ?? toPublicEnum(String(row.kind)),
@@ -741,7 +770,16 @@ export async function generateContractPdfDocument(
               String(summaryCurrency || contract.currency || 'AED'),
             ),
         chargesSummary: asReplacementDocument
-          ? undefined
+          ? {
+              currency: summaryCurrency,
+              netAmount: chargeNetTotal.toFixed(2),
+              taxAmount: chargeTaxTotal.toFixed(2),
+              grandTotal: chargeGrandTotal.toFixed(2),
+              advanceReceived: '0.00',
+              deposit: '0.00',
+              paidTotal: '0.00',
+              balanceDue: chargeGrandTotal.toFixed(2),
+            }
           : {
               currency: summaryCurrency,
               netAmount,
@@ -827,34 +865,17 @@ export async function generateContractPdfDocument(
   return document
 }
 
-export async function generateInvoicePdfDocument(
-  ctx: AccessContext,
-  contract: ContractRecord,
-  invoice: InvoiceRecord,
-  meta: RequestMeta,
-  options?: { reason?: string },
-) {
-  const organization = await findOrganizationById(contract.organizationId)
+export async function renderInvoicePdfFromSnapshot(invoice: InvoiceRecord): Promise<{
+  bytes: Buffer
+  filename: string
+}> {
+  const organization = await findOrganizationById(invoice.organizationId)
   const { branding, letterheadPdfBytes } = await resolvePdfBranding(
     organization?.name ?? 'Fleet',
     organization?.pdfBranding,
   )
-
-  // Keep rental charge period/amount aligned before invoice PDF uses charge rows.
-  try {
-    const { ensureRentalCharge } = await import('../finance/contract-invoice.service.js')
-    await ensureRentalCharge(contract, ctx.userId)
-  } catch {
-    // Invoice PDF should still render if charge repair fails.
-  }
-
-  const [lines, charges, customer, vehicle, taxConfig, legalEntity] = await Promise.all([
+  const [lines, taxConfig, legalEntity] = await Promise.all([
     listInvoiceLines(invoice.id),
-    listCharges(contract.id),
-    findCustomerById(contract.customerId),
-    contract.currentVehicleId
-      ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
-      : Promise.resolve(null),
     findTaxConfiguration(invoice.organizationId, invoice.legalEntityId),
     findLegalEntityById(invoice.legalEntityId),
   ])
@@ -864,16 +885,10 @@ export async function generateInvoicePdfDocument(
     undefined
   const pdfData = buildInvoicePdfData({
     invoice,
-    contract,
     invoiceLines: lines,
-    charges,
-    customer,
-    vehicle,
     trn,
   })
-  const reason = options?.reason ?? 'updated'
-  const filename = `${invoice.documentNumber ?? contract.contractNumber}-tax-invoice.pdf`
-
+  const filename = `${invoice.documentNumber ?? invoice.contractNumber ?? invoice.id}-tax-invoice.pdf`
   const renderedBytes = await renderPdfToBuffer(
     React.createElement(InvoicePdfDocument, {
       branding,
@@ -883,6 +898,18 @@ export async function generateInvoicePdfDocument(
   const bytes = letterheadPdfBytes
     ? await applyLetterheadPdf(renderedBytes, letterheadPdfBytes)
     : renderedBytes
+  return { bytes, filename }
+}
+
+export async function generateInvoicePdfDocument(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  invoice: InvoiceRecord,
+  meta: RequestMeta,
+  options?: { reason?: string },
+) {
+  const { bytes, filename } = await renderInvoicePdfFromSnapshot(invoice)
+  const reason = options?.reason ?? 'updated'
 
   const document = await replaceGeneratedDocument({
     contractId: contract.id,
@@ -944,49 +971,11 @@ export async function generateExtensionInvoicePdfDocument(
   meta: RequestMeta,
   options?: { reason?: string },
 ) {
-  const organization = await findOrganizationById(contract.organizationId)
-  const { branding, letterheadPdfBytes } = await resolvePdfBranding(
-    organization?.name ?? 'Fleet',
-    organization?.pdfBranding,
-  )
-
-  const [lines, charges, customer, vehicle, taxConfig, legalEntity] = await Promise.all([
-    listInvoiceLines(invoice.id),
-    listCharges(contract.id),
-    findCustomerById(contract.customerId),
-    contract.currentVehicleId
-      ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
-      : Promise.resolve(null),
-    findTaxConfiguration(invoice.organizationId, invoice.legalEntityId),
-    findLegalEntityById(invoice.legalEntityId),
-  ])
-  const trn =
-    (taxConfig?.vatRegistrationNumber ? String(taxConfig.vatRegistrationNumber).trim() : '') ||
-    legalEntity?.taxIdentifier?.trim() ||
-    undefined
-  const pdfData = buildInvoicePdfData({
-    invoice,
-    contract,
-    invoiceLines: lines,
-    charges,
-    customer,
-    vehicle,
-    trn,
-    mode: 'extension',
-  })
+  const rendered = await renderInvoicePdfFromSnapshot(invoice)
+  const bytes = rendered.bytes
   const reason = options?.reason ?? 'extension_invoice'
   // Same tax-invoice layout as the original; distinct file so the final invoice is kept.
   const filename = `${invoice.documentNumber ?? contract.contractNumber}-tax-invoice-extension.pdf`
-
-  const renderedBytes = await renderPdfToBuffer(
-    React.createElement(InvoicePdfDocument, {
-      branding,
-      data: pdfData,
-    }),
-  )
-  const bytes = letterheadPdfBytes
-    ? await applyLetterheadPdf(renderedBytes, letterheadPdfBytes)
-    : renderedBytes
 
   const document = await replaceGeneratedDocument({
     contractId: contract.id,

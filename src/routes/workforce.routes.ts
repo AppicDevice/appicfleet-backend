@@ -44,7 +44,7 @@ import {
   workforceCalendarHandler,
   workforceSummaryHandler,
 } from '../controllers/workforce/workforce.controller.js'
-import { authenticate, requirePermission } from '../middlewares/auth.middleware.js'
+import { authenticate, requireAnyPermission, requirePermission } from '../middlewares/auth.middleware.js'
 import { validate } from '../middlewares/validation.middleware.js'
 import { idParamsSchema } from '../validations/common.validation.js'
 import {
@@ -143,7 +143,7 @@ workforceRouter.post(
 
 workforceRouter.get(
   '/attendance/today',
-  requirePermission(PERMISSIONS.ATTENDANCE_CLOCK),
+  requireAnyPermission([PERMISSIONS.ATTENDANCE_CLOCK, PERMISSIONS.ATTENDANCE_VIEW]),
   validate({ query: workforceSummaryQuerySchema }),
   todayAttendanceHandler,
 )

@@ -1,15 +1,63 @@
 import { createElement } from 'react'
 import { DOC_STATUSES } from '../../constants/finance.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
-import { findCreditNoteById, findInvoiceById, listCreditNoteLines } from '../../repositories/finance/finance.repository.js'
+import {
+  findCreditNoteById,
+  findInvoiceById,
+  listCreditNoteLines,
+  type CreditNoteRecord,
+  type InvoiceRecord,
+} from '../../repositories/finance/finance.repository.js'
 import { findOrganizationById } from '../../repositories/organizations/organization.repository.js'
 import type { AccessContext } from '../../types/access.js'
 import { notFound } from '../../utils/httpErrors.js'
+import { normalizeMoney } from '../../utils/money.js'
 import { assertAnyPermission } from '../authorization/authorization.service.js'
 import { canAccessFinanceRecord } from '../finance/finance-access.js'
-import { InvoicePdfDocument } from './invoice-pdf.js'
+import { InvoicePdfDocument, type InvoicePdfData } from './invoice-pdf.js'
 import { resolvePdfBranding } from './pdf-branding.js'
 import { renderPdfToBuffer } from './render-pdf.js'
+
+export function buildCreditNotePdfData(
+  note: CreditNoteRecord,
+  lines: Array<Record<string, unknown>>,
+  invoice?: InvoiceRecord | null,
+): InvoicePdfData {
+  const rates = [
+    ...new Set(lines.map((line) => normalizeMoney(String(line.taxRatePercent ?? '0.00')))),
+  ]
+  return {
+    documentNumber: note.documentNumber,
+    status: note.status.toLowerCase(),
+    paymentStatus: 'credited',
+    currency: note.currency,
+    documentDate: note.documentDate.toISOString().slice(0, 10),
+    contractNumber: invoice?.contractNumber,
+    vehicleLabel: invoice?.vehicleName,
+    plate: invoice?.vehiclePlate,
+    customerName: note.customerDisplayName,
+    customerPhone: invoice?.customerPhone,
+    customerTrn: invoice?.customerTrn,
+    remarks: `${note.reason}${invoice?.documentNumber ? ` · Original invoice ${invoice.documentNumber}` : ''}`,
+    lines: lines.map((line) => ({
+      description: String(line.description ?? ''),
+      amount: normalizeMoney(String(line.lineSubtotal ?? line.unitPrice ?? '0.00')),
+      discount: normalizeMoney(String(line.discountAmount ?? '0.00')),
+      totalBeforeTax: normalizeMoney(String(line.taxableAmount ?? '0.00')),
+      taxAmount: normalizeMoney(String(line.taxAmount ?? '0.00')),
+      balanceAfterTax: normalizeMoney(String(line.lineTotal ?? '0.00')),
+      taxRatePercent: normalizeMoney(String(line.taxRatePercent ?? '0.00')),
+    })),
+    discountTotal: normalizeMoney(note.discountTotal),
+    taxableAmount: normalizeMoney(note.taxableAmount),
+    taxAmount: normalizeMoney(note.taxAmount),
+    vatRatePercent: rates.length === 1 ? rates[0] : rates.join(' / ') || '0.00',
+    securityDeposit: '0.00',
+    invoiceAmount: normalizeMoney(note.totalAmount),
+    paidAmount: '0.00',
+    balanceAmount: normalizeMoney(note.totalAmount),
+  }
+}
 
 export async function downloadCreditNotePdf(ctx: AccessContext, creditNoteId: string) {
   assertAnyPermission(ctx, [PERMISSIONS.CREDIT_NOTE_VIEW, PERMISSIONS.FINANCIAL_ADJUSTMENT_VIEW])
@@ -27,27 +75,7 @@ export async function downloadCreditNotePdf(ctx: AccessContext, creditNoteId: st
       branding,
       titleEn: 'Tax Credit Note',
       titleAr: 'إشعار دائن ضريبي',
-      data: {
-        documentNumber: note.documentNumber,
-        status: note.status.toLowerCase(),
-        currency: note.currency,
-        documentDate: note.documentDate.toISOString().slice(0, 10),
-        customerName: note.customerDisplayName,
-        remarks: `${note.reason}${invoice?.documentNumber ? ` · Original invoice ${invoice.documentNumber}` : ''}`,
-        lines: lines.map((line) => ({
-          description: String(line.description),
-          amount: String(line.lineSubtotal ?? line.unitPrice),
-          discount: String(line.discountAmount ?? '0.00'),
-          totalBeforeTax: String(line.taxableAmount ?? '0.00'),
-          taxAmount: String(line.taxAmount ?? '0.00'),
-          balanceAfterTax: String(line.lineTotal ?? '0.00'),
-        })),
-        discountTotal: note.discountTotal,
-        securityDeposit: '0.00',
-        invoiceAmount: note.totalAmount,
-        paidAmount: '0.00',
-        balanceAmount: note.totalAmount,
-      },
+      data: buildCreditNotePdfData(note, lines as Array<Record<string, unknown>>, invoice),
     }),
   )
   return {

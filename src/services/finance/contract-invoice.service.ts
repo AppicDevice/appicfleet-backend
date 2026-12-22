@@ -14,6 +14,7 @@ import {
   type ContractRecord,
 } from '../../repositories/contracts/contract.repository.js'
 import {
+  deleteInvoiceLines,
   findInvoiceById,
   findInvoiceLineBySource,
   listInvoices,
@@ -21,12 +22,16 @@ import {
 } from '../../repositories/finance/finance.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
-import { addMoney, compareMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
+import { addMoney, compareMoney, normalizeMoney } from '../../utils/money.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { hasPermission } from '../authorization/authorization.service.js'
-import { periodUnits, type RentalPeriod } from '../contracts/contract-pricing.js'
 import { selectBillableCharges } from '../contracts/contract-rules.js'
-import { createInvoiceDraft, postInvoice, voidInvoice } from './invoice.service.js'
+import { createInvoiceDraft, postInvoice, rebuildDraftInvoiceFromCharges, voidInvoice } from './invoice.service.js'
+import {
+  calculateContractRental,
+  rateTypeForPeriod,
+  rentalDurationDays,
+} from '../pricing/rental-pricing.service.js'
 
 const RECOVERY_CHARGE_KINDS = new Set<string>([
   CHARGE_KINDS.FINE_RECOVERY,
@@ -34,7 +39,7 @@ const RECOVERY_CHARGE_KINDS = new Set<string>([
 ])
 
 function rentalDays(startsAt: Date, endsAt: Date): number {
-  return Math.max(1, Math.ceil((endsAt.getTime() - startsAt.getTime()) / (24 * 60 * 60 * 1000)))
+  return Math.max(1, rentalDurationDays(startsAt, endsAt) || 1)
 }
 
 function vehicleDisplayLabel(contract: ContractRecord, vehicle?: { make?: string; model?: string; year?: number } | null) {
@@ -44,43 +49,34 @@ function vehicleDisplayLabel(contract: ContractRecord, vehicle?: { make?: string
   return contract.currentVehicleName?.trim() || undefined
 }
 
-function resolveRentalPeriod(details: Record<string, unknown>): RentalPeriod {
-  const raw = String(details.rentalPeriod ?? 'daily').toLowerCase()
-  if (raw === 'weekly' || raw === 'monthly') return raw
-  return 'daily'
-}
-
 function resolveRentalChargeAmounts(contract: ContractRecord): {
   unitAmount: string
   quantity: number
   totalAmount: string
-  rateType: 'DAILY' | 'WEEKLY' | 'MONTHLY'
+  rateType: 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM'
 } | null {
   const details = (contract.details ?? {}) as Record<string, unknown>
   const unitAmount = normalizeMoney(String(details.dailyRate ?? details.unitAmount ?? '0'))
   if (unitAmount === '0.00') return null
 
-  const period = resolveRentalPeriod(details)
-  const days = rentalDays(contract.startsAt, contract.endsAt)
-  const quantity = Math.max(1, periodUnits(days, period))
-  const fromRate = multiplyMoney(unitAmount, quantity)
+  const calc = calculateContractRental(details, contract.startsAt, contract.endsAt, '0.00')
   const override =
     typeof details.amountOverride === 'string' ? details.amountOverride.trim() : ''
   const netRaw = details.netAmount != null ? String(details.netAmount).trim() : ''
-  // Prefer rate × units. Ignore amountOverride when it equals package netAmount
+  // Prefer rate × billing units. Ignore amountOverride when it equals package netAmount
   // (that value is rental+addons excl. VAT and must not become the RENTAL charge).
   const overrideAmount = override !== '' ? normalizeMoney(override) : ''
   const netAmount = netRaw !== '' ? normalizeMoney(netRaw) : ''
   const totalAmount =
     overrideAmount && overrideAmount !== '0.00' && overrideAmount !== netAmount
       ? overrideAmount
-      : fromRate
+      : calc.rentalAmount
 
   return {
-    unitAmount,
-    quantity,
+    unitAmount: calc.unitPrice,
+    quantity: Math.max(1, calc.billableQuantity),
     totalAmount,
-    rateType: period.toUpperCase() as 'DAILY' | 'WEEKLY' | 'MONTHLY',
+    rateType: rateTypeForPeriod(calc.billingFrequency),
   }
 }
 
@@ -156,7 +152,12 @@ export async function listUnbilledContractChargeIds(contract: ContractRecord): P
       sourceId: String(row.sourceId),
       supersededBy: row.supersededBy ? String(row.supersededBy) : undefined,
     })),
-  ).filter((charge) => !RECOVERY_CHARGE_KINDS.has(charge.kind.toUpperCase()))
+  ).filter((charge) => {
+    const kind = charge.kind.toUpperCase()
+    if (!RECOVERY_CHARGE_KINDS.has(kind)) return true
+    // Replacement close-out can recover approved toll / Salik on the same contract.
+    return kind === CHARGE_KINDS.TOLL_RECOVERY && String(charge.sourceId).startsWith('replacement:')
+  })
 
   const unbilled: string[] = []
   for (const charge of billable) {
@@ -182,17 +183,52 @@ export async function ensureInvoiceOnContractActivation(
   if (!hasPermission(ctx, PERMISSIONS.INVOICE_CREATE) && !hasPermission(ctx, PERMISSIONS.INVOICE_VIEW)) {
     return { created: false, posted: false, skippedReason: 'missing_invoice_permission' }
   }
+  if (
+    contract.status !== 'ACTIVE' &&
+    contract.status !== 'SUSPENDED' &&
+    contract.status !== 'COMPLETED' &&
+    contract.status !== 'TERMINATED'
+  ) {
+    return { created: false, posted: false, skippedReason: 'contract_not_billable' }
+  }
 
   const existing = await listInvoices({
     organizationId: contract.organizationId,
     contractId: contract.id,
     skip: 0,
-    take: 1,
+    take: 50,
     sort: 'createdAt',
     order: 'asc',
   })
-  if (existing.total > 0) {
-    return { invoiceId: existing.items[0]?.id, created: false, posted: existing.items[0]?.status === DOC_STATUSES.POSTED }
+  const liveExisting = existing.items.filter((row) => row.status !== DOC_STATUSES.VOIDED)
+  if (liveExisting.length > 0) {
+    const current = liveExisting[0]!
+    if (current.status === DOC_STATUSES.DRAFT && hasPermission(ctx, PERMISSIONS.INVOICE_POST)) {
+      try {
+        const posted = await postInvoice(ctx, current.id, meta)
+        return { invoiceId: posted.id, created: false, posted: true }
+      } catch (error) {
+        await recordAuditEvent({
+          action: AUDIT_ACTIONS.INVOICE_POST,
+          entityType: AUDIT_ENTITY_TYPES.INVOICE,
+          entityId: current.id,
+          actorUserId: ctx.userId,
+          organizationId: contract.organizationId,
+          branchId: contract.branchId,
+          metadata: {
+            autoPostFailed: true,
+            error: error instanceof Error ? error.message : 'post_failed',
+            contractId: contract.id,
+          },
+          meta,
+        })
+      }
+    }
+    return {
+      invoiceId: current.id,
+      created: false,
+      posted: current.status === DOC_STATUSES.POSTED,
+    }
   }
 
   await ensureRentalCharge(contract, ctx.userId)
@@ -483,6 +519,9 @@ export async function syncInvoiceOnContractUpdate(
   })
   const invoiceId = existing.items[0]?.id
   if (!invoiceId) return { updated: false }
+  if (existing.items[0]?.status !== DOC_STATUSES.DRAFT) {
+    return { invoiceId, updated: false }
+  }
 
   const vehicle = contract.currentVehicleId ? await findVehicleById(contract.currentVehicleId) : null
   const days = rentalDays(contract.startsAt, contract.endsAt)
@@ -516,6 +555,138 @@ export async function syncInvoiceOnContractUpdate(
   }
 
   return { invoiceId, updated: true }
+}
+
+/**
+ * If activation billed rental only, materialize missing add-on charges and put them on an invoice.
+ * Draft invoices are rebuilt in place. Posted invoices get a supplement for unbilled add-on charges.
+ */
+export async function repairMissingContractAddonInvoice(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  meta: RequestMeta,
+): Promise<void> {
+  if (
+    contract.status !== 'ACTIVE' &&
+    contract.status !== 'SUSPENDED' &&
+    contract.status !== 'COMPLETED' &&
+    contract.status !== 'TERMINATED'
+  ) {
+    return
+  }
+
+  const { syncContractProtectionCharges } = await import('../contracts/contract-charges.service.js')
+  await syncContractProtectionCharges(contract, ctx.userId)
+  await ensureRentalCharge(contract, ctx.userId)
+
+  const page = await listInvoices({
+    organizationId: contract.organizationId,
+    contractId: contract.id,
+    skip: 0,
+    take: 50,
+    sort: 'createdAt',
+    order: 'asc',
+  })
+  const live = page.items.filter((row) => row.status !== DOC_STATUSES.VOIDED)
+  if (live.length === 0) return
+
+  const charges = (await listCharges(contract.id)).filter((row) => !row.supersededBy)
+  const unbilled = await listUnbilledContractChargeIds(contract)
+  const unbilledAddons = unbilled.filter((id) => {
+    const charge = charges.find((row) => String(row._id) === id)
+    const kind = String(charge?.kind ?? '').toUpperCase()
+    return kind === CHARGE_KINDS.ADDON || kind === CHARGE_KINDS.PROTECTION
+  })
+
+  const primary = live[0]
+  if (!primary) return
+
+  if (
+    primary.status === DOC_STATUSES.DRAFT &&
+    unbilled.length > 0 &&
+    hasPermission(ctx, PERMISSIONS.INVOICE_EDIT)
+  ) {
+    const chargeIds = charges.map((row) => String(row._id))
+    if (chargeIds.length === 0) return
+    await rebuildDraftInvoiceFromCharges(ctx, primary.id, chargeIds, meta)
+  }
+
+  const afterCharges = await findInvoiceById(primary.id)
+  if (afterCharges?.status === DOC_STATUSES.DRAFT && hasPermission(ctx, PERMISSIONS.INVOICE_POST)) {
+    try {
+      await postInvoice(ctx, afterCharges.id, meta)
+      try {
+        const posted = await findInvoiceById(afterCharges.id)
+        if (posted) {
+          const { generateInvoicePdfDocument } = await import('../pdf/operational-documents.service.js')
+          await generateInvoicePdfDocument(ctx, contract, posted, meta, { reason: 'invoice_posted' })
+        }
+      } catch {
+        // Repair must not fail because PDF regeneration failed.
+      }
+    } catch (error) {
+      await recordAuditEvent({
+        action: AUDIT_ACTIONS.INVOICE_POST,
+        entityType: AUDIT_ENTITY_TYPES.INVOICE,
+        entityId: afterCharges.id,
+        actorUserId: ctx.userId,
+        organizationId: contract.organizationId,
+        branchId: contract.branchId,
+        metadata: {
+          autoPostFailed: true,
+          error: error instanceof Error ? error.message : 'post_failed',
+          contractId: contract.id,
+        },
+        meta,
+      })
+    }
+    return
+  }
+
+  if (unbilledAddons.length === 0) return
+
+  const unpaidPosted =
+    primary.status === DOC_STATUSES.POSTED &&
+    live.length === 1 &&
+    compareMoney(normalizeMoney(primary.outstandingAmount), normalizeMoney(primary.totalAmount)) === 0 &&
+    compareMoney(normalizeMoney(primary.paidAmount ?? '0.00'), '0.00') === 0
+  if (
+    unpaidPosted &&
+    hasPermission(ctx, PERMISSIONS.INVOICE_VOID) &&
+    hasPermission(ctx, PERMISSIONS.INVOICE_CREATE)
+  ) {
+    await voidInvoice(ctx, primary.id, 'Reissue invoice with contract add-on charges', meta)
+    await deleteInvoiceLines(primary.id)
+    const reissued = await ensureInvoiceOnContractActivation(ctx, contract, meta)
+    if (reissued.invoiceId) {
+      try {
+        const invoice = await findInvoiceById(reissued.invoiceId)
+        if (invoice) {
+          const { generateInvoicePdfDocument } = await import('../pdf/operational-documents.service.js')
+          await generateInvoicePdfDocument(ctx, contract, invoice, meta, { reason: 'addon_charges_repaired' })
+        }
+      } catch {
+        // Repair must not fail because PDF regeneration failed.
+      }
+    }
+    return
+  }
+
+  const supplement = await ensureSupplementalInvoiceForContract(ctx, contract, meta, {
+    reason: 'unbilled contract add-ons',
+    chargeIds: unbilledAddons,
+  })
+  if (!supplement.invoiceId) return
+  try {
+    const invoice = await findInvoiceById(supplement.invoiceId)
+    if (!invoice) return
+    const { generateExtensionInvoicePdfDocument } = await import('../pdf/operational-documents.service.js')
+    await generateExtensionInvoicePdfDocument(ctx, contract, invoice, meta, {
+      reason: 'addon_charges_repaired',
+    })
+  } catch {
+    // Repair must not fail because PDF generation failed.
+  }
 }
 
 void DEFAULT_TAX_RATE

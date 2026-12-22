@@ -426,7 +426,12 @@ export async function getProfile(
     status: account.status.toLowerCase(),
     lastLoginAt: account.lastLoginAt ? account.lastLoginAt.toISOString() : null,
     organization: organization
-      ? { id: organization.id, name: organization.name, code: organization.code }
+      ? {
+          id: organization.id,
+          name: organization.name,
+          code: organization.code,
+          applyProratedRental: organization.applyProratedRental === true,
+        }
       : null,
     branches,
   }

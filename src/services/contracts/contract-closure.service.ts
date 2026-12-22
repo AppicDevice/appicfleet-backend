@@ -290,6 +290,13 @@ export async function issueFinalStatement(ctx: AccessContext, id: string, meta: 
     throw invalidField('return', 'Record return (or complete operationally) before a final statement.')
   }
 
+  try {
+    const { ensureRentalCharge } = await import('../finance/contract-invoice.service.js')
+    await ensureRentalCharge(contract, ctx.userId)
+  } catch {
+    // Settlement still uses stored charges if rental repair cannot run.
+  }
+
   const charges = await listCharges(contract.id)
   const mapped = charges.map((row) => {
     const doc = row as {

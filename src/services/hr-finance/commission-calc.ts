@@ -1,6 +1,8 @@
 import {
   COMMISSION_BASES,
+  COMMISSION_TIER_MODES,
   type CommissionBasis,
+  type CommissionTierMode,
 } from '../../constants/hr-finance.js'
 import {
   addMoney,
@@ -64,6 +66,7 @@ export function commissionAmount(input: {
   fixedAmount?: string
   targetAmount?: string
   tiers?: CommissionTier[]
+  tierMode?: CommissionTierMode
   contractCount?: number
 }): string {
   const eligible = normalizeMoney(input.eligibleAmount)
@@ -78,7 +81,25 @@ export function commissionAmount(input: {
     return percentOfMoney(eligible, normalizeMoney(input.ratePercent ?? '0.00'))
   }
   if (input.basis === COMMISSION_BASES.TIER) {
-    const tier = (input.tiers ?? []).find((row) => {
+    const tiers = [...(input.tiers ?? [])].sort((left, right) =>
+      compareMoney(normalizeMoney(left.fromAmount), normalizeMoney(right.fromAmount)),
+    )
+    if (input.tierMode === COMMISSION_TIER_MODES.INCREMENTAL) {
+      return tiers.reduce((sum, row) => {
+        const from = normalizeMoney(row.fromAmount)
+        const cap = row.toAmount
+          ? (compareMoney(eligible, normalizeMoney(row.toAmount)) < 0
+              ? eligible
+              : normalizeMoney(row.toAmount))
+          : eligible
+        if (compareMoney(cap, from) < 0) return sum
+        const slice =
+          compareMoney(from, '0.00') === 0 ? cap : subtractMoney(cap, from)
+        if (compareMoney(slice, '0.00') <= 0) return sum
+        return addMoney(sum, percentOfMoney(slice, normalizeMoney(row.ratePercent)))
+      }, '0.00')
+    }
+    const tier = tiers.find((row) => {
       const fromOk = compareMoney(eligible, normalizeMoney(row.fromAmount)) >= 0
       const toOk = !row.toAmount || compareMoney(eligible, normalizeMoney(row.toAmount)) <= 0
       return fromOk && toOk

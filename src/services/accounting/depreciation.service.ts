@@ -10,6 +10,8 @@ import {
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 import { findMappedAccountId } from '../../repositories/accounting/accounting.repository.js'
+import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
+import { assertVehicleCanBeDepreciated } from '../vehicles/ownership-links.js'
 import {
   findDepreciationRun,
   findFixedAssetById,
@@ -177,6 +179,11 @@ export async function createFixedAsset(
   const residual = normalizeMoney(body.residualValue)
   if (compareMoney(residual, cost) > 0) {
     throw invalidField('residualValue', 'Residual cannot exceed cost.')
+  }
+  if (body.vehicleId) {
+    const vehicle = await findVehicleById(body.vehicleId)
+    if (!vehicle || vehicle.organizationId !== organizationId) throw notFound('Vehicle was not found.')
+    await assertVehicleCanBeDepreciated(vehicle)
   }
 
   const asset = await insertFixedAsset({

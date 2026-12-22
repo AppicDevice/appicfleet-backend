@@ -19,12 +19,15 @@ export type InvoicePdfLine = {
   totalBeforeTax: string
   taxAmount: string
   balanceAfterTax: string
+  taxRatePercent?: string
+  pricingMode?: string
 }
 
 export type InvoicePdfData = {
   trn?: string
   documentNumber?: string
   status: string
+  paymentStatus?: string
   currency: string
   documentDate: string
   dueDate?: string
@@ -40,6 +43,9 @@ export type InvoicePdfData = {
   remarks?: string
   lines: InvoicePdfLine[]
   discountTotal: string
+  taxableAmount?: string
+  taxAmount?: string
+  vatRatePercent?: string
   securityDeposit: string
   invoiceAmount: string
   paidAmount: string
@@ -345,10 +351,13 @@ function display(value?: string) {
 }
 
 function formatMoney(value?: string): string {
-  const raw = (value ?? '0.00').replace(/,/g, '')
-  const num = Number(raw)
-  if (!Number.isFinite(num)) return value || '0.00'
-  return num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const raw = (value ?? '0.00').replace(/,/g, '').trim()
+  const negative = raw.startsWith('-')
+  const unsigned = negative ? raw.slice(1) : raw
+  if (!/^\d+(\.\d+)?$/.test(unsigned)) return value || '0.00'
+  const [whole = '0', fraction = ''] = unsigned.split('.')
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `${negative ? '-' : ''}${grouped}.${(fraction + '00').slice(0, 2)}`
 }
 
 function moneyWithCurrency(currency: string | undefined, value?: string) {
@@ -492,7 +501,7 @@ export function InvoicePdfDocument({
 
   return (
     <Document>
-      <Page size="A4" style={invoicePageStyle(branding)} wrap={false}>
+      <Page size="A4" style={invoicePageStyle(branding)} wrap>
         <PdfHeader branding={branding} />
         <View style={contentStyle(branding)}>
           <View style={s.titleRow}>
@@ -520,6 +529,7 @@ export function InvoicePdfDocument({
                 <FieldCell en="Invoice date" ar="تاريخ الفاتورة" value={data.documentDate} />
                 <FieldCell en="Due date" ar="تاريخ الاستحقاق" value={data.dueDate} />
                 <FieldCell en="Status" ar="الحالة" value={data.status} />
+                <FieldCell en="Payment" ar="الدفع" value={data.paymentStatus} />
                 <FieldCell en="Currency" ar="العملة" value={currency} lastRow />
               </View>
             </View>
@@ -567,8 +577,10 @@ export function InvoicePdfDocument({
                 <Text style={[s.tableHeadAr, s.cellRight]}>قبل الضريبة</Text>
               </View>
               <View style={[s.tableHeadCell, s.colTax]}>
-                <Text style={[s.tableHeadEn, s.cellRight]}>Tax 5%</Text>
-                <Text style={[s.tableHeadAr, s.cellRight]}>ضريبة ٪٥</Text>
+                <Text style={[s.tableHeadEn, s.cellRight]}>
+                  Tax{data.vatRatePercent ? ` ${data.vatRatePercent}%` : ''}
+                </Text>
+                <Text style={[s.tableHeadAr, s.cellRight]}>الضريبة</Text>
               </View>
               <View style={[s.tableHeadCell, s.colBalance]}>
                 <Text style={[s.tableHeadEn, s.cellRight]}>After tax</Text>
@@ -638,9 +650,14 @@ export function InvoicePdfDocument({
                 value={moneyWithCurrency(currency, data.discountTotal)}
               />
               <SummaryRow
-                labelEn="Security deposit"
-                labelAr="الوديعة"
-                value={moneyWithCurrency(currency, data.securityDeposit)}
+                labelEn="Taxable amount"
+                labelAr="المبلغ الخاضع للضريبة"
+                value={moneyWithCurrency(currency, data.taxableAmount)}
+              />
+              <SummaryRow
+                labelEn={`VAT${data.vatRatePercent ? ` ${data.vatRatePercent}%` : ''}`}
+                labelAr="ضريبة القيمة المضافة"
+                value={moneyWithCurrency(currency, data.taxAmount)}
               />
               <SummaryRow
                 labelEn="Invoice amount"
@@ -653,7 +670,12 @@ export function InvoicePdfDocument({
                 value={moneyWithCurrency(currency, data.paidAmount)}
               />
               <SummaryRow
-                labelEn="Balance"
+                labelEn="Payment status"
+                labelAr="حالة الدفع"
+                value={data.paymentStatus || '—'}
+              />
+              <SummaryRow
+                labelEn="Outstanding"
                 labelAr="الرصيد"
                 value={moneyWithCurrency(currency, data.balanceAmount)}
                 strong

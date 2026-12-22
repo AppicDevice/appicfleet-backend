@@ -13,6 +13,7 @@ import { conflict, invalidField } from '../../utils/httpErrors.js'
 import { assertPermission, hasPermission } from '../authorization/authorization.service.js'
 import { createJournalDraft, postJournal, type JournalLineBody } from './posting.service.js'
 import { resolveAccountingOrganization } from './accounting-access.js'
+import { ensureVatAccountsForLegalEntity } from './account.service.js'
 
 export type OperationalSourceModule = 'finance' | 'charges' | 'procurement'
 
@@ -93,6 +94,9 @@ async function buildLines(
     const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_REVENUE)
     const vatAccount = await optionalMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.OUTPUT_VAT)
     const { taxAmount, taxableAmount } = taxParts(amount, body)
+    if (compareMoney(taxAmount, '0.00') > 0 && !vatAccount) {
+      throw conflict('Account mapping for role output_vat is not configured.')
+    }
     const split = Boolean(vatAccount) && compareMoney(taxAmount, '0.00') > 0
     return {
       journalType: JOURNAL_TYPES.SALES,
@@ -135,6 +139,9 @@ async function buildLines(
     const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_REVENUE)
     const vatAccount = await optionalMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.OUTPUT_VAT)
     const { taxAmount, taxableAmount } = taxParts(amount, body)
+    if (compareMoney(taxAmount, '0.00') > 0 && !vatAccount) {
+      throw conflict('Account mapping for role output_vat is not configured.')
+    }
     const split = Boolean(vatAccount) && compareMoney(taxAmount, '0.00') > 0
     return {
       journalType: JOURNAL_TYPES.SALES,
@@ -412,6 +419,12 @@ export async function postFromOperationalSource(
   const organizationId = resolveAccountingOrganization(ctx, body.organizationId)
   const amount = normalizeMoney(body.amount)
   const sourceType = body.sourceType.toUpperCase()
+  if (
+    body.sourceModule === 'finance' &&
+    (sourceType === 'INVOICE' || sourceType === 'DEBIT_NOTE' || sourceType === 'CREDIT_NOTE')
+  ) {
+    await ensureVatAccountsForLegalEntity(organizationId, body.legalEntityId, ctx.userId)
+  }
   const { journalType, lines } = await buildLines(organizationId, body, amount)
 
   const draft = await createJournalDraft(
@@ -434,16 +447,26 @@ export async function postFromOperationalSource(
     options?.trustOperationalCaller ? { trustOperationalCaller: true } : undefined,
   )
 
-  if (String(draft.status).toUpperCase() === JOURNAL_STATUSES.POSTED) {
-    return draft
-  }
+  const posted =
+    String(draft.status).toUpperCase() === JOURNAL_STATUSES.POSTED
+      ? draft
+      : await postJournal(
+          ctx,
+          draft.id,
+          meta,
+          options?.trustOperationalCaller
+            ? { bypassSensitivityGate: true, trustOperationalCaller: true }
+            : undefined,
+        )
 
-  return postJournal(
-    ctx,
-    draft.id,
-    meta,
-    options?.trustOperationalCaller
-      ? { bypassSensitivityGate: true, trustOperationalCaller: true }
-      : undefined,
-  )
+  if (options?.trustOperationalCaller && String(posted.status).toUpperCase() !== JOURNAL_STATUSES.POSTED) {
+    throw conflict('Accounting journal was not posted.')
+  }
+  if (
+    String(posted.status).toUpperCase() === JOURNAL_STATUSES.POSTED &&
+    compareMoney(normalizeMoney(String(posted.totalDebit)), amount) !== 0
+  ) {
+    throw conflict('Existing ledger journal amount does not match this document. The document was not posted.')
+  }
+  return posted
 }

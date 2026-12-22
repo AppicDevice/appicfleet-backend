@@ -58,6 +58,7 @@ export type ContractPdfVehicleContext = {
   inAt?: Date | string | null
   kmOut?: string
   kmIn?: string
+  fuelIn?: string
   givenBy?: string
   receivedBy?: string
 }
@@ -89,31 +90,60 @@ export function buildContractPdfVehicle(
     inDate: moneyDate(context.inAt),
     inTime: moneyTime(context.inAt),
     kmIn: context.kmIn,
+    fuelIn: context.fuelIn,
     receivedBy: context.receivedBy,
   }
 }
 
 type ReplacementLean = {
   previousVehicleId?: { toString(): string } | string
+  replacementVehicleId?: { toString(): string } | string
+  previousAssignmentId?: { toString(): string } | string
+  replacementAssignmentId?: { toString(): string } | string
   previousPlate?: string
   replacementPlate?: string
+  occurredAt?: Date | string
+  previousMileageKm?: number
+  previousFuelPercent?: number
+  newMileageKm?: number
+  mileageKm?: number
+  newFuelPercent?: number
+  previousDamageNotes?: string
+}
+
+type AssignmentLean = {
+  id: string
+  vehicleId: string
+  startsAt: Date
+  endsAt: Date
+  assignmentType?: string
+  kmOut?: number
+  kmIn?: number
+  fuelOut?: number
+  fuelIn?: number
+}
+
+function asDate(value?: Date | string | null): Date | undefined {
+  if (!value) return undefined
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? undefined : date
 }
 
 /**
- * Builds the dual-vehicle blocks for a replacement PDF:
- * only the latest replaced vehicle + the current vehicle (never older history).
+ * Builds the dual-vehicle blocks for a replacement PDF using each assignment's
+ * actual window, KM, and fuel — never the original contract dates for both cars.
  */
 export async function buildReplacementVehicleSections(input: {
   contract: ContractRecord
   currentVehicle: VehicleRecord | null
   replacements: readonly ReplacementLean[]
+  assignments?: readonly AssignmentLean[]
   damages: readonly ContractDamageRecord[]
   context: ContractPdfVehicleContext
 }): Promise<ContractPdfVehicleSection[]> {
   const { contract, currentVehicle, replacements, damages, context } = input
   if (replacements.length === 0) return []
 
-  // Always the most recent swap only — ignore earlier replacements.
   const latest = replacements[replacements.length - 1]!
   const previousId = String(latest.previousVehicleId ?? '')
   const previous = previousId
@@ -123,22 +153,80 @@ export async function buildReplacementVehicleSections(input: {
     ? damages.filter((damage) => damage.vehicleId === previousId).map(mapContractPdfDamage)
     : []
 
-  const currentId = contract.currentVehicleId
+  const currentId = String(latest.replacementVehicleId ?? contract.currentVehicleId ?? '')
+  const replacementVehicle =
+    currentVehicle && currentVehicle.id === currentId
+      ? currentVehicle
+      : currentId
+        ? await findVehicleById(currentId, { includeDeleted: true })
+        : currentVehicle
   const currentDamages = damages
     .filter((damage) => !damage.vehicleId || damage.vehicleId === currentId)
     .map(mapContractPdfDamage)
 
   const previousPlate = String(latest.previousPlate || previous?.plateNumber || '—')
   const currentPlate = String(
-    currentVehicle?.plateNumber ?? contract.currentPlate ?? '—',
+    replacementVehicle?.plateNumber ?? latest.replacementPlate ?? contract.currentPlate ?? '—',
   )
+  const assignments = input.assignments ?? []
+  const custody = (vehicleId: string) =>
+    assignments.filter((row) => row.vehicleId === vehicleId && row.assignmentType !== 'HOLD')
+  const previousAssignment =
+    assignments.find((row) => row.id === String(latest.previousAssignmentId ?? '')) ??
+    custody(previousId).at(-1)
+  const currentAssignment =
+    assignments.find((row) => row.id === String(latest.replacementAssignmentId ?? '')) ??
+    custody(currentId).at(-1)
+  const occurredAt = asDate(latest.occurredAt) ?? previousAssignment?.endsAt ?? context.inAt
+
+  const previousContext: ContractPdfVehicleContext = {
+    ...context,
+    outAt: previousAssignment?.startsAt ?? context.outAt,
+    inAt: previousAssignment?.endsAt ?? occurredAt,
+    kmOut:
+      previousAssignment?.kmOut != null ? String(previousAssignment.kmOut) : context.kmOut,
+    kmIn:
+      previousAssignment?.kmIn != null
+        ? String(previousAssignment.kmIn)
+        : latest.previousMileageKm != null
+          ? String(latest.previousMileageKm)
+          : context.kmIn,
+    fuelPercent:
+      previousAssignment?.fuelOut != null ? String(previousAssignment.fuelOut) : context.fuelPercent,
+    fuelIn:
+      previousAssignment?.fuelIn != null
+        ? String(previousAssignment.fuelIn)
+        : latest.previousFuelPercent != null
+          ? String(latest.previousFuelPercent)
+          : undefined,
+  }
+  const replacementKmOut = latest.newMileageKm ?? latest.mileageKm
+  const currentContext: ContractPdfVehicleContext = {
+    ...context,
+    outAt: currentAssignment?.startsAt ?? occurredAt ?? context.outAt,
+    inAt: currentAssignment?.endsAt ?? context.inAt,
+    kmOut:
+      currentAssignment?.kmOut != null
+        ? String(currentAssignment.kmOut)
+        : replacementKmOut != null
+          ? String(replacementKmOut)
+          : undefined,
+    kmIn: currentAssignment?.kmIn != null ? String(currentAssignment.kmIn) : undefined,
+    fuelPercent:
+      currentAssignment?.fuelOut != null
+        ? String(currentAssignment.fuelOut)
+        : latest.newFuelPercent != null
+          ? String(latest.newFuelPercent)
+          : undefined,
+    fuelIn: currentAssignment?.fuelIn != null ? String(currentAssignment.fuelIn) : undefined,
+  }
 
   return [
     {
       title: `Replaced vehicle · ${previousPlate}`,
       titleEn: `Replaced vehicle · ${previousPlate}`,
       titleAr: `المركبة المستبدلة · ${previousPlate}`,
-      vehicle: buildContractPdfVehicle(previous, context, {
+      vehicle: buildContractPdfVehicle(previous, previousContext, {
         plate: previousPlate,
         name: previous ? `${previous.make} ${previous.model}` : undefined,
       }),
@@ -148,10 +236,10 @@ export async function buildReplacementVehicleSections(input: {
       title: `Current vehicle · ${currentPlate}`,
       titleEn: `Replacement vehicle · ${currentPlate}`,
       titleAr: `مركبة الاستبدال · ${currentPlate}`,
-      vehicle: buildContractPdfVehicle(currentVehicle, context, {
-        plate: contract.currentPlate,
-        name: contract.currentVehicleName,
-        vin: contract.currentVin,
+      vehicle: buildContractPdfVehicle(replacementVehicle, currentContext, {
+        plate: currentPlate,
+        name: replacementVehicle ? `${replacementVehicle.make} ${replacementVehicle.model}` : contract.currentVehicleName,
+        vin: replacementVehicle?.vin ?? contract.currentVin,
       }),
       damages: currentDamages,
     },

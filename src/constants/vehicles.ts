@@ -38,11 +38,21 @@ export type VehicleFuelType = (typeof VEHICLE_FUEL_TYPES)[keyof typeof VEHICLE_F
 
 export const OWNERSHIP_TYPES = {
   COMPANY: 'COMPANY',
-  INVESTOR: 'INVESTOR',
-  BORROWED: 'BORROWED',
+  FINANCED: 'FINANCED',
   LEASED: 'LEASED',
+  BORROWED: 'BORROWED',
+  INVESTOR: 'INVESTOR',
 } as const
 export type OwnershipType = (typeof OWNERSHIP_TYPES)[keyof typeof OWNERSHIP_TYPES]
+
+/** Lease / borrowing / financing payment cadence. Stored UPPERCASE. */
+export const PAYMENT_FREQUENCIES = {
+  WEEKLY: 'WEEKLY',
+  MONTHLY: 'MONTHLY',
+  QUARTERLY: 'QUARTERLY',
+  YEARLY: 'YEARLY',
+} as const
+export type PaymentFrequency = (typeof PAYMENT_FREQUENCIES)[keyof typeof PAYMENT_FREQUENCIES]
 
 export const DOCUMENT_TYPES = {
   REGISTRATION: 'REGISTRATION',
@@ -77,6 +87,7 @@ export type RateStatus = (typeof RATE_STATUSES)[keyof typeof RATE_STATUSES]
 export const ASSIGNMENT_STATUSES = {
   ACTIVE: 'ACTIVE',
   RELEASED: 'RELEASED',
+  SUSPENDED: 'SUSPENDED',
 } as const
 export type AssignmentStatus = (typeof ASSIGNMENT_STATUSES)[keyof typeof ASSIGNMENT_STATUSES]
 
@@ -140,6 +151,16 @@ export type PriceRuleStatus = (typeof PRICE_RULE_STATUSES)[keyof typeof PRICE_RU
 
 /** GPS freshness window (D029). Positions older than this are labeled stale. */
 export const GPS_STALE_AFTER_MS = 15 * 60 * 1000
+
+/** Fleet calendar and availability use the UAE branch clock unless a branch names another zone. */
+export const FLEET_DEFAULT_TIMEZONE = 'Asia/Dubai'
+
+/**
+ * Cleaning and turnaround after a return. The next pickup may start only at or after
+ * the previous return plus this buffer. Touching the return instant is not enough.
+ */
+export const TURNAROUND_BUFFER_MINUTES = 60
+export const TURNAROUND_BUFFER_MS = TURNAROUND_BUFFER_MINUTES * 60 * 1000
 
 /** Sort keys accepted by the vehicle list (closed whitelist). */
 export const VEHICLE_SORT_FIELDS = ['plateNumber', 'make', 'year', 'status', 'createdAt'] as const

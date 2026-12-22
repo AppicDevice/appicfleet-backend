@@ -180,6 +180,9 @@ export function toExpenseResource(expense: ExpenseRecord) {
     vendorName: expense.vendorName,
     vehicleId: expense.vehicleId,
     vehiclePlate: expense.vehiclePlate,
+    vehicleOwnershipType: expense.vehicleOwnershipType
+      ? expense.vehicleOwnershipType.toLowerCase()
+      : undefined,
     contractId: expense.contractId,
     expenseByEmployeeId: expense.expenseByEmployeeId,
     expenseByName: expense.expenseByName,

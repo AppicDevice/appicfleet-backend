@@ -13,9 +13,7 @@ import { BookingIdempotency } from '../../models/booking-idempotency.model.js'
 import { BookingIntakeEvent } from '../../models/booking-intake-event.model.js'
 import { BookingStatusEvent } from '../../models/booking-status-event.model.js'
 import { Vehicle } from '../../models/vehicle.model.js'
-import { VehicleAssignment } from '../../models/vehicle-assignment.model.js'
 import { Customer } from '../../models/customer.model.js'
-import { ASSIGNMENT_STATUSES } from '../../constants/vehicles.js'
 import { escapeRegex, toObjectId, toObjectIds } from '../object-id.js'
 
 export type BookingPricing = {
@@ -495,19 +493,8 @@ export async function findOverlappingAssignmentVehicleIds(
   startsAt: Date,
   endsAt: Date,
 ): Promise<Set<string>> {
-  const orgId = toObjectId(organizationId)
-  const ids = toObjectIds(vehicleIds)
-  if (!orgId || ids.length === 0) return new Set()
-  const docs = await VehicleAssignment.find({
-    organizationId: orgId,
-    vehicleId: { $in: ids },
-    status: ASSIGNMENT_STATUSES.ACTIVE,
-    startsAt: { $lt: endsAt },
-    endsAt: { $gt: startsAt },
-  })
-    .select('vehicleId')
-    .lean()
-  return new Set(docs.map((doc) => doc.vehicleId.toString()))
+  const { findUnavailableVehicleIds } = await import('../../services/vehicles/vehicle-availability.service.js')
+  return new Set(await findUnavailableVehicleIds(organizationId, startsAt, endsAt, vehicleIds))
 }
 
 export type ClaimResult =

@@ -19,6 +19,8 @@ const invoiceSchema = new Schema(
     documentNumber: { type: String, trim: true, maxlength: 32 },
     customerId: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
     customerDisplayName: { type: String, required: true, trim: true, maxlength: 200 },
+    customerPhone: { type: String, trim: true, maxlength: 40 },
+    customerTrn: { type: String, trim: true, maxlength: 40 },
     contractId: { type: Schema.Types.ObjectId, ref: 'Contract' },
     currency: { type: String, required: true, trim: true, uppercase: true, maxlength: 3 },
     documentDate: { type: Date, required: true },
@@ -265,6 +267,7 @@ const debitNoteSchema = new Schema(
     postedAt: { type: Date },
     voidedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     voidedAt: { type: Date },
+    accountingJournalId: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
   },
   { timestamps: true, collection: 'debit_notes' },
 )

@@ -15,27 +15,59 @@ import type {
 } from '../constants/vehicles.js'
 
 export interface IVehicleOwnership {
+  /** COMPANY / FINANCED */
+  purchasePrice?: string
+  purchaseDate?: Date
+  supplierName?: string
+  acquisitionExpenses?: string
+  depreciationMethod?: string
+  usefulLifeMonths?: number
+  residualValue?: string
+  decliningRatePercent?: string
+  /** FINANCED */
+  downPayment?: string
+  /** Financed principal. Never inferred from installment count. */
+  financedAmount?: string
+  financerName?: string
+  /** Percent as decimal string, e.g. "5.5". */
+  interestRate?: string
+  financingStartsOn?: Date
+  financingEndsOn?: Date
+  installmentAmount?: string
+  numberOfInstallments?: number
+  repaymentSchedule?: string
+  outstandingBalance?: string
+  /** Optional split of one installment. Stored only when the user enters them. */
+  installmentPrincipal?: string
+  installmentInterest?: string
+  financingCurrency?: string
   /** INVESTOR */
   investorName?: string
   investorReference?: string
+  investmentAgreement?: string
+  ownershipPercentage?: string
+  revenueSharePercent?: string
+  profitDistribution?: string
+  settlementNotes?: string
   /** BORROWED */
   lenderName?: string
+  borrowingAgreement?: string
+  borrowStartsOn?: Date
   expectedReturnOn?: Date
+  agreedCharges?: string
+  chargesCurrency?: string
+  returnConditions?: string
   /** LEASED */
   lessorName?: string
+  leaseAgreement?: string
   leaseStartsOn?: Date
   leaseEndsOn?: Date
-  /** Decimal string, e.g. "1500.00". */
+  /** Decimal string, e.g. "1500.00". Monthly lease amount when frequency is monthly. */
   leaseAmount?: string
   /** ISO 4217 */
   leaseCurrency?: string
-  /** Finance / lease schedule extras (optional). */
-  purchasePrice?: string
-  downPayment?: string
-  financedAmount?: string
-  /** Percent as decimal string, e.g. "5.5". */
-  interestRate?: string
-  numberOfInstallments?: number
+  securityDeposit?: string
+  paymentFrequency?: string
 }
 
 export interface IVehicleCompliance {
@@ -174,6 +206,15 @@ export interface IVehicleAssignment {
   sourceAssignmentId?: Types.ObjectId
   /** Plate at the time the window was written. Later vehicle edits do not change it. */
   vehiclePlate?: string
+  kmOut?: number
+  kmIn?: number
+  fuelOut?: number
+  fuelIn?: number
+  inspectionNotes?: string
+  damageNotes?: string
+  handoverAt?: Date
+  returnAt?: Date
+  approvedBy?: Types.ObjectId
 }
 
 export interface IVehicleLock {

@@ -7,12 +7,17 @@ import {
   allocateMoneyByDays,
   compareMoney,
   isZeroMoney,
-  multiplyMoney,
   normalizeMoney,
   percentOfMoney,
   subtractMoney,
 } from '../../utils/money.js'
-import { periodDayBasis, periodUnits, type RentalPeriod } from './contract-pricing.js'
+import { periodUnits, type RentalPeriod } from './contract-pricing.js'
+import {
+  periodAmountForDays as centralPeriodAmountForDays,
+  rentalDurationDays,
+  resolveCustomPeriodDays,
+  resolveRentalPeriod,
+} from '../pricing/rental-pricing.service.js'
 
 export const REPLACEMENT_BILLING_METHODS = {
   ADJUST_AMOUNT: 'adjust_amount',
@@ -72,12 +77,8 @@ export type ReplacementBillingQuote = {
   replacementUnitRate: string
 }
 
-const MS_PER_DAY = 24 * 60 * 60 * 1000
-
 export function chargeableDaysBetween(startsAt: Date, endsAt: Date): number {
-  const span = endsAt.getTime() - startsAt.getTime()
-  if (span <= 0) return 0
-  return Math.max(1, Math.ceil(span / MS_PER_DAY))
+  return rentalDurationDays(startsAt, endsAt)
 }
 
 function resolveTaxRate(input: ReplacementBillingInput): string {
@@ -92,17 +93,14 @@ function vatOnExclusive(net: string, ratePercent: string): string {
   return percentOfMoney(net, ratePercent)
 }
 
-/** Period fee × calendar days (monthly ÷30, weekly ÷7, daily × days). */
+/** Period fee × calendar days with half-up cents (monthly ÷30, weekly ÷7, daily × days). */
 export function periodAmountForDays(
   unitAmount: string,
   calendarDays: number,
   period: RentalPeriod,
+  customPeriodDays = 1,
 ): string {
-  const days = Math.max(0, calendarDays)
-  if (days === 0 || isZeroMoney(unitAmount)) return '0.00'
-  const unit = normalizeMoney(unitAmount)
-  if (period === 'daily') return multiplyMoney(unit, days)
-  return allocateMoneyByDays(unit, periodDayBasis(period), days)
+  return centralPeriodAmountForDays(unitAmount, calendarDays, period, customPeriodDays)
 }
 
 /**
@@ -241,11 +239,14 @@ export function resolveOriginalRentalAmount(details: Record<string, unknown>, fa
     return normalizeMoney(net)
   }
   const rate = normalizeMoney(String(details.dailyRate ?? '0'))
-  const periodRaw = String(details.rentalPeriod ?? 'daily').toLowerCase()
-  const period: RentalPeriod =
-    periodRaw === 'weekly' || periodRaw === 'monthly' ? periodRaw : 'daily'
+  const period = resolveRentalPeriod(details.rentalPeriod)
   if (!isZeroMoney(rate)) {
-    return periodAmountForDays(rate, Math.max(1, fallbackDays), period)
+    return periodAmountForDays(
+      rate,
+      Math.max(1, fallbackDays),
+      period,
+      resolveCustomPeriodDays(details.customPeriodDays),
+    )
   }
   if (/^-?\d+(\.\d+)?$/.test(grand)) return normalizeMoney(grand)
   return '0.00'

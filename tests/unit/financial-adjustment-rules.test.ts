@@ -13,6 +13,8 @@ import {
   outstandingAfterCredit,
   remainingCreditable,
   requiresAdditionalTaxInvoice,
+  creditLineExceedsRemaining,
+  splitInclusiveCredit,
 } from '../../src/services/finance/financial-adjustment-rules.js'
 
 describe('financial adjustment rules', () => {
@@ -58,6 +60,29 @@ describe('financial adjustment rules', () => {
     expect(approvalLevelsForAmount('80.00', false)).toBe(1)
     expect(approvalLevelsForAmount('2500.00', false)).toBe(2)
     expect(approvalLevelsForAmount('10.00', true)).toBe(1)
+  })
+
+  it('allows a full AED 30 credit and rejects AED 31 against remaining AED 30', () => {
+    expect(remainingCreditable('30.00', '0.00')).toBe('30.00')
+    expect(() => assertCreditWithinCapacity('30.00', '30.00')).not.toThrow()
+    expect(creditLineExceedsRemaining('31.00', '30.00')).toBe(true)
+    expect(() => assertCreditWithinCapacity('31.00', '30.00')).toThrow(/remaining/)
+  })
+
+  it('supports multiple partial credits until the original line is exhausted', () => {
+    expect(remainingCreditable('30.00', '10.00')).toBe('20.00')
+    expect(() => assertCreditWithinCapacity('20.00', '20.00')).not.toThrow()
+    expect(remainingCreditable('30.00', '30.00')).toBe('0.00')
+    expect(() => assertCreditWithinCapacity('0.01', '0.00')).toThrow(/greater than zero|remaining/)
+  })
+
+  it('keeps inclusive credit totals equal to the requested gross amount', () => {
+    expect(splitInclusiveCredit('30.00', '5.00')).toEqual({
+      taxableAmount: '28.57',
+      vatAmount: '1.43',
+      totalAmount: '30.00',
+    })
+    expect(splitInclusiveCredit('30.00', '0.00').totalAmount).toBe('30.00')
   })
 
   it('lets admin and branch manager creators skip approval', () => {

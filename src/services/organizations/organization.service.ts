@@ -38,6 +38,7 @@ export type OrganizationResource = {
   name: string
   code: string
   status: 'active' | 'inactive'
+  applyProratedRental: boolean
   pdfBranding?: OrganizationPdfBrandingResource
   createdAt: string
   updatedAt: string
@@ -72,6 +73,7 @@ function toResource(organization: OrganizationRecord): OrganizationResource {
     name: organization.name,
     code: organization.code,
     status: toPublicEntityStatus(organization.status),
+    applyProratedRental: organization.applyProratedRental === true,
     pdfBranding: toPublicBranding(organization.pdfBranding),
     createdAt: organization.createdAt.toISOString(),
     updatedAt: organization.updatedAt.toISOString(),
@@ -211,6 +213,7 @@ export async function addOrganization(
     name: input.name.trim(),
     code: input.code,
     status: input.status ? toEntityStatus(input.status) : ENTITY_STATUSES.ACTIVE,
+    applyProratedRental: input.applyProratedRental === true,
     pdfBranding,
   })
 
@@ -224,6 +227,7 @@ export async function addOrganization(
       code: organization.code,
       status: organization.status,
       hasLetterheadImage: Boolean(resolveLetterheadStorage(pdfBranding).storageKey),
+      applyProratedRental: organization.applyProratedRental,
     },
     meta,
   })
@@ -255,6 +259,7 @@ export async function changeOrganization(
   const updated = await updateOrganization(id, {
     name: input.name?.trim(),
     status,
+    applyProratedRental: input.applyProratedRental,
     ...(input.pdfBranding === undefined ? {} : { pdfBranding: pdfBranding ?? null }),
   })
   if (!updated) throw notFound('Organization was not found.')
@@ -270,11 +275,13 @@ export async function changeOrganization(
         name: existing.name,
         status: existing.status,
         hasLetterheadImage: Boolean(resolveLetterheadStorage(existing.pdfBranding).storageKey),
+        applyProratedRental: existing.applyProratedRental,
       },
       after: {
         name: updated.name,
         status: updated.status,
         hasLetterheadImage: Boolean(resolveLetterheadStorage(updated.pdfBranding).storageKey),
+        applyProratedRental: updated.applyProratedRental,
       },
     },
     meta,

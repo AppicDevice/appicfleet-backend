@@ -21,6 +21,8 @@ const organizationSchema = new Schema<IOrganization>(
     name: { type: String, required: true, trim: true, minlength: 2, maxlength: 120 },
     code: { type: String, required: true, unique: true, uppercase: true, trim: true, maxlength: 32 },
     status: { type: String, required: true, enum: Object.values(ENTITY_STATUSES), default: 'ACTIVE' },
+    /** When true, leftover days bill as a daily fraction of the selected period rate. */
+    applyProratedRental: { type: Boolean, default: false },
     pdfBranding: { type: pdfBrandingSchema },
   },
   { timestamps: true, collection: 'organizations' },

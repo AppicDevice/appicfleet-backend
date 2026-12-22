@@ -1,8 +1,10 @@
 import type { FilterQuery } from 'mongoose'
-import { ASSIGNMENT_STATUSES, type AssignmentStatus } from '../../constants/vehicles.js'
+import { ASSIGNMENT_STATUSES, TURNAROUND_BUFFER_MS, type AssignmentStatus } from '../../constants/vehicles.js'
 import { rethrowDatabaseError } from '../../exceptions/mongooseError.js'
 import type { IVehicleAssignment } from '../../interfaces/vehicle.interface.js'
+import { Contract } from '../../models/contract.model.js'
 import { VehicleAssignment } from '../../models/vehicle-assignment.model.js'
+import { assignmentBlocksAvailability } from '../../services/contracts/contract-rules.js'
 import { toObjectId } from '../object-id.js'
 
 export type VehicleAssignmentRecord = {
@@ -23,6 +25,15 @@ export type VehicleAssignmentRecord = {
   assignmentType?: string
   sourceAssignmentId?: string
   vehiclePlate?: string
+  kmOut?: number
+  kmIn?: number
+  fuelOut?: number
+  fuelIn?: number
+  inspectionNotes?: string
+  damageNotes?: string
+  handoverAt?: Date
+  returnAt?: Date
+  approvedBy?: string
 }
 
 type PersistableAssignment = {
@@ -43,6 +54,41 @@ type PersistableAssignment = {
   assignmentType?: string
   sourceAssignmentId?: { toString(): string }
   vehiclePlate?: string
+  kmOut?: number
+  kmIn?: number
+  fuelOut?: number
+  fuelIn?: number
+  inspectionNotes?: string
+  damageNotes?: string
+  handoverAt?: Date
+  returnAt?: Date
+  approvedBy?: { toString(): string }
+}
+
+async function keepBlockingAssignments(rows: VehicleAssignmentRecord[]): Promise<VehicleAssignmentRecord[]> {
+  const contractIds = [...new Set(rows.map((row) => row.contractId).filter((id): id is string => Boolean(id)))]
+  if (contractIds.length === 0) return rows
+  const contracts = await Contract.find({ _id: { $in: contractIds.map((id) => toObjectId(id)).filter(Boolean) } })
+    .select({ status: 1, deletedAt: 1 })
+    .lean()
+  const byId = new Map(
+    contracts.map((contract) => [
+      contract._id.toString(),
+      { status: String(contract.status), deletedAt: (contract.deletedAt as Date | null | undefined) ?? null },
+    ]),
+  )
+  return rows.filter((row) => assignmentBlocksAvailability(row.contractId ? byId.get(row.contractId) : null))
+}
+
+/** Expand the candidate window so the query returns rows that collide after the turnaround buffer. */
+export function bufferedAssignmentOverlapFilter(startsAt: Date, endsAt: Date, now = new Date()) {
+  return {
+    startsAt: { $lt: new Date(endsAt.getTime() + TURNAROUND_BUFFER_MS) },
+    $or: [
+      { endsAt: { $gt: new Date(startsAt.getTime() - TURNAROUND_BUFFER_MS) } },
+      { endsAt: { $lte: now } },
+    ],
+  }
 }
 
 function toRecord(doc: PersistableAssignment): VehicleAssignmentRecord {
@@ -64,6 +110,15 @@ function toRecord(doc: PersistableAssignment): VehicleAssignmentRecord {
     assignmentType: doc.assignmentType,
     sourceAssignmentId: doc.sourceAssignmentId?.toString(),
     vehiclePlate: doc.vehiclePlate,
+    kmOut: doc.kmOut,
+    kmIn: doc.kmIn,
+    fuelOut: doc.fuelOut,
+    fuelIn: doc.fuelIn,
+    inspectionNotes: doc.inspectionNotes,
+    damageNotes: doc.damageNotes,
+    handoverAt: doc.handoverAt,
+    returnAt: doc.returnAt,
+    approvedBy: doc.approvedBy?.toString(),
   }
 }
 
@@ -113,12 +168,11 @@ export async function findActiveAssignmentsOverlapping(
     vehicleId: vehicleObjectId,
     organizationId: orgId,
     status: ASSIGNMENT_STATUSES.ACTIVE,
-    startsAt: { $lt: endsAt },
-    endsAt: { $gt: startsAt },
+    ...bufferedAssignmentOverlapFilter(startsAt, endsAt),
   })
     .sort({ startsAt: 1 })
     .lean()
-  return docs.map(toRecord)
+  return keepBlockingAssignments(docs.map(toRecord))
 }
 
 /** Vehicle ids that already have an ACTIVE assignment overlapping the window. */
@@ -129,13 +183,33 @@ export async function findBusyVehicleIdsForWindow(
 ): Promise<string[]> {
   const orgId = toObjectId(organizationId)
   if (!orgId) return []
-  const ids = await VehicleAssignment.distinct('vehicleId', {
+  const docs = await VehicleAssignment.find({
     organizationId: orgId,
     status: ASSIGNMENT_STATUSES.ACTIVE,
-    startsAt: { $lt: endsAt },
-    endsAt: { $gt: startsAt },
-  })
-  return ids.map((id) => String(id))
+    ...bufferedAssignmentOverlapFilter(startsAt, endsAt),
+  }).lean()
+  const blocking = await keepBlockingAssignments(docs.map(toRecord))
+  return [...new Set(blocking.map((row) => row.vehicleId))]
+}
+
+/** Busy vehicle ids among a candidate set, using the same buffer and lifecycle rules. */
+export async function findBusyVehicleIdsAmong(
+  organizationId: string,
+  vehicleIds: readonly string[],
+  startsAt: Date,
+  endsAt: Date,
+): Promise<Set<string>> {
+  const orgId = toObjectId(organizationId)
+  const ids = vehicleIds.map((id) => toObjectId(id)).filter(Boolean)
+  if (!orgId || ids.length === 0) return new Set()
+  const docs = await VehicleAssignment.find({
+    organizationId: orgId,
+    vehicleId: { $in: ids },
+    status: ASSIGNMENT_STATUSES.ACTIVE,
+    ...bufferedAssignmentOverlapFilter(startsAt, endsAt),
+  }).lean()
+  const blocking = await keepBlockingAssignments(docs.map(toRecord))
+  return new Set(blocking.map((row) => row.vehicleId))
 }
 
 export async function insertVehicleAssignment(input: {
@@ -150,6 +224,11 @@ export async function insertVehicleAssignment(input: {
   assignmentType?: string
   sourceAssignmentId?: string
   vehiclePlate?: string
+  kmOut?: number
+  fuelOut?: number
+  inspectionNotes?: string
+  handoverAt?: Date
+  approvedBy?: string
 }): Promise<VehicleAssignmentRecord> {
   try {
     const doc = await VehicleAssignment.create({
@@ -166,11 +245,48 @@ export async function insertVehicleAssignment(input: {
       assignmentType: input.assignmentType,
       sourceAssignmentId: input.sourceAssignmentId ? toObjectId(input.sourceAssignmentId) : undefined,
       vehiclePlate: input.vehiclePlate,
+      kmOut: input.kmOut,
+      fuelOut: input.fuelOut,
+      inspectionNotes: input.inspectionNotes,
+      handoverAt: input.handoverAt ?? input.startsAt,
+      approvedBy: input.approvedBy ? toObjectId(input.approvedBy) : undefined,
     })
     return toRecord(doc)
   } catch (error) {
     rethrowDatabaseError(error, 'The assignment could not be saved.')
   }
+}
+
+export async function updateAssignmentCustody(input: {
+  assignmentId: string
+  organizationId: string
+  patch: {
+    kmOut?: number
+    kmIn?: number
+    fuelOut?: number
+    fuelIn?: number
+    inspectionNotes?: string
+    damageNotes?: string
+    handoverAt?: Date
+    returnAt?: Date
+    approvedBy?: string
+    status?: AssignmentStatus
+  }
+}): Promise<VehicleAssignmentRecord | null> {
+  const id = toObjectId(input.assignmentId)
+  const organizationId = toObjectId(input.organizationId)
+  if (!id || !organizationId) return null
+  const doc = await VehicleAssignment.findOneAndUpdate(
+    { _id: id, organizationId },
+    {
+      $set: {
+        ...input.patch,
+        ...(input.patch.approvedBy ? { approvedBy: toObjectId(input.patch.approvedBy) } : {}),
+      },
+    },
+    { new: true },
+  ).lean()
+  return doc ? toRecord(doc) : null
 }
 
 /** Compare-and-set the effective end. Returns null when the window changed underneath us. */
@@ -300,6 +416,28 @@ export async function releaseVehicleAssignment(
       status: ASSIGNMENT_STATUSES.ACTIVE,
     },
     { $set: { status: ASSIGNMENT_STATUSES.RELEASED } },
+    { new: true },
+  ).lean()
+  return doc ? toRecord(doc) : null
+}
+
+export async function suspendVehicleAssignment(
+  vehicleId: string,
+  organizationId: string,
+  assignmentId: string,
+): Promise<VehicleAssignmentRecord | null> {
+  const vehicleObjectId = toObjectId(vehicleId)
+  const orgId = toObjectId(organizationId)
+  const id = toObjectId(assignmentId)
+  if (!vehicleObjectId || !orgId || !id) return null
+  const doc = await VehicleAssignment.findOneAndUpdate(
+    {
+      _id: id,
+      vehicleId: vehicleObjectId,
+      organizationId: orgId,
+      status: ASSIGNMENT_STATUSES.ACTIVE,
+    },
+    { $set: { status: ASSIGNMENT_STATUSES.SUSPENDED } },
     { new: true },
   ).lean()
   return doc ? toRecord(doc) : null

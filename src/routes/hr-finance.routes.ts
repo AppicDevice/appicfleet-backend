@@ -23,10 +23,11 @@ import {
   listSettlementsHandler,
   lockPayrollInputsHandler,
   postSettlementHandler,
+  previewSettlementHandler,
   repayRecoveryHandler,
   saveAttributionHandler,
 } from '../controllers/hr-finance/hr-finance.controller.js'
-import { authenticate, requirePermission } from '../middlewares/auth.middleware.js'
+import { authenticate, requireAnyPermission, requirePermission } from '../middlewares/auth.middleware.js'
 import { validate } from '../middlewares/validation.middleware.js'
 import { idParamsSchema } from '../validations/common.validation.js'
 import {
@@ -38,6 +39,7 @@ import {
   createSettlementBodySchema,
   generateCommissionBodySchema,
   listHrFinanceQuerySchema,
+  settlementPreviewQuerySchema,
   lockPayrollInputsBodySchema,
   manualCommissionBodySchema,
   recoveryActionBodySchema,
@@ -68,6 +70,7 @@ hrFinanceRouter.post('/encashments', requirePermission(PERMISSIONS.HR_ENCASHMENT
 hrFinanceRouter.post('/encashments/:id/approve', requirePermission(PERMISSIONS.LEAVE_APPROVE), validate({ params: idParamsSchema }), approveEncashmentHandler)
 
 hrFinanceRouter.get('/settlements', requirePermission(PERMISSIONS.HR_SETTLEMENT_VIEW), validate({ query: listHrFinanceQuerySchema }), listSettlementsHandler)
+hrFinanceRouter.get('/settlements/preview', requireAnyPermission([PERMISSIONS.HR_SETTLEMENT_VIEW, PERMISSIONS.HR_SETTLEMENT_MANAGE]), validate({ query: settlementPreviewQuerySchema }), previewSettlementHandler)
 hrFinanceRouter.post('/settlements', requirePermission(PERMISSIONS.HR_SETTLEMENT_MANAGE), validate({ body: createSettlementBodySchema }), createSettlementHandler)
 hrFinanceRouter.post('/settlements/:id/approve', requirePermission(PERMISSIONS.HR_SETTLEMENT_APPROVE), validate({ params: idParamsSchema }), approveSettlementHandler)
 hrFinanceRouter.post('/settlements/:id/post', requirePermission(PERMISSIONS.HR_SETTLEMENT_APPROVE), validate({ params: idParamsSchema }), postSettlementHandler)

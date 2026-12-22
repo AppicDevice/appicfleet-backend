@@ -87,7 +87,7 @@ import { evaluateCompliance } from '../services/vehicles/compliance.js'
  *
  * Demo data, skipped when NODE_ENV=production:
  *   - Org A branches A1 and A2
- *   - Org A demo vehicles DEV-A1-001..DEV-A2-004 (created only when the plate is missing; PKR amounts)
+ *   - Org A demo vehicles DEV-A1-001..DEV-A2-004 and financed DEV-A1-005 (created only when the plate is missing; PKR amounts)
  *   - Org A demo customers CUS-DEV-001 (individual, A1, one contact) and CUS-DEV-002 (corporate, A2)
  *     sharing a phone number, with one POTENTIAL duplicate review (fake values only)
  *   - Organization B (ORG-B) with legal entity and branch B1
@@ -395,6 +395,39 @@ async function seedDemoVehicles(
     },
   })
   await ensureActiveAssignment(organizationId, branchA1, leased, createdBy)
+
+  await ensureVehicle(organizationId, legalEntityId, createdBy, {
+    plateNumber: 'DEV-A1-005',
+    branchId: branchA1,
+    make: 'Toyota',
+    model: 'Yaris',
+    year: 2024,
+    category: VEHICLE_CATEGORIES.SEDAN,
+    transmission: VEHICLE_TRANSMISSIONS.AUTOMATIC,
+    fuelType: VEHICLE_FUEL_TYPES.PETROL,
+    seatingCapacity: 5,
+    mileageKm: 8000,
+    ownershipType: OWNERSHIP_TYPES.FINANCED,
+    ownership: {
+      financerName: 'Demo Finance House',
+      purchasePrice: '100000.00',
+      downPayment: '20000.00',
+      financedAmount: '80000.00',
+      interestRate: '5.5',
+      financingStartsOn: utcDateFromToday(-30),
+      financingEndsOn: utcDateFromToday(700),
+      installmentAmount: '2100.00',
+      numberOfInstallments: 48,
+      outstandingBalance: '80000.00',
+      financingCurrency: 'AED',
+    },
+    status: VEHICLE_STATUSES.AVAILABLE,
+    compliance: {
+      registrationExpiresOn: utcDateFromToday(220),
+      insuranceExpiresOn: utcDateFromToday(180),
+      inspectionExpiresOn: utcDateFromToday(140),
+    },
+  })
 
   await ensureVehicle(organizationId, legalEntityId, createdBy, {
     plateNumber: 'DEV-A2-004',

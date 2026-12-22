@@ -83,6 +83,25 @@ export type EmployeeRecord = {
   iban?: string
   wpsPersonId?: string
   labourCardNumber?: string
+  labourCardExpiryDate?: Date
+  passportNumber?: string
+  passportExpiryDate?: Date
+  visaNumber?: string
+  visaExpiryDate?: Date
+  drivingLicenseExpiryDate?: Date
+  costCenter?: string
+  employmentContractNumber?: string
+  contractExpiryDate?: Date
+  paymentFrequency?: string
+  basicSalary?: string
+  allowanceAmount?: string
+  compensationStructureId?: string
+  compensationEffectiveDate?: Date
+  workScheduleId?: string
+  shiftDefinitionId?: string
+  leavePolicyId?: string
+  holidayCalendarKey?: string
+  commissionPlanId?: string
   status: EmploymentStatus
   employmentType: EmploymentType
   jobTitle?: string
@@ -234,6 +253,29 @@ function toEmployee(doc: LeanDoc): EmployeeRecord {
     iban: doc.iban ? String(doc.iban) : undefined,
     wpsPersonId: doc.wpsPersonId ? String(doc.wpsPersonId) : undefined,
     labourCardNumber: doc.labourCardNumber ? String(doc.labourCardNumber) : undefined,
+    labourCardExpiryDate: doc.labourCardExpiryDate as Date | undefined,
+    passportNumber: doc.passportNumber ? String(doc.passportNumber) : undefined,
+    passportExpiryDate: doc.passportExpiryDate as Date | undefined,
+    visaNumber: doc.visaNumber ? String(doc.visaNumber) : undefined,
+    visaExpiryDate: doc.visaExpiryDate as Date | undefined,
+    drivingLicenseExpiryDate: doc.drivingLicenseExpiryDate as Date | undefined,
+    costCenter: doc.costCenter ? String(doc.costCenter) : undefined,
+    employmentContractNumber: doc.employmentContractNumber
+      ? String(doc.employmentContractNumber)
+      : undefined,
+    contractExpiryDate: doc.contractExpiryDate as Date | undefined,
+    paymentFrequency: doc.paymentFrequency ? String(doc.paymentFrequency) : undefined,
+    basicSalary: doc.basicSalary ? String(doc.basicSalary) : undefined,
+    allowanceAmount: doc.allowanceAmount ? String(doc.allowanceAmount) : undefined,
+    compensationStructureId: doc.compensationStructureId
+      ? sid(doc.compensationStructureId)
+      : undefined,
+    compensationEffectiveDate: doc.compensationEffectiveDate as Date | undefined,
+    workScheduleId: doc.workScheduleId ? sid(doc.workScheduleId) : undefined,
+    shiftDefinitionId: doc.shiftDefinitionId ? sid(doc.shiftDefinitionId) : undefined,
+    leavePolicyId: doc.leavePolicyId ? sid(doc.leavePolicyId) : undefined,
+    holidayCalendarKey: doc.holidayCalendarKey ? String(doc.holidayCalendarKey) : undefined,
+    commissionPlanId: doc.commissionPlanId ? sid(doc.commissionPlanId) : undefined,
     status: doc.status as EmploymentStatus,
     employmentType: doc.employmentType as EmploymentType,
     jobTitle: doc.jobTitle ? String(doc.jobTitle) : undefined,
@@ -496,6 +538,11 @@ export async function insertEmployee(
     departmentId: oid(input.departmentId),
     positionId: oid(input.positionId),
     managerEmployeeId: oid(input.managerEmployeeId),
+    compensationStructureId: oid(input.compensationStructureId),
+    workScheduleId: oid(input.workScheduleId),
+    shiftDefinitionId: oid(input.shiftDefinitionId),
+    leavePolicyId: oid(input.leavePolicyId),
+    commissionPlanId: oid(input.commissionPlanId),
     userId: oid(input.userId),
     createdBy: toObjectId(input.createdBy),
     addresses: input.addresses ?? [],
@@ -530,6 +577,25 @@ export async function updateEmployee(
     iban: string | null
     wpsPersonId: string | null
     labourCardNumber: string | null
+    labourCardExpiryDate: Date | null
+    passportNumber: string | null
+    passportExpiryDate: Date | null
+    visaNumber: string | null
+    visaExpiryDate: Date | null
+    drivingLicenseExpiryDate: Date | null
+    costCenter: string | null
+    employmentContractNumber: string | null
+    contractExpiryDate: Date | null
+    paymentFrequency: string | null
+    basicSalary: string | null
+    allowanceAmount: string | null
+    compensationStructureId: string | null
+    compensationEffectiveDate: Date | null
+    workScheduleId: string | null
+    shiftDefinitionId: string | null
+    leavePolicyId: string | null
+    holidayCalendarKey: string | null
+    commissionPlanId: string | null
     status: EmploymentStatus
     employmentType: EmploymentType
     jobTitle: string | null
@@ -582,6 +648,40 @@ export async function updateEmployee(
   assign('iban', patch.iban)
   assign('wpsPersonId', patch.wpsPersonId)
   assign('labourCardNumber', patch.labourCardNumber)
+  assign('labourCardExpiryDate', patch.labourCardExpiryDate)
+  assign('passportNumber', patch.passportNumber)
+  assign('passportExpiryDate', patch.passportExpiryDate)
+  assign('visaNumber', patch.visaNumber)
+  assign('visaExpiryDate', patch.visaExpiryDate)
+  assign('drivingLicenseExpiryDate', patch.drivingLicenseExpiryDate)
+  assign('costCenter', patch.costCenter)
+  assign('employmentContractNumber', patch.employmentContractNumber)
+  assign('contractExpiryDate', patch.contractExpiryDate)
+  assign('paymentFrequency', patch.paymentFrequency)
+  assign('basicSalary', patch.basicSalary)
+  assign('allowanceAmount', patch.allowanceAmount)
+  assign('compensationEffectiveDate', patch.compensationEffectiveDate)
+  assign('holidayCalendarKey', patch.holidayCalendarKey)
+  if (patch.compensationStructureId !== undefined) {
+    if (patch.compensationStructureId === null) $unset.compensationStructureId = 1
+    else $set.compensationStructureId = toObjectId(patch.compensationStructureId)
+  }
+  if (patch.workScheduleId !== undefined) {
+    if (patch.workScheduleId === null) $unset.workScheduleId = 1
+    else $set.workScheduleId = toObjectId(patch.workScheduleId)
+  }
+  if (patch.shiftDefinitionId !== undefined) {
+    if (patch.shiftDefinitionId === null) $unset.shiftDefinitionId = 1
+    else $set.shiftDefinitionId = toObjectId(patch.shiftDefinitionId)
+  }
+  if (patch.leavePolicyId !== undefined) {
+    if (patch.leavePolicyId === null) $unset.leavePolicyId = 1
+    else $set.leavePolicyId = toObjectId(patch.leavePolicyId)
+  }
+  if (patch.commissionPlanId !== undefined) {
+    if (patch.commissionPlanId === null) $unset.commissionPlanId = 1
+    else $set.commissionPlanId = toObjectId(patch.commissionPlanId)
+  }
   if (patch.status) $set.status = patch.status
   if (patch.employmentType) $set.employmentType = patch.employmentType
   assign('jobTitle', patch.jobTitle)

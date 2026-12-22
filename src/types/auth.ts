@@ -33,7 +33,12 @@ export type ProfileResource = SessionUser & {
   phone?: string
   status: string
   lastLoginAt: string | null
-  organization: { id: string; name: string; code: string } | null
+  organization: {
+    id: string
+    name: string
+    code: string
+    applyProratedRental: boolean
+  } | null
   branches: { id: string; name: string; code: string }[]
 }
 

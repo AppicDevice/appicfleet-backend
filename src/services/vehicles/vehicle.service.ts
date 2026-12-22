@@ -1,6 +1,6 @@
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { ENTITY_STATUSES } from '../../constants/roles.js'
-import { VEHICLE_STATUSES, type VehicleStatus } from '../../constants/vehicles.js'
+import { OWNERSHIP_TYPES, VEHICLE_STATUSES, type VehicleStatus } from '../../constants/vehicles.js'
 import type { IVehicleCompliance, IVehicleOwnership } from '../../interfaces/vehicle.interface.js'
 import { findBranchById } from '../../repositories/branches/branch.repository.js'
 import { findLegalEntityById } from '../../repositories/legal-entities/legal-entity.repository.js'
@@ -12,6 +12,7 @@ import {
   softDeleteVehicle,
   transitionVehicleStatus,
   updateVehicle,
+  type VehicleRecord,
   type VehicleUpdate,
 } from '../../repositories/vehicles/vehicle.repository.js'
 import {
@@ -45,7 +46,8 @@ import type {
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertBranchAccess, assertPermission } from '../authorization/authorization.service.js'
 import { evaluateCompliance } from './compliance.js'
-import { assertOwnership, pickOwnership } from './ownership-rules.js'
+import { loadOwnershipLinks, syncVehicleOwnershipLinks } from './ownership-links.js'
+import { assertOwnership, coerceLegacyLeasedFinancing, pickOwnership } from './ownership-rules.js'
 import { assertTransition } from './status-rules.js'
 import {
   assertVehicleLegalEntityScope,
@@ -61,6 +63,35 @@ import {
 } from './vehicle.mapper.js'
 
 export type { VehicleResource } from './vehicle.mapper.js'
+
+function resolveOwnershipWrite(
+  type: VehicleRecord['ownershipType'],
+  ownership: IVehicleOwnership | undefined,
+  purchasedOn: Date | undefined,
+): {
+  ownershipType: VehicleRecord['ownershipType']
+  ownership: IVehicleOwnership | undefined
+  purchasedOn: Date | undefined
+} {
+  const coerced = coerceLegacyLeasedFinancing(type, ownership)
+  assertOwnership(coerced.type, coerced.ownership)
+  let picked = pickOwnership(coerced.type, coerced.ownership)
+  let nextPurchasedOn = purchasedOn
+  if (coerced.type === OWNERSHIP_TYPES.COMPANY) {
+    if (!picked?.purchaseDate && nextPurchasedOn) {
+      picked = { ...(picked ?? {}), purchaseDate: nextPurchasedOn }
+    }
+    if (picked?.purchaseDate) nextPurchasedOn = picked.purchaseDate
+  }
+  return { ownershipType: coerced.type, ownership: picked, purchasedOn: nextPurchasedOn }
+}
+
+async function toVehicleDetail(vehicle: VehicleRecord): Promise<VehicleResource> {
+  return {
+    ...toVehicleResource(vehicle, new Date()),
+    ownershipLinks: await loadOwnershipLinks(vehicle),
+  }
+}
 
 /** The branch must exist in the organization, be active, and be inside the caller's scope. */
 async function resolveBranch(ctx: AccessContext, branchId: string, organizationId: string) {
@@ -101,10 +132,8 @@ export async function listVehicleDirectory(ctx: AccessContext, query: ListVehicl
 
   let excludeVehicleIds: string[] | undefined
   if (query.availableFrom && query.availableTo) {
-    const { findBusyVehicleIdsForWindow } = await import(
-      '../../repositories/vehicles/vehicle-assignment.repository.js'
-    )
-    excludeVehicleIds = await findBusyVehicleIdsForWindow(
+    const { findUnavailableVehicleIds } = await import('./vehicle-availability.service.js')
+    excludeVehicleIds = await findUnavailableVehicleIds(
       organizationId,
       query.availableFrom,
       query.availableTo,
@@ -123,6 +152,7 @@ export async function listVehicleDirectory(ctx: AccessContext, query: ListVehicl
     branchIds,
     legalEntityIds,
     excludeVehicleIds,
+    rentableOnly: Boolean(query.availableFrom && query.availableTo),
     sort: query.sort ?? 'plateNumber',
     order: query.order ?? 'asc',
   })
@@ -174,7 +204,7 @@ export async function getVehicleRegisterStats(ctx: AccessContext, query: Vehicle
 }
 
 export async function getVehicle(ctx: AccessContext, id: string): Promise<VehicleResource> {
-  return toVehicleResource(await loadAccessibleVehicle(ctx, id), new Date())
+  return toVehicleDetail(await loadAccessibleVehicle(ctx, id))
 }
 
 export async function addVehicle(
@@ -198,7 +228,8 @@ export async function addVehicle(
     organizationId,
   )
 
-  const ownership = pickOwnership(input.ownershipType, input.ownership)
+  const resolved = resolveOwnershipWrite(input.ownershipType, input.ownership, input.purchasedOn)
+  const ownership = resolved.ownership
   const compliance: IVehicleCompliance = {
     registrationExpiresOn: input.compliance?.registrationExpiresOn,
     insuranceExpiresOn: input.compliance?.insuranceExpiresOn,
@@ -221,14 +252,14 @@ export async function addVehicle(
     seatingCapacity: input.seatingCapacity,
     engineNumber: input.engineNumber,
     mileageKm: input.mileageKm,
-    purchasedOn: input.purchasedOn,
+    purchasedOn: resolved.purchasedOn,
     salikTagNumber: input.salikTagNumber,
     mulkiyaNumber: input.mulkiyaNumber,
     latitude: input.latitude,
     longitude: input.longitude,
     featureOnWebsite: input.featureOnWebsite ?? false,
     notes: input.notes,
-    ownershipType: input.ownershipType,
+    ownershipType: resolved.ownershipType,
     ownership,
     status: VEHICLE_STATUSES.AVAILABLE,
     compliance,
@@ -261,7 +292,7 @@ export async function addVehicle(
     },
     meta,
   })
-  return toVehicleResource(vehicle, new Date())
+  return toVehicleDetail(await syncVehicleOwnershipLinks(vehicle))
 }
 
 /** Makes previously saved by this user for the active organization (dropdown source). */
@@ -306,11 +337,22 @@ export async function changeVehicle(
   }
 
   // Ownership is replaced as a whole whenever it (or its type) is part of the request.
-  const ownershipType = input.ownershipType ?? existing.ownershipType
+  const requestedType = input.ownershipType ?? existing.ownershipType
+  let ownershipType = requestedType
   let ownership: IVehicleOwnership | null | undefined
-  if (input.ownership !== undefined || ownershipType !== existing.ownershipType) {
-    assertOwnership(ownershipType, input.ownership)
-    ownership = pickOwnership(ownershipType, input.ownership) ?? null
+  let purchasedOn = input.purchasedOn
+  if (input.ownership !== undefined || requestedType !== existing.ownershipType) {
+    const resolved = resolveOwnershipWrite(
+      requestedType,
+      input.ownership,
+      input.purchasedOn === null ? undefined : (input.purchasedOn ?? existing.purchasedOn),
+    )
+    ownershipType = resolved.ownershipType
+    ownership = resolved.ownership ?? null
+    if (resolved.purchasedOn && input.purchasedOn === undefined) purchasedOn = resolved.purchasedOn
+    if (resolved.ownershipType === OWNERSHIP_TYPES.COMPANY && resolved.purchasedOn) {
+      purchasedOn = resolved.purchasedOn
+    }
   }
 
   // Recompute the denormalized compliance state from the merged dates (also refreshes a stale value).
@@ -334,7 +376,7 @@ export async function changeVehicle(
     seatingCapacity: input.seatingCapacity,
     engineNumber: input.engineNumber,
     mileageKm: input.mileageKm,
-    purchasedOn: input.purchasedOn,
+    purchasedOn,
     salikTagNumber: input.salikTagNumber,
     mulkiyaNumber: input.mulkiyaNumber,
     latitude: input.latitude,
@@ -343,7 +385,10 @@ export async function changeVehicle(
     notes: input.notes,
     branchId: input.branchId,
     legalEntityId: input.legalEntityId,
-    ownershipType: input.ownershipType,
+    ownershipType:
+      input.ownership !== undefined || ownershipType !== existing.ownershipType
+        ? ownershipType
+        : input.ownershipType,
     ownership,
     compliance: input.compliance,
     complianceState,
@@ -410,7 +455,7 @@ export async function changeVehicle(
     },
     meta,
   })
-  return toVehicleResource(updated, new Date())
+  return toVehicleDetail(await syncVehicleOwnershipLinks(updated))
 }
 
 /**
@@ -462,7 +507,7 @@ export async function changeVehicleStatus(
     metadata: { from, to, reason: input.reason },
     meta,
   })
-  return toVehicleResource(updated, new Date())
+  return toVehicleDetail(updated)
 }
 
 /** Deactivation is a status transition to INACTIVE (same rules, history and audit). */

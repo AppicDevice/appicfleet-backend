@@ -5,7 +5,6 @@ import {
   CLOSURE_FINANCIAL_STATUSES,
   CLOSURE_OPERATIONAL_STATUSES,
   CLOSURE_READINESS_STATUSES,
-  CONTRACT_TYPES,
   CONTRACT_STATUSES,
   SETTLEMENT_KINDS,
   SETTLEMENT_STATUSES,
@@ -134,11 +133,11 @@ type Persistable = {
   legalEntityId: { toString(): string }
   branchId: { toString(): string }
   contractNumber: string
-  type: string
-  status: string
-  customerId: { toString(): string }
-  customerSnapshot?: CustomerSnapshot
-  bookingId?: { toString(): string }
+    type: string
+    status: string
+    customerId?: { toString(): string }
+    customerSnapshot?: CustomerSnapshot
+    bookingId?: { toString(): string }
   currentVehicleId?: { toString(): string }
   currentPlate?: string
   currentVehicleName?: string
@@ -220,9 +219,9 @@ function toContract(doc: Persistable): ContractRecord {
     legalEntityId: doc.legalEntityId.toString(),
     branchId: doc.branchId.toString(),
     contractNumber: doc.contractNumber,
-    type: doc.type as ContractType,
+    type: (doc.type === 'DRAFT_B2C' ? 'B2C' : doc.type === 'DRAFT_B2B' ? 'B2B' : doc.type) as ContractType,
     status: doc.status as ContractStatus,
-    customerId: doc.customerId.toString(),
+    customerId: doc.customerId?.toString() ?? '',
     customerSnapshot: doc.customerSnapshot ?? undefined,
     bookingId: doc.bookingId?.toString(),
     currentVehicleId: doc.currentVehicleId?.toString(),
@@ -286,7 +285,7 @@ export async function insertContract(input: {
   contractNumber: string
   type: ContractType
   status: ContractStatus
-  customerId: string
+  customerId?: string
   customerSnapshot?: CustomerSnapshot
   bookingId?: string
   currentVehicleId?: string
@@ -312,7 +311,7 @@ export async function insertContract(input: {
       organizationId: toObjectId(input.organizationId),
       legalEntityId: toObjectId(input.legalEntityId),
       branchId: toObjectId(input.branchId),
-      customerId: toObjectId(input.customerId),
+      customerId: input.customerId ? toObjectId(input.customerId) : undefined,
       bookingId: input.bookingId ? toObjectId(input.bookingId) : undefined,
       currentVehicleId: input.currentVehicleId ? toObjectId(input.currentVehicleId) : undefined,
       additionalDriverCustomerId: input.additionalDriverCustomerId
@@ -439,7 +438,9 @@ export async function listContracts(input: {
   if (input.plate) {
     filter.currentPlate = { $regex: escapeRegex(input.plate), $options: 'i' }
   }
-  if (input.type) filter.type = input.type
+  if (input.type === 'B2C') filter.type = { $in: ['B2C', 'DRAFT_B2C'] }
+  else if (input.type === 'B2B') filter.type = { $in: ['B2B', 'DRAFT_B2B'] }
+  else if (input.type) filter.type = input.type
   if (input.activeOnly) filter.status = CONTRACT_STATUSES.ACTIVE
   else if (input.status) filter.status = input.status
   if (input.startsFrom || input.startsTo) {
@@ -530,7 +531,9 @@ export async function countContractsByStatusAndType(
     filter.legalEntityId = { $in: input.legalEntityIds.map((id) => toObjectId(id)).filter(Boolean) }
   }
   if (input.branchId) filter.branchId = toObjectId(input.branchId)
-  if (input.type) filter.type = input.type
+  if (input.type === 'B2C') filter.type = { $in: ['B2C', 'DRAFT_B2C'] }
+  else if (input.type === 'B2B') filter.type = { $in: ['B2B', 'DRAFT_B2B'] }
+  else if (input.type) filter.type = input.type
   if (input.search) {
     const pattern = { $regex: escapeRegex(input.search), $options: 'i' }
     const [customers, vehicles] = await Promise.all([
@@ -588,7 +591,6 @@ export async function countContractsByStatusAndType(
           $match: {
             ...filter,
             status: CONTRACT_STATUSES.DRAFT,
-            type: { $in: [CONTRACT_TYPES.DRAFT_B2C, CONTRACT_TYPES.DRAFT_B2B] },
           },
         },
         {
@@ -741,6 +743,7 @@ export async function insertCharge(input: {
   taxRatePercent?: string
   taxAmount?: string
   liabilityKind?: 'NONE' | 'WAIVER' | 'SECURITY_DEPOSIT'
+  billingStatus?: 'PENDING' | 'INVOICED' | 'CREDITED' | 'WAIVED'
 }) {
   try {
     const doc = await ContractCharge.create({
@@ -748,6 +751,7 @@ export async function insertCharge(input: {
       taxRatePercent: input.taxRatePercent ?? '0.00',
       taxAmount: input.taxAmount ?? '0.00',
       liabilityKind: input.liabilityKind ?? 'NONE',
+      billingStatus: input.billingStatus ?? (input.totalAmount.startsWith('-') ? 'CREDITED' : 'PENDING'),
       contractId: toObjectId(input.contractId),
       organizationId: toObjectId(input.organizationId),
       createdBy: toObjectId(input.createdBy),
@@ -921,6 +925,8 @@ export async function insertReplacement(input: {
   billingMethod?: string
   billingSnapshot?: Record<string, unknown>
   expectedReturnAt?: Date
+  previousVehicleStatus?: string
+  holdAssignmentId?: string
   requestedBy: string
   approvedBy: string
 }) {
@@ -951,15 +957,61 @@ export async function insertReplacement(input: {
     billingMethod: input.billingMethod,
     billingSnapshot: input.billingSnapshot,
     expectedReturnAt: input.expectedReturnAt,
+    previousVehicleStatus: input.previousVehicleStatus,
+    holdAssignmentId: input.holdAssignmentId ? toObjectId(input.holdAssignmentId) : undefined,
     requestedBy: toObjectId(input.requestedBy),
     approvedBy: toObjectId(input.approvedBy),
   })
+}
+
+export async function markReplacementRestored(input: {
+  replacementId: string
+  organizationId: string
+  restorationAssignmentId: string
+  restoredAt: Date
+}) {
+  const id = toObjectId(input.replacementId)
+  const organizationId = toObjectId(input.organizationId)
+  if (!id || !organizationId) return null
+  return ContractReplacement.findOneAndUpdate(
+    { _id: id, organizationId, status: 'COMPLETED' },
+    {
+      $set: {
+        status: 'RESTORED',
+        restorationAssignmentId: toObjectId(input.restorationAssignmentId),
+        restoredAt: input.restoredAt,
+      },
+    },
+    { new: true },
+  ).lean()
 }
 
 export async function listReplacements(contractId: string) {
   const id = toObjectId(contractId)
   if (!id) return []
   return ContractReplacement.find({ contractId: id }).sort({ occurredAt: 1 }).lean()
+}
+
+export async function setReplacementHoldAssignment(input: {
+  replacementId: string
+  organizationId: string
+  holdAssignmentId: string
+}) {
+  const id = toObjectId(input.replacementId)
+  const organizationId = toObjectId(input.organizationId)
+  const holdAssignmentId = toObjectId(input.holdAssignmentId)
+  if (!id || !organizationId || !holdAssignmentId) return null
+  return ContractReplacement.findOneAndUpdate(
+    { _id: id, organizationId },
+    { $set: { holdAssignmentId } },
+    { new: true },
+  ).lean()
+}
+
+export async function markChargesBillingStatus(chargeIds: string[], billingStatus: 'PENDING' | 'INVOICED' | 'CREDITED' | 'WAIVED') {
+  const ids = chargeIds.map((id) => toObjectId(id)).filter(Boolean)
+  if (ids.length === 0) return
+  await ContractCharge.updateMany({ _id: { $in: ids } }, { $set: { billingStatus } })
 }
 
 export async function findHandover(contractId: string) {

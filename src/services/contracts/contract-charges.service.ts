@@ -10,20 +10,36 @@ import {
 import { addMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
 import { conflict } from '../../utils/httpErrors.js'
 import { resolveAddonFeeString } from '../addons/addon-period-fee.js'
-import { extensionRentalAmount, periodUnits, type RentalPeriod } from './contract-pricing.js'
+import {
+  applyProratedRentalFromDetails,
+  partialPeriodPolicyFromFlag,
+  periodFeeForWindow,
+  rateTypeForPeriod,
+  rentalDurationDays,
+  resolveCustomPeriodDays,
+  resolveRentalPeriod as resolveBillingPeriod,
+  type RentalPeriod,
+} from '../pricing/rental-pricing.service.js'
+import { extensionRentalAmount } from './contract-pricing.js'
 
-type CustomAddonRow = { enabled?: boolean; fee?: string; qty?: string }
+type CustomAddonRow = { enabled?: boolean; fee?: string; qty?: string; oneTime?: boolean }
 
-function resolveRentalPeriod(details: Record<string, unknown>): RentalPeriod {
-  const raw = String(details.rentalPeriod || 'daily').trim().toLowerCase()
-  if (raw === 'weekly' || raw === 'monthly') return raw
-  return 'daily'
+function flagOf(value: unknown): boolean {
+  return value === true || value === 'true' || value === 1 || value === '1'
 }
 
-function rateTypeForPeriod(period: RentalPeriod): 'DAILY' | 'WEEKLY' | 'MONTHLY' {
-  if (period === 'weekly') return 'WEEKLY'
-  if (period === 'monthly') return 'MONTHLY'
-  return 'DAILY'
+function moneyOf(value: unknown): string {
+  const raw = value == null ? '' : String(value).trim()
+  if (!raw) return '0.00'
+  try {
+    return normalizeMoney(raw)
+  } catch {
+    return '0.00'
+  }
+}
+
+function resolveRentalPeriod(details: Record<string, unknown>): RentalPeriod {
+  return resolveBillingPeriod(details.rentalPeriod)
 }
 
 function taxOn(amount: string, ratePercent: string): { taxAmount: string; totalWithTax: string } {
@@ -72,14 +88,14 @@ export async function syncContractProtectionCharges(
   let skipped = 0
   const periodStart = contract.startsAt
   const periodEnd = contract.endsAt
-  const days = Math.max(
-    1,
-    Math.ceil((periodEnd.getTime() - periodStart.getTime()) / (24 * 60 * 60 * 1000)),
-  )
+  const days = Math.max(1, rentalDurationDays(periodStart, periodEnd) || 1)
 
   const rentalPeriod = resolveRentalPeriod(details)
-  const units = Math.max(1, periodUnits(days, rentalPeriod) || 1)
+  const customPeriodDays = resolveCustomPeriodDays(details.customPeriodDays)
+  const policy = partialPeriodPolicyFromFlag(applyProratedRentalFromDetails(details))
   const chargeRateType = rateTypeForPeriod(rentalPeriod)
+  const windowFee = (fee: string, qty = 1) =>
+    multiplyMoney(periodFeeForWindow(fee, days, rentalPeriod, policy, customPeriodDays), qty)
 
   async function ensureLine(input: {
     kind: string
@@ -148,11 +164,12 @@ export async function syncContractProtectionCharges(
           ? normalizeMoney(catalogFee)
           : '0.00'
     if (fee === '0.00') continue
+    const billed = windowFee(fee)
     await ensureLine({
       kind: CHARGE_KINDS.PROTECTION,
       sourceId: `protection:${code}`,
-      unitAmount: fee,
-      quantityDays: units,
+      unitAmount: billed,
+      quantityDays: 1,
       liabilityKind: 'WAIVER',
     })
   }
@@ -160,28 +177,123 @@ export async function syncContractProtectionCharges(
   for (const [code, row] of Object.entries(customAddons)) {
     if (!row?.enabled) continue
     const addon = byCode.get(code.toUpperCase())
-    if (!addon) continue
-    const catalogFee = resolveAddonFeeString(addon, rentalPeriod)
+    const catalogFee = addon ? resolveAddonFeeString(addon, rentalPeriod) : undefined
     const feeRaw = row.fee?.trim() || catalogFee || '0'
     const fee = normalizeMoney(feeRaw || '0')
     if (fee === '0.00') continue
     const qty = Math.max(1, Number.parseInt(row.qty || '1', 10) || 1)
-    const isAddress = addon.chargeType === ADDON_CHARGE_TYPES.ADDRESS_FEE
-    const isPerUnit = addon.chargeType === ADDON_CHARGE_TYPES.PER_UNIT
-    // Address fees are one-shot; recurring extras bill per rental period unit.
-    const quantityDays = isAddress ? qty : isPerUnit ? qty * units : units
+    const isAddress = addon?.chargeType === ADDON_CHARGE_TYPES.ADDRESS_FEE || row.oneTime === true
+    // Address fees are one-shot; recurring extras follow the rental billing policy.
+    const billed = isAddress ? multiplyMoney(fee, qty) : windowFee(fee, qty)
     const liabilityKind =
-      addon.liabilityKind === ADDON_LIABILITY_KINDS.WAIVER
+      addon?.liabilityKind === ADDON_LIABILITY_KINDS.WAIVER
         ? 'WAIVER'
-        : addon.liabilityKind === ADDON_LIABILITY_KINDS.SECURITY_DEPOSIT
+        : addon?.liabilityKind === ADDON_LIABILITY_KINDS.SECURITY_DEPOSIT
           ? 'SECURITY_DEPOSIT'
           : 'NONE'
     await ensureLine({
-      kind: addon.category === ADDON_CATEGORIES.PROTECTION ? CHARGE_KINDS.PROTECTION : CHARGE_KINDS.ADDON,
+      kind: addon?.category === ADDON_CATEGORIES.PROTECTION ? CHARGE_KINDS.PROTECTION : CHARGE_KINDS.ADDON,
       sourceId: `addon:${code.toUpperCase()}`,
-      unitAmount: fee,
-      quantityDays,
+      unitAmount: billed,
+      quantityDays: 1,
       liabilityKind,
+    })
+  }
+
+  // Manual form stores delivery / baby seats / insurance as dedicated flags, not customAddons.
+  // Contract and PDF totals include those extras; activation must bill the same amounts.
+  if (flagOf(details.deliver)) {
+    const catalogFee = byCode.get('DELIVER')
+      ? resolveAddonFeeString(byCode.get('DELIVER')!, rentalPeriod)
+      : undefined
+    const fee = moneyOf(details.deliveryFee || catalogFee)
+    if (fee !== '0.00') {
+      await ensureLine({
+        kind: CHARGE_KINDS.ADDON,
+        sourceId: 'addon:DELIVER',
+        unitAmount: fee,
+        quantityDays: 1,
+        liabilityKind: 'NONE',
+      })
+    }
+  }
+
+  if (flagOf(details.babySeats) || moneyOf(details.babySeatFee) !== '0.00') {
+    const catalogFee = byCode.get('BABY_SEATS')
+      ? resolveAddonFeeString(byCode.get('BABY_SEATS')!, rentalPeriod)
+      : undefined
+    const fee = moneyOf(details.babySeatFee || catalogFee)
+    const qty = Math.max(1, Number.parseInt(String(details.babySeatCount || '1'), 10) || 1)
+    if (fee !== '0.00') {
+      await ensureLine({
+        kind: CHARGE_KINDS.ADDON,
+        sourceId: 'addon:BABY_SEATS',
+        unitAmount: windowFee(fee, qty),
+        quantityDays: 1,
+        liabilityKind: 'NONE',
+      })
+    }
+  }
+
+  if (flagOf(details.insurance)) {
+    const catalogFee = byCode.get('INSURANCE')
+      ? resolveAddonFeeString(byCode.get('INSURANCE')!, rentalPeriod)
+      : undefined
+    const fee = moneyOf(details.insuranceFee || catalogFee)
+    if (fee !== '0.00') {
+      await ensureLine({
+        kind: CHARGE_KINDS.ADDON,
+        sourceId: 'addon:INSURANCE',
+        unitAmount: windowFee(fee),
+        quantityDays: 1,
+        liabilityKind: 'NONE',
+      })
+    }
+  }
+
+  const pickup = moneyOf(details.pickupCharge)
+  if (pickup !== '0.00') {
+    await ensureLine({
+      kind: CHARGE_KINDS.ADDON,
+      sourceId: 'addon:PICKUP',
+      unitAmount: pickup,
+      quantityDays: 1,
+      liabilityKind: 'NONE',
+    })
+  }
+  const dropOff = moneyOf(details.dropOffCharge)
+  if (dropOff !== '0.00') {
+    await ensureLine({
+      kind: CHARGE_KINDS.ADDON,
+      sourceId: 'addon:DROPOFF',
+      unitAmount: dropOff,
+      quantityDays: 1,
+      liabilityKind: 'NONE',
+    })
+  }
+  if (flagOf(details.cardooRent)) {
+    const fee = moneyOf(details.cardooAmount) !== '0.00' ? moneyOf(details.cardooAmount) : moneyOf(details.cardooFee)
+    if (fee !== '0.00') {
+      await ensureLine({
+        kind: CHARGE_KINDS.ADDON,
+        sourceId: 'addon:CARDOO',
+        unitAmount: fee,
+        quantityDays: 1,
+        liabilityKind: 'NONE',
+      })
+    }
+  }
+  const extraDriver =
+    moneyOf(details.additionalDriverCharge) !== '0.00'
+      ? moneyOf(details.additionalDriverCharge)
+      : moneyOf(details.addDriverFee)
+  if (extraDriver !== '0.00') {
+    await ensureLine({
+      kind: CHARGE_KINDS.ADDON,
+      sourceId: 'addon:ADDITIONAL_DRIVER',
+      unitAmount: extraDriver,
+      quantityDays: 1,
+      liabilityKind: 'NONE',
     })
   }
 
@@ -211,11 +323,12 @@ export async function resolveExtensionPeriodAddonLines(input: {
   const details = (input.contract.details ?? {}) as Record<string, unknown>
   const calendarDays = Math.max(1, input.units)
   const chargeRateType = rateTypeForPeriod(input.rentalPeriod)
+  const customPeriodDays = resolveCustomPeriodDays(details.customPeriodDays)
   const lines: ExtensionAddonLine[] = []
   const prefix = `extension:${input.extensionId}`
 
   const billProRata = (fee: string, qty = 1): { unitAmount: string; quantityDays: number } => {
-    const single = extensionRentalAmount(fee, calendarDays, input.rentalPeriod)
+    const single = extensionRentalAmount(fee, calendarDays, input.rentalPeriod, customPeriodDays)
     if (qty <= 1) {
       // Keep exact pro-rata as one line (remainder cents).
       return { unitAmount: single, quantityDays: 1 }

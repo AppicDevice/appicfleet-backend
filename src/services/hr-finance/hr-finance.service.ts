@@ -3,6 +3,7 @@ import { DOC_STATUSES, PAYMENT_STATUSES } from '../../constants/finance.js'
 import {
   COMMISSION_BASES,
   COMMISSION_STATUSES,
+  COMMISSION_TIER_MODES,
   ENCASHMENT_STATUSES,
   RECOVERY_STATUSES,
   SETTLEMENT_STATUSES,
@@ -66,6 +67,7 @@ import { toPublicEnum } from '../../constants/vehicles.js'
 import { loadAccessibleEmployee, requireHrOrganization } from '../hr/hr-access.js'
 import { changeEmployeeStatus } from '../hr/employee.service.js'
 import { EMPLOYMENT_STATUSES } from '../../constants/hr.js'
+import { previewSettlementAmounts } from './settlement-preview.service.js'
 import {
   assertShareTotal,
   commissionAmount,
@@ -105,16 +107,30 @@ export async function assertAttendancePeriodUnlocked(
 export async function createCommissionPlan(ctx: AccessContext, body: Record<string, unknown>, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.HR_COMMISSION_MANAGE)
   const organizationId = await requireHrOrganization(ctx, body.organizationId as string | undefined)
+  const basis = String(body.basis).toUpperCase()
+  if (basis === COMMISSION_BASES.TIER && (!Array.isArray(body.tiers) || body.tiers.length === 0)) {
+    throw invalidField('tiers', 'Add at least one commission range for a tiered plan.')
+  }
   const created = await insertCommissionPlan({
     organizationId,
     legalEntityId: body.legalEntityId,
     code: String(body.code).trim().toUpperCase(),
     name: String(body.name).trim(),
-    basis: String(body.basis).toUpperCase(),
+    basis,
     ratePercent: body.ratePercent ? moneyOf('ratePercent', body.ratePercent) : undefined,
     fixedAmount: body.fixedAmount ? moneyOf('fixedAmount', body.fixedAmount) : undefined,
     targetAmount: body.targetAmount ? moneyOf('targetAmount', body.targetAmount) : undefined,
-    tiers: Array.isArray(body.tiers) ? body.tiers : [],
+    tierMode: String(body.tierMode ?? COMMISSION_TIER_MODES.WHOLE_AMOUNT).toUpperCase(),
+    tiers: Array.isArray(body.tiers)
+      ? body.tiers.map((row) => {
+          const tier = row as { fromAmount: string; toAmount?: string; ratePercent: string }
+          return {
+            fromAmount: moneyOf('tiers.fromAmount', tier.fromAmount),
+            toAmount: tier.toAmount ? moneyOf('tiers.toAmount', tier.toAmount) : undefined,
+            ratePercent: moneyOf('tiers.ratePercent', tier.ratePercent),
+          }
+        })
+      : [],
     currency: String(body.currency ?? 'AED').toUpperCase(),
     status: 'ACTIVE',
     effectiveFrom: new Date(String(body.effectiveFrom ?? new Date().toISOString())),
@@ -128,7 +144,12 @@ export async function createCommissionPlan(ctx: AccessContext, body: Record<stri
     organizationId,
     meta,
   })
-  return { ...created, basis: toPublicEnum(created.basis as never), status: toPublicEnum(created.status as never) }
+  return {
+    ...created,
+    basis: toPublicEnum(created.basis as never),
+    tierMode: toPublicEnum((created.tierMode ?? COMMISSION_TIER_MODES.WHOLE_AMOUNT) as never),
+    status: toPublicEnum(created.status as never),
+  }
 }
 
 export async function listCommissionPlansService(ctx: AccessContext, query: Record<string, unknown>) {
@@ -139,6 +160,7 @@ export async function listCommissionPlansService(ctx: AccessContext, query: Reco
     items: items.map((row) => ({
       ...row,
       basis: toPublicEnum(row.basis as never),
+      tierMode: toPublicEnum((row.tierMode ?? COMMISSION_TIER_MODES.WHOLE_AMOUNT) as never),
       status: toPublicEnum(row.status as never),
     })),
   }
@@ -275,6 +297,7 @@ export async function generatePeriodCommission(ctx: AccessContext, body: Record<
               ratePercent: plan.ratePercent,
               targetAmount: plan.targetAmount,
               tiers: plan.tiers,
+              tierMode: plan.tierMode as never,
             })
       const amount = splitAmount(raw, split.sharePercent)
       if (compareMoney(amount, '0.00') <= 0) continue
@@ -326,6 +349,7 @@ export async function generatePeriodCommission(ctx: AccessContext, body: Record<
         ratePercent: plan.ratePercent,
         targetAmount: plan.targetAmount,
         tiers: plan.tiers,
+        tierMode: plan.tierMode as never,
       })
       const amount = splitAmount(raw, split.sharePercent)
       if (compareMoney(amount, '0.00') <= 0) continue
@@ -844,14 +868,19 @@ export async function createSettlement(ctx: AccessContext, body: Record<string, 
   const employee = await loadAccessibleEmployee(ctx, String(body.employeeId), body.organizationId as string | undefined)
   const existing = await findOpenSettlementForEmployee(employee.organizationId, employee.id)
   if (existing) throw conflict('This employee already has an open or completed final settlement.')
+  const preview = await previewSettlementAmounts(ctx, {
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    payrollAlreadySettled: Boolean(body.payrollAlreadySettled),
+  })
   const amounts = {
-    outstandingSalary: moneyOf('outstandingSalary', body.outstandingSalary ?? '0.00'),
-    eligibleCommission: moneyOf('eligibleCommission', body.eligibleCommission ?? '0.00'),
-    approvedReimbursements: moneyOf('approvedReimbursements', body.approvedReimbursements ?? '0.00'),
-    leaveEncashment: moneyOf('leaveEncashment', body.leaveEncashment ?? '0.00'),
+    outstandingSalary: preview.outstandingSalary,
+    eligibleCommission: preview.eligibleCommission,
+    approvedReimbursements: preview.approvedReimbursements,
+    leaveEncashment: preview.leaveEncashment,
     gratuityAmount: moneyOf('gratuityAmount', body.gratuityAmount ?? '0.00'),
-    outstandingAdvances: moneyOf('outstandingAdvances', body.outstandingAdvances ?? '0.00'),
-    authorizedRecoveries: moneyOf('authorizedRecoveries', body.authorizedRecoveries ?? '0.00'),
+    outstandingAdvances: preview.outstandingAdvances,
+    authorizedRecoveries: preview.authorizedRecoveries,
   }
   const netPayable = settlementNet(amounts)
   const settlementNumber = await nextHrFinanceNumber(employee.organizationId, 'settlement', 'FS')
@@ -943,6 +972,13 @@ export async function postSettlement(ctx: AccessContext, id: string, meta: Reque
     meta,
   })
   return updated
+}
+
+export async function previewSettlementService(
+  ctx: AccessContext,
+  query: { organizationId?: string; employeeId: string; payrollAlreadySettled?: boolean },
+) {
+  return previewSettlementAmounts(ctx, query)
 }
 
 export async function listSettlementsService(ctx: AccessContext, query: Record<string, unknown>) {

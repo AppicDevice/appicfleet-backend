@@ -9,6 +9,12 @@ export const COMMISSION_BASES = {
 } as const
 export type CommissionBasis = (typeof COMMISSION_BASES)[keyof typeof COMMISSION_BASES]
 
+export const COMMISSION_TIER_MODES = {
+  WHOLE_AMOUNT: 'WHOLE_AMOUNT',
+  INCREMENTAL: 'INCREMENTAL',
+} as const
+export type CommissionTierMode = (typeof COMMISSION_TIER_MODES)[keyof typeof COMMISSION_TIER_MODES]
+
 export const COMMISSION_STATUSES = {
   POTENTIAL: 'POTENTIAL',
   EARNED: 'EARNED',

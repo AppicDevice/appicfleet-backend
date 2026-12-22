@@ -31,7 +31,6 @@ import {
 } from '../../repositories/bookings/booking.repository.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
 import {
-  findActiveAssignmentsOverlapping,
   insertVehicleAssignment,
   releaseVehicleAssignment,
 } from '../../repositories/vehicles/vehicle-assignment.repository.js'
@@ -53,8 +52,7 @@ import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/au
 import { assertBranchAccess, assertPermission } from '../authorization/authorization.service.js'
 import { canAccessCustomer } from '../customers/customer-access.js'
 import { assertCreditAllowsCommitment } from '../customers/credit-exposure.service.js'
-import { decideAssignment } from '../vehicles/availability-rules.js'
-import { isNonOperationalStatus } from '../vehicles/status-rules.js'
+import { assertVehicleAssignable } from '../vehicles/vehicle-availability.service.js'
 import { loadAccessibleVehicle } from '../vehicles/vehicle-access.js'
 import { withVehicleLock } from '../vehicles/vehicle-lock.service.js'
 import { canAccessBooking, isOrganizationWide, loadAccessibleBooking, resolveBookingOrganization } from './booking-access.js'
@@ -132,19 +130,11 @@ async function reserveWindow(
   if (!current || current.organizationId !== vehicle.organizationId) {
     throw notFound('Vehicle was not found.')
   }
-  if (isNonOperationalStatus(current.status)) {
-    throw conflict(`Vehicle is ${toPublicEnum(current.status)} and cannot be reserved.`)
-  }
-  const overlapping = await findActiveAssignmentsOverlapping(
-    current.id,
-    current.organizationId,
-    startsAt,
-    endsAt,
+  await assertVehicleAssignable(
+    current,
+    { startsAt, endsAt },
+    { message: 'That vehicle is no longer available for this period. Choose another vehicle or time.' },
   )
-  const decision = decideAssignment(overlapping, { startsAt, endsAt })
-  if (!decision.accepted) {
-    throw conflict('That vehicle is no longer available for this period. Choose another vehicle or time.')
-  }
   return insertVehicleAssignment({
     vehicleId: current.id,
     organizationId: current.organizationId,
@@ -465,29 +455,16 @@ export async function confirmBooking(
     if (!vehicle || vehicle.organizationId !== current.organizationId) {
       throw notFound('Vehicle was not found.')
     }
-    if (isNonOperationalStatus(vehicle.status)) {
-      throw conflict(
-        `Vehicle is ${toPublicEnum(vehicle.status)} and is no longer available. Place a new hold on another vehicle or time.`,
-      )
-    }
-
     // D033 — confirm-time availability revalidation (exclude this booking's own hold assignment).
-    const overlapping = await findActiveAssignmentsOverlapping(
-      vehicle.id,
-      vehicle.organizationId,
-      current.startsAt,
-      current.endsAt,
+    await assertVehicleAssignable(
+      vehicle,
+      { startsAt: current.startsAt, endsAt: current.endsAt },
+      {
+        excludeAssignmentIds: current.assignmentId ? [current.assignmentId] : [],
+        message:
+          'That vehicle is no longer available for this period. Place a new hold on another vehicle or time.',
+      },
     )
-    const foreign = overlapping.filter((row) => row.id !== current.assignmentId)
-    const decision = decideAssignment(foreign, {
-      startsAt: current.startsAt,
-      endsAt: current.endsAt,
-    })
-    if (!decision.accepted) {
-      throw conflict(
-        'That vehicle is no longer available for this period. Place a new hold on another vehicle or time.',
-      )
-    }
 
     const customer = await findCustomerById(current.customerId)
     if (customer && customer.status !== CUSTOMER_STATUSES.ACTIVE) {
@@ -671,8 +648,19 @@ export async function searchAvailability(ctx: AccessContext, query: Availability
     query.startsAt,
     query.endsAt,
   )
-  const items = candidates
-    .filter((vehicle) => !blocked.has(vehicle.id))
+  const { evaluateVehicleAvailability } = await import('../vehicles/vehicle-availability.service.js')
+  const rentable = []
+  for (const candidate of candidates) {
+    if (blocked.has(candidate.id)) continue
+    const vehicle = await findVehicleById(candidate.id)
+    if (!vehicle) continue
+    const decision = await evaluateVehicleAvailability(vehicle, {
+      startsAt: query.startsAt,
+      endsAt: query.endsAt,
+    })
+    if (decision.available) rentable.push(candidate)
+  }
+  const items = rentable
     .map((vehicle) => ({
       id: vehicle.id,
       plateNumber: vehicle.plateNumber,

@@ -661,6 +661,7 @@ function toExpense(doc: Lean) {
     vendorName: doc.vendorName ? String(doc.vendorName) : undefined,
     vehicleId: doc.vehicleId ? sid(doc.vehicleId) : undefined,
     vehiclePlate: doc.vehiclePlate ? String(doc.vehiclePlate) : undefined,
+    vehicleOwnershipType: doc.vehicleOwnershipType ? String(doc.vehicleOwnershipType) : undefined,
     contractId: doc.contractId ? sid(doc.contractId) : undefined,
     employeeUserId: doc.employeeUserId ? sid(doc.employeeUserId) : undefined,
     expenseByEmployeeId: doc.expenseByEmployeeId ? sid(doc.expenseByEmployeeId) : undefined,

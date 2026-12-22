@@ -19,6 +19,7 @@ import {
   getDebitNoteHandler,
   getDepositHandler,
   getInvoiceHandler,
+  getInvoiceLedgerReconciliationHandler,
   getInvoiceStatsHandler,
   getPaymentHandler,
   getReceiptHandler,
@@ -80,6 +81,12 @@ depositRouter.use(authenticate)
 
 invoiceRouter.get('/', requirePermission(PERMISSIONS.INVOICE_VIEW), validate({ query: listInvoicesQuerySchema }), listInvoicesHandler)
 invoiceRouter.get('/stats', requirePermission(PERMISSIONS.INVOICE_VIEW), validate({ query: listInvoicesQuerySchema }), getInvoiceStatsHandler)
+invoiceRouter.get(
+  '/ledger-reconciliation',
+  requirePermission(PERMISSIONS.INVOICE_VIEW),
+  validate({ query: listInvoicesQuerySchema }),
+  getInvoiceLedgerReconciliationHandler,
+)
 invoiceRouter.post('/', requirePermission(PERMISSIONS.INVOICE_CREATE), validate({ body: createInvoiceBodySchema }), createInvoiceHandler)
 invoiceRouter.get('/:id', requirePermission(PERMISSIONS.INVOICE_VIEW), validate({ params: idParamsSchema }), getInvoiceHandler)
 invoiceRouter.get(

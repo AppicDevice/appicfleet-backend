@@ -4,11 +4,12 @@ import { intervalsOverlap, type Interval } from '../vehicles/intervals.js'
 
 const S = CONTRACT_STATUSES
 
-/** Draft B2C and Draft B2B are a type plus DRAFT, not separate models. */
+/** Type is commercial kind. Status is lifecycle. Draft is never a contract type. */
 export const CONTRACT_TRANSITIONS: Readonly<Record<ContractStatus, readonly ContractStatus[]>> = {
   [S.DRAFT]: [S.PENDING_APPROVAL, S.CANCELLED],
   [S.PENDING_APPROVAL]: [S.APPROVED, S.CANCELLED],
-  [S.APPROVED]: [S.ACTIVE, S.CANCELLED],
+  [S.APPROVED]: [S.RESERVED, S.ACTIVE, S.CANCELLED],
+  [S.RESERVED]: [S.ACTIVE, S.CANCELLED],
   [S.ACTIVE]: [S.SUSPENDED, S.COMPLETED, S.TERMINATED],
   [S.SUSPENDED]: [S.ACTIVE, S.TERMINATED],
   [S.COMPLETED]: [],
@@ -20,37 +21,123 @@ export function canTransition(from: ContractStatus, to: ContractStatus): boolean
   return CONTRACT_TRANSITIONS[from].includes(to)
 }
 
+/** Soft-deleted contracts stay in finance history and leave operational views. */
+export const CONTRACT_NOT_DELETED = { deletedAt: null } as const
+
+export const FLEET_CALENDAR_CONTRACT_STATUSES: readonly ContractStatus[] = [
+  S.PENDING_APPROVAL,
+  S.APPROVED,
+  S.RESERVED,
+  S.ACTIVE,
+  S.SUSPENDED,
+  S.COMPLETED,
+  S.TERMINATED,
+]
+
+export function contractIsTrashed(deletedAt?: Date | null): boolean {
+  return deletedAt != null
+}
+
+/** Reserved holds a vehicle before the rental is active. Draft never reserves. */
+export function contractIsReserved(status: string): boolean {
+  return status === S.RESERVED || status === S.APPROVED || status === S.PENDING_APPROVAL
+}
+
+export function contractIsDraft(status: string): boolean {
+  return status === S.DRAFT
+}
+
+export function contractCanBeInvoiced(status: string): boolean {
+  return status === S.ACTIVE || status === S.SUSPENDED || status === S.COMPLETED || status === S.TERMINATED
+}
+
+export function contractIsOpenRental(status: string): boolean {
+  return status === S.ACTIVE || status === S.SUSPENDED
+}
+
+export function contractVisibleOnFleetCalendar(input: {
+  status: string
+  deletedAt?: Date | null
+}): boolean {
+  if (contractIsTrashed(input.deletedAt)) return false
+  if (input.status === S.CANCELLED) return false
+  return (FLEET_CALENDAR_CONTRACT_STATUSES as readonly string[]).includes(input.status)
+}
+
+export function assignmentBlocksAvailability(contract?: {
+  status?: string
+  deletedAt?: Date | null
+} | null): boolean {
+  if (!contract) return true
+  if (contractIsTrashed(contract.deletedAt)) return false
+  if (contract.status === S.CANCELLED) return false
+  if (contract.status === S.DRAFT) return false
+  if (contract.status === S.COMPLETED || contract.status === S.TERMINATED) return false
+  return true
+}
+
+export function assignmentVisibleOnFleetCalendar(input: {
+  assignmentStatus: string
+  contract?: { status: string; deletedAt?: Date | null } | null
+}): boolean {
+  if (!input.contract) {
+    return (
+      input.assignmentStatus === 'ACTIVE' ||
+      input.assignmentStatus === 'RELEASED' ||
+      input.assignmentStatus === 'SUSPENDED'
+    )
+  }
+  if (!contractVisibleOnFleetCalendar(input.contract)) return false
+  // Released and suspended replacement segments stay visible while the contract is still open.
+  return (
+    input.assignmentStatus === 'ACTIVE' ||
+    input.assignmentStatus === 'RELEASED' ||
+    input.assignmentStatus === 'SUSPENDED'
+  )
+}
+
+/** Open rentals stay on the calendar after the planned end until they are closed. */
+export function calendarEventEnd(input: {
+  status: string
+  endsAt: Date
+  now: Date
+  viewTo: Date
+}): Date {
+  if (!contractIsOpenRental(input.status)) return input.endsAt
+  if (input.endsAt.getTime() >= input.now.getTime()) return input.endsAt
+  return input.now.getTime() < input.viewTo.getTime() ? input.now : input.viewTo
+}
+
 /** B2C is an individual. B2B and LPO are companies. Borrow may use either; the vehicle must be borrowed.
- *  DRAFT_B2C mirrors B2C, DRAFT_B2B mirrors B2B.
  *  OLD_CONTRACT and NON_REVENUE accept any customer type. */
 export function requiredCustomerType(type: ContractType): CustomerType | undefined {
-  if (type === CONTRACT_TYPES.B2C || type === CONTRACT_TYPES.DRAFT_B2C) return CUSTOMER_TYPES.INDIVIDUAL
-  if (type === CONTRACT_TYPES.B2B || type === CONTRACT_TYPES.DRAFT_B2B || type === CONTRACT_TYPES.LPO) {
+  const live = promoteDraftLeaseType(type)
+  if (live === CONTRACT_TYPES.B2C) return CUSTOMER_TYPES.INDIVIDUAL
+  if (live === CONTRACT_TYPES.B2B || live === CONTRACT_TYPES.LPO) {
     return CUSTOMER_TYPES.CORPORATE
   }
   return undefined
 }
 
 export function isDraftType(type: ContractType, status: ContractStatus): boolean {
-  return (
-    status === S.DRAFT &&
-    (type === CONTRACT_TYPES.B2C ||
-      type === CONTRACT_TYPES.B2B ||
-      type === CONTRACT_TYPES.DRAFT_B2C ||
-      type === CONTRACT_TYPES.DRAFT_B2B)
-  )
+  void type
+  return status === S.DRAFT
 }
 
-/** Draft B2C / Draft B2B stay inactive until a customer signature pad image exists. */
-export function requiresCustomerSignatureForActivation(type: ContractType): boolean {
-  return type === CONTRACT_TYPES.DRAFT_B2C || type === CONTRACT_TYPES.DRAFT_B2B
+/** Signature is collected on the contract; saving a draft never activates it. */
+export function requiresCustomerSignatureForActivation(_type: ContractType): boolean {
+  return false
 }
 
-/** Promote draft lease types to live B2C / B2B when the signature unlocks activation. */
+/** Historical Draft B2C / Draft B2B types collapse to B2C / B2B. Draft is a status. */
 export function promoteDraftLeaseType(type: ContractType): ContractType {
   if (type === CONTRACT_TYPES.DRAFT_B2C) return CONTRACT_TYPES.B2C
   if (type === CONTRACT_TYPES.DRAFT_B2B) return CONTRACT_TYPES.B2B
   return type
+}
+
+export function canonicalContractType(type: ContractType): ContractType {
+  return promoteDraftLeaseType(type)
 }
 
 /** Next slice must start where the current window ends. A later start is a gap. An earlier start overlaps. */

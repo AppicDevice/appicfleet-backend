@@ -8,7 +8,7 @@ import {
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
-import { findContractById, listCharges } from '../../repositories/contracts/contract.repository.js'
+import { findContractById, listCharges, markChargesBillingStatus } from '../../repositories/contracts/contract.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import {
   allocateDocumentNumber,
@@ -22,14 +22,13 @@ import {
   listInvoices,
   recordFinanceStatusEvent,
   replaceInvoiceLines,
-  setInvoiceAccountingJournal,
   transitionInvoice,
   updateInvoiceDraft as persistInvoiceDraft,
   type InvoiceRecord,
 } from '../../repositories/finance/finance.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
-import { normalizeMoney } from '../../utils/money.js'
+import { addMoney, compareMoney, normalizeMoney } from '../../utils/money.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertAnyPermission, assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
@@ -41,11 +40,18 @@ import {
   loadAccessibleInvoice,
   resolveFinanceOrganization,
 } from './finance-access.js'
+import { JOURNAL_STATUSES } from '../../constants/accounting.js'
 import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
+import { findJournalById, findJournalBySourceKey } from '../../repositories/accounting/accounting.repository.js'
 import { reverseJournal } from '../accounting/posting.service.js'
 import { assertDraftMutable, canTransitionDoc } from './finance-rules.js'
 import { calculateInvoice, type InvoiceLineInput } from './invoice-calc.js'
 import { toInvoiceDetail, toInvoiceResource } from './finance.mapper.js'
+import {
+  calculateContractRental,
+  invoiceLineAmountsFromCharge,
+  invoiceTaxFromDetails,
+} from '../pricing/rental-pricing.service.js'
 
 type LineBody = {
   description: string
@@ -179,6 +185,9 @@ async function resolveLines(
   }
   if (chargeIds?.length) {
     if (!contractId) throw invalidField('contractId', 'Contract is required when selecting charges.')
+    const contract = await findContractById(contractId)
+    const details = ((contract?.details ?? {}) as Record<string, unknown>)
+    const contractTax = invoiceTaxFromDetails(details)
     const charges = await listCharges(contractId)
     for (const chargeId of chargeIds) {
       const charge = charges.find((row) => String(row._id) === chargeId)
@@ -187,16 +196,26 @@ async function resolveLines(
       const sourceId = String(charge._id)
       const existing = await findInvoiceLineBySource(organizationId, INVOICE_LINE_SOURCES.CONTRACT_CHARGE, sourceId)
       if (existing) throw conflict('This contract charge is already on an invoice.')
-      const chargeTaxRate =
+      const billed = invoiceLineAmountsFromCharge(charge)
+      const storedTax =
         charge.taxRatePercent != null && String(charge.taxRatePercent).trim() !== ''
           ? normalizeMoney(String(charge.taxRatePercent))
-          : DEFAULT_TAX_RATE
+          : ''
+      const chargeTaxRate = storedTax && storedTax !== '0.00' ? storedTax : contractTax.taxRatePercent
+      const discountRaw = String(details.discount ?? '')
+        .replace(/,/g, '')
+        .trim()
+      const rentalDiscount =
+        String(charge.kind) === 'RENTAL' && /^-?\d+(\.\d+)?$/.test(discountRaw)
+          ? normalizeMoney(discountRaw)
+          : '0.00'
       resolved.push({
         description: `${toPublicEnum(String(charge.kind))} charge`,
-        quantity: Number(charge.quantityDays),
-        unitPrice: String(charge.unitAmount),
-        discountAmount: '0.00',
+        quantity: billed.quantity,
+        unitPrice: billed.unitPrice,
+        discountAmount: rentalDiscount,
         taxRatePercent: chargeTaxRate,
+        pricingMode: contractTax.pricingMode,
         sourceType: INVOICE_LINE_SOURCES.CONTRACT_CHARGE,
         sourceId,
       })
@@ -207,6 +226,7 @@ async function resolveLines(
 }
 
 async function withContractSnapshot(invoice: InvoiceRecord): Promise<InvoiceRecord> {
+  if (invoice.status !== DOC_STATUSES.DRAFT) return invoice
   if (!invoice.contractId) return invoice
   if (invoice.contractNumber && invoice.vehicleName && invoice.vehiclePlate && invoice.rentalStartsAt) return invoice
   const contract = await findContractById(invoice.contractId)
@@ -264,6 +284,17 @@ export async function listInvoiceDirectory(ctx: AccessContext, query: ListQuery)
   }
   const orgWide = isOrganizationWide(ctx)
   const pagination = resolvePagination(query)
+  if (query.contractId) {
+    try {
+      const contract = await findContractById(query.contractId)
+      if (contract) {
+        const { repairMissingContractAddonInvoice } = await import('./contract-invoice.service.js')
+        await repairMissingContractAddonInvoice(ctx, contract, {})
+      }
+    } catch {
+      // Listing invoices must succeed even if add-on charge repair fails.
+    }
+  }
   const page = await listInvoices({
     organizationId,
     branchIds: orgWide ? undefined : [...ctx.branchIds],
@@ -310,7 +341,33 @@ export async function getInvoiceStats(
 
 export async function getInvoice(ctx: AccessContext, id: string) {
   assertPermission(ctx, PERMISSIONS.INVOICE_VIEW)
-  return detail(await loadAccessibleInvoice(ctx, id))
+  const invoice = await loadAccessibleInvoice(ctx, id)
+  if (invoice.contractId) {
+    try {
+      const contract = await findContractById(invoice.contractId)
+      if (contract) {
+        const { repairMissingContractAddonInvoice } = await import('./contract-invoice.service.js')
+        await repairMissingContractAddonInvoice(ctx, contract, {})
+        const refreshed = await loadAccessibleInvoice(ctx, id)
+        if (refreshed.status === DOC_STATUSES.VOIDED) {
+          const live = await listInvoices({
+            organizationId: refreshed.organizationId,
+            contractId: refreshed.contractId,
+            skip: 0,
+            take: 50,
+            sort: 'createdAt',
+            order: 'desc',
+          })
+          const replacement = live.items.find((row) => row.status !== DOC_STATUSES.VOIDED)
+          if (replacement) return detail(replacement)
+        }
+        return detail(refreshed)
+      }
+    } catch {
+      // Viewing the invoice must succeed even if add-on charge repair fails.
+    }
+  }
+  return detail(invoice)
 }
 
 /**
@@ -334,18 +391,45 @@ export async function createInvoiceDraft(ctx: AccessContext, body: CreateInvoice
     if (contract.branchId !== customer.branchId && !hasBranchAccess(ctx, contract.branchId, organizationId)) {
       throw notFound('Contract was not found.')
     }
+    if (
+      contract.status !== 'ACTIVE' &&
+      contract.status !== 'SUSPENDED' &&
+      contract.status !== 'COMPLETED' &&
+      contract.status !== 'TERMINATED'
+    ) {
+      throw invalidField('contractId', 'A draft or unactivated contract cannot be invoiced.')
+    }
   }
   if (body.dueDate.getTime() < body.documentDate.getTime()) {
     throw invalidField('dueDate', 'Due date must be on or after the invoice date.')
   }
   const lineInputs = await resolveLines(organizationId, contractId, body.lines, body.chargeIds)
   const totals = calculateInvoice(lineInputs, DEFAULT_TAX_RATE)
+  if (contractId && body.source === 'CONTRACT_HANDOVER') {
+    const contract = await findContractById(contractId)
+    if (contract) {
+      const expected = calculateContractRental(
+        (contract.details ?? {}) as Record<string, unknown>,
+        contract.startsAt,
+        contract.endsAt,
+      )
+      const rentalLine = totals.lines.find((line) => /rental/i.test(line.description))
+      if (rentalLine && compareMoney(normalizeMoney(rentalLine.unitPrice), expected.rentalAmount) !== 0) {
+        throw invalidField(
+          'chargeIds',
+          'Invoice rental amount does not match the approved contract calculation.',
+        )
+      }
+    }
+  }
   const invoice = await insertInvoice({
     organizationId,
     legalEntityId: customer.legalEntityId,
     branchId: customer.branchId,
     customerId: customer.id,
     customerDisplayName: customer.displayName,
+    customerPhone: customer.phone || customer.alternatePhone,
+    customerTrn: customer.vatNumber,
     contractId,
     currency: (body.currency ?? DEFAULT_CURRENCY).toUpperCase(),
     documentDate: body.documentDate,
@@ -393,6 +477,9 @@ export async function createInvoiceDraft(ctx: AccessContext, body: CreateInvoice
       sortOrder: index,
     })),
   )
+  if (body.chargeIds?.length) {
+    await markChargesBillingStatus(body.chargeIds, 'INVOICED')
+  }
   await recordFinanceStatusEvent({
     entityType: 'invoice',
     entityId: invoice.id,
@@ -416,12 +503,16 @@ export async function updateInvoiceDraft(ctx: AccessContext, id: string, body: U
   }
   let customerId = body.customerId ?? existing.customerId
   let customerDisplayName = existing.customerDisplayName
+  let customerPhone = existing.customerPhone
+  let customerTrn = existing.customerTrn
   let legalEntityId = existing.legalEntityId
   let branchId = existing.branchId
   if (body.customerId) {
     const customer = await requireCustomer(ctx, body.customerId, existing.organizationId)
     customerId = customer.id
     customerDisplayName = customer.displayName
+    customerPhone = customer.phone || customer.alternatePhone
+    customerTrn = customer.vatNumber
     legalEntityId = customer.legalEntityId
     branchId = customer.branchId
   }
@@ -478,6 +569,8 @@ export async function updateInvoiceDraft(ctx: AccessContext, id: string, body: U
   const updated = await persistInvoiceDraft(existing.id, DOC_STATUSES.DRAFT, {
     customerId,
     customerDisplayName,
+    customerPhone,
+    customerTrn,
     contractId: contractId === undefined ? existing.contractId : contractId,
     currency: body.currency?.toUpperCase(),
     documentDate,
@@ -497,11 +590,88 @@ export async function updateInvoiceDraft(ctx: AccessContext, id: string, body: U
   return detail(updated)
 }
 
+/** Rebuild a draft contract invoice from the current unsuperseded charges. */
+export async function rebuildDraftInvoiceFromCharges(
+  ctx: AccessContext,
+  invoiceId: string,
+  chargeIds: string[],
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.INVOICE_EDIT)
+  const existing = await loadAccessibleInvoice(ctx, invoiceId)
+  try {
+    assertDraftMutable(existing.status)
+  } catch {
+    throw conflict('Posted financial documents cannot be edited.')
+  }
+  if (!existing.contractId) throw invalidField('contractId', 'Contract is required to rebuild invoice charges.')
+  await replaceInvoiceLines(existing.id, existing.organizationId, [])
+  const lineInputs = await resolveLines(existing.organizationId, existing.contractId, undefined, chargeIds)
+  const totals = calculateInvoice(lineInputs, DEFAULT_TAX_RATE)
+  await replaceInvoiceLines(
+    existing.id,
+    existing.organizationId,
+    totals.lines.map((line, index) => ({
+      description: line.description,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      discountAmount: line.discountAmount,
+      taxRatePercent: line.taxRatePercent,
+      taxCode: line.taxCode,
+      taxCodeId: line.taxCodeId,
+      taxTreatment: line.taxTreatment,
+      taxCategory: line.taxCategory,
+      pricingMode: line.pricingMode,
+      lineSubtotal: line.lineSubtotal,
+      taxableAmount: line.taxableAmount,
+      taxAmount: line.taxAmount,
+      lineTotal: line.lineTotal,
+      sourceType: line.sourceType ?? INVOICE_LINE_SOURCES.MANUAL,
+      sourceId: line.sourceId,
+      sortOrder: index,
+    })),
+  )
+  if (chargeIds.length) await markChargesBillingStatus(chargeIds, 'INVOICED')
+  const updated = await persistInvoiceDraft(existing.id, DOC_STATUSES.DRAFT, {
+    subtotal: totals.subtotal,
+    discountTotal: totals.discountTotal,
+    taxableAmount: totals.taxableAmount,
+    taxAmount: totals.taxAmount,
+    totalAmount: totals.totalAmount,
+    outstandingAmount: totals.totalAmount,
+  })
+  if (!updated) throw conflict('Invoice could not be updated.')
+  await audit(AUDIT_ACTIONS.INVOICE_UPDATE, updated, ctx.userId, meta, {
+    status: DOC_STATUSES.DRAFT,
+    rebuiltCharges: true,
+  })
+  return updated
+}
+
 export async function postInvoice(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertAnyPermission(ctx, [PERMISSIONS.INVOICE_POST, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST])
   const existing = await loadAccessibleInvoice(ctx, id)
+  if (existing.status === DOC_STATUSES.POSTED && existing.accountingJournalId) {
+    return detail(existing)
+  }
+  if (existing.status === DOC_STATUSES.POSTED) {
+    throw conflict(
+      'This invoice is posted without a ledger journal. Use GET /invoices/ledger-reconciliation; historical journals are not created automatically.',
+    )
+  }
   if (!canTransitionDoc(existing.status, DOC_STATUSES.POSTED)) {
     throw invalidField('status', `An invoice cannot move from ${toPublicEnum(existing.status)} to posted`)
+  }
+  const customer = await findCustomerById(existing.customerId)
+  if (!customer || customer.organizationId !== existing.organizationId) {
+    throw invalidField('customerId', 'Invoice customer was not found.')
+  }
+  if (!existing.customerPhone || !existing.customerTrn || !existing.customerDisplayName) {
+    await persistInvoiceDraft(existing.id, DOC_STATUSES.DRAFT, {
+      customerDisplayName: existing.customerDisplayName || customer.displayName,
+      customerPhone: existing.customerPhone || customer.phone || customer.alternatePhone,
+      customerTrn: existing.customerTrn || customer.vatNumber,
+    })
   }
   const lines = await listInvoiceLines(existing.id)
   if (lines.length === 0) throw invalidField('lines', 'At least one invoice line is required before posting.')
@@ -520,11 +690,17 @@ export async function postInvoice(ctx: AccessContext, id: string, meta: RequestM
       unitPrice: line.unitPrice,
       discountAmount: line.discountAmount,
       taxRatePercent: line.taxRatePercent,
+      taxCode: line.taxCode,
+      taxTreatment: line.taxTreatment,
+      pricingMode: line.pricingMode,
       sourceType: line.sourceType,
       sourceId: line.sourceId,
     })),
     DEFAULT_TAX_RATE,
   )
+  if (compareMoney(addMoney(totals.taxableAmount, totals.taxAmount), totals.totalAmount) !== 0) {
+    throw invalidField('totalAmount', 'Invoice taxable amount plus VAT must equal the invoice total.')
+  }
   await persistInvoiceDraft(existing.id, DOC_STATUSES.DRAFT, {
     subtotal: totals.subtotal,
     discountTotal: totals.discountTotal,
@@ -533,12 +709,47 @@ export async function postInvoice(ctx: AccessContext, id: string, meta: RequestM
     totalAmount: totals.totalAmount,
     outstandingAmount: totals.totalAmount,
   })
-  const documentNumber = await allocateDocumentNumber(existing.organizationId, 'invoice')
+
+  // Journal first. A failed ledger post must leave the invoice as a draft.
+  const postedJournal = await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: existing.organizationId,
+      legalEntityId: existing.legalEntityId,
+      branchId: existing.branchId,
+      sourceModule: 'finance',
+      sourceType: 'INVOICE',
+      sourceId: existing.id,
+      eventType: 'invoice.posted',
+      entityType: 'invoice',
+      amount: totals.totalAmount,
+      taxAmount: totals.taxAmount,
+      taxableAmount: totals.taxableAmount,
+      currency: existing.currency,
+      description: `Invoice ${existing.documentNumber ?? existing.id}`,
+      accountingDate: existing.documentDate,
+      idempotencyKey: `invoice.posted:${existing.id}`,
+      customerId: existing.customerId,
+      invoiceId: existing.id,
+      contractId: existing.contractId,
+    },
+    meta,
+  )
+  if (String(postedJournal.status).toUpperCase() !== JOURNAL_STATUSES.POSTED) {
+    throw conflict('Accounting journal was not posted. Invoice remains a draft.')
+  }
+
+  const documentNumber = existing.documentNumber ?? (await allocateDocumentNumber(existing.organizationId, 'invoice'))
   const posted = await transitionInvoice(existing.id, DOC_STATUSES.DRAFT, DOC_STATUSES.POSTED, {
     actorUserId: ctx.userId,
     documentNumber,
+    accountingJournalId: postedJournal.journalId,
   })
-  if (!posted) throw conflict('Invoice was already posted or is no longer a draft.')
+  if (!posted) {
+    const current = await loadAccessibleInvoice(ctx, id)
+    if (current.status === DOC_STATUSES.POSTED && current.accountingJournalId) return detail(current)
+    throw conflict('Invoice was already posted or is no longer a draft.')
+  }
   await recordFinanceStatusEvent({
     entityType: 'invoice',
     entityId: posted.id,
@@ -552,33 +763,8 @@ export async function postInvoice(ctx: AccessContext, id: string, meta: RequestM
   await audit(AUDIT_ACTIONS.INVOICE_POST, posted, ctx.userId, meta, {
     documentNumber,
     totalAmount: posted.totalAmount,
+    accountingJournalId: posted.accountingJournalId,
   })
-  const postedJournal = await linkOperationalDocumentToAccounting(
-    ctx,
-    {
-      organizationId: posted.organizationId,
-      legalEntityId: posted.legalEntityId,
-      branchId: posted.branchId,
-      sourceModule: 'finance',
-      sourceType: 'INVOICE',
-      sourceId: posted.id,
-      eventType: 'invoice.posted',
-      entityType: 'invoice',
-      amount: posted.totalAmount,
-      taxAmount: posted.taxAmount,
-      taxableAmount: posted.taxableAmount,
-      currency: posted.currency,
-      description: `Invoice ${posted.documentNumber ?? posted.id}`,
-      accountingDate: posted.postedAt ?? new Date(),
-      idempotencyKey: `invoice.posted:${posted.id}`,
-      customerId: posted.customerId,
-      invoiceId: posted.id,
-      contractId: posted.contractId,
-      extraPayload: { documentNumber: posted.documentNumber },
-    },
-    meta,
-  )
-  const withJournal = await setInvoiceAccountingJournal(posted.id, postedJournal.journalId)
   const { recordInvoiceTaxSnapshots } = await import('../tax/tax-transaction.service.js')
   await recordInvoiceTaxSnapshots({
     id: posted.id,
@@ -602,7 +788,7 @@ export async function postInvoice(ctx: AccessContext, id: string, meta: RequestM
       pricingMode: line.pricingMode,
     })),
   })
-  return detail(withJournal ?? posted)
+  return detail(posted)
 }
 
 export async function voidInvoice(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {
@@ -612,13 +798,18 @@ export async function voidInvoice(ctx: AccessContext, id: string, reason: string
     throw invalidField('status', `An invoice cannot move from ${toPublicEnum(existing.status)} to voided`)
   }
   // Keep GL aligned: reverse the posting journal before voiding a posted invoice.
-  if (existing.status === DOC_STATUSES.POSTED && existing.accountingJournalId) {
-    await reverseJournal(
-      ctx,
-      existing.accountingJournalId,
-      reason.trim() || `Void invoice ${existing.documentNumber ?? existing.id}`,
-      meta,
-    )
+  if (existing.status === DOC_STATUSES.POSTED) {
+    const linked = existing.accountingJournalId ? await findJournalById(existing.accountingJournalId) : null
+    const sourceJournal = await findJournalBySourceKey(existing.organizationId, `invoice.posted:${existing.id}`)
+    const journal = linked ?? sourceJournal
+    if (journal && (journal.status === JOURNAL_STATUSES.POSTED || journal.status === JOURNAL_STATUSES.REVERSED)) {
+      await reverseJournal(
+        ctx,
+        journal.id,
+        reason.trim() || `Void invoice ${existing.documentNumber ?? existing.id}`,
+        meta,
+      )
+    }
   }
   const voided = await transitionInvoice(existing.id, existing.status, DOC_STATUSES.VOIDED, {
     actorUserId: ctx.userId,

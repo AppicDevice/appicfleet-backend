@@ -34,7 +34,7 @@ const contractSchema = new Schema(
     contractNumber: { type: String, required: true, trim: true, maxlength: 32 },
     type: { type: String, required: true, enum: Object.values(CONTRACT_TYPES) },
     status: { type: String, required: true, enum: Object.values(CONTRACT_STATUSES) },
-    customerId: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
+    customerId: { type: Schema.Types.ObjectId, ref: 'Customer', required: false },
     customerSnapshot: { type: snapshotSchema },
     bookingId: { type: Schema.Types.ObjectId, ref: 'Booking' },
     /** Pointer to the vehicle of the open window. History lives on vehicle_assignments. */
@@ -155,6 +155,11 @@ const chargeSchema = new Schema(
       enum: ['NONE', 'WAIVER', 'SECURITY_DEPOSIT'],
       default: 'NONE',
     },
+    billingStatus: {
+      type: String,
+      enum: ['PENDING', 'INVOICED', 'CREDITED', 'WAIVED'],
+      default: 'PENDING',
+    },
     rateType: { type: String, required: true },
     periodStart: { type: Date, required: true },
     periodEnd: { type: Date, required: true },
@@ -245,6 +250,10 @@ const replacementSchema = new Schema(
     /** Authoritative allocation snapshot (days, amounts, delta, vat). */
     billingSnapshot: { type: Schema.Types.Mixed },
     expectedReturnAt: { type: Date },
+    previousVehicleStatus: { type: String, maxlength: 32 },
+    holdAssignmentId: { type: Schema.Types.ObjectId, ref: 'VehicleAssignment' },
+    restorationAssignmentId: { type: Schema.Types.ObjectId, ref: 'VehicleAssignment' },
+    restoredAt: { type: Date },
     requestedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },

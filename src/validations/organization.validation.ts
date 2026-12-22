@@ -36,6 +36,7 @@ export const createOrganizationBodySchema = z.object({
   name: nameSchema,
   code: businessCodeSchema,
   status: entityStatusSchema.optional(),
+  applyProratedRental: z.boolean().optional(),
   pdfBranding: organizationPdfBrandingInputSchema.optional(),
 })
 
@@ -44,6 +45,7 @@ export const updateOrganizationBodySchema = z
   .object({
     name: nameSchema.optional(),
     status: entityStatusSchema.optional(),
+    applyProratedRental: z.boolean().optional(),
     pdfBranding: organizationPdfBrandingInputSchema.optional(),
   })
   .refine(atLeastOneField, AT_LEAST_ONE_FIELD_MESSAGE)

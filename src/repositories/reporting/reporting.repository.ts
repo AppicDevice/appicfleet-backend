@@ -41,6 +41,11 @@ export function buildScopeMatch(scope: ScopeFilter): Record<string, unknown> {
   return match
 }
 
+/** Operational contract views exclude Trash. Finance collections stay unfiltered. */
+export function buildLiveContractMatch(scope: ScopeFilter): Record<string, unknown> {
+  return { ...buildScopeMatch(scope), deletedAt: null }
+}
+
 function decimalSum(field: string) {
   return { $sum: { $toDecimal: `$${field}` } }
 }
@@ -216,7 +221,7 @@ export async function contractTrend(
   const rows = await Contract.aggregate([
     {
       $match: {
-        ...buildScopeMatch(scope),
+        ...buildLiveContractMatch(scope),
         createdAt: { $gte: from, $lt: toExclusive },
       },
     },
@@ -259,7 +264,7 @@ export async function customerTrend(
 
 export async function countContractsByStatus(scope: ScopeFilter): Promise<Record<string, number>> {
   const rows = await Contract.aggregate([
-    { $match: buildScopeMatch(scope) },
+    { $match: buildLiveContractMatch(scope) },
     { $group: { _id: '$status', count: { $sum: 1 } } },
   ])
   return Object.fromEntries(rows.map((row) => [String(row._id), row.count as number]))
@@ -267,7 +272,7 @@ export async function countContractsByStatus(scope: ScopeFilter): Promise<Record
 
 export async function countContractsByType(scope: ScopeFilter): Promise<Record<string, number>> {
   const rows = await Contract.aggregate([
-    { $match: buildScopeMatch(scope) },
+    { $match: buildLiveContractMatch(scope) },
     { $group: { _id: '$type', count: { $sum: 1 } } },
   ])
   return Object.fromEntries(rows.map((row) => [String(row._id), row.count as number]))
@@ -279,14 +284,14 @@ export async function countCustomers(scope: ScopeFilter): Promise<number> {
 
 export async function countActiveContracts(scope: ScopeFilter): Promise<number> {
   return Contract.countDocuments({
-    ...buildScopeMatch(scope),
+    ...buildLiveContractMatch(scope),
     status: CONTRACT_STATUSES.ACTIVE,
   })
 }
 
 export async function countOverdueContracts(scope: ScopeFilter, now = new Date()): Promise<number> {
   return Contract.countDocuments({
-    ...buildScopeMatch(scope),
+    ...buildLiveContractMatch(scope),
     status: CONTRACT_STATUSES.ACTIVE,
     endsAt: { $lt: now },
   })
@@ -299,7 +304,7 @@ export async function listUpcomingReturns(
   limit = 20,
 ) {
   const docs = await Contract.find({
-    ...buildScopeMatch(scope),
+    ...buildLiveContractMatch(scope),
     status: CONTRACT_STATUSES.ACTIVE,
     endsAt: { $gte: from, $lt: toExclusive },
   })
@@ -321,7 +326,7 @@ export async function listUpcomingReturns(
 
 export async function listOverdueContracts(scope: ScopeFilter, now = new Date(), limit = 50) {
   const docs = await Contract.find({
-    ...buildScopeMatch(scope),
+    ...buildLiveContractMatch(scope),
     status: CONTRACT_STATUSES.ACTIVE,
     endsAt: { $lt: now },
   })
@@ -543,7 +548,7 @@ export async function recentPayments(scope: ScopeFilter, limit = 8) {
 }
 
 export async function recentContracts(scope: ScopeFilter, limit = 8) {
-  const docs = await Contract.find(buildScopeMatch(scope)).sort({ createdAt: -1 }).limit(limit).lean()
+  const docs = await Contract.find(buildLiveContractMatch(scope)).sort({ createdAt: -1 }).limit(limit).lean()
   return docs.map((doc) => ({
     id: doc._id.toString(),
     contractNumber: String(doc.contractNumber),
@@ -673,6 +678,7 @@ export async function listVehiclesReport(
       ? []
       : await Contract.find({
           organizationId: oid(scope.organizationId),
+          deletedAt: null,
           status: CONTRACT_STATUSES.ACTIVE,
           currentVehicleId: { $in: vehicleIds },
         })
@@ -733,7 +739,7 @@ export async function fleetUtilizationByVehicle(
   ])
 
   const vehicleIds = vehicles.map((v) => v._id)
-  const assignments =
+  const rawAssignments =
     vehicleIds.length === 0
       ? []
       : await VehicleAssignment.find({
@@ -741,16 +747,38 @@ export async function fleetUtilizationByVehicle(
           vehicleId: { $in: vehicleIds },
           status: { $in: [ASSIGNMENT_STATUSES.ACTIVE, ASSIGNMENT_STATUSES.RELEASED] },
           startsAt: { $lt: toExclusive },
-          endsAt: { $gt: from },
+          $or: [{ endsAt: { $gt: from } }, { status: ASSIGNMENT_STATUSES.ACTIVE, endsAt: { $lte: from } }],
         }).lean()
+  const assignmentContractIds = [
+    ...new Set(rawAssignments.map((row) => (row.contractId ? String(row.contractId) : '')).filter(Boolean)),
+  ]
+  const assignmentContracts =
+    assignmentContractIds.length === 0
+      ? []
+      : await Contract.find({ _id: { $in: assignmentContractIds.map((id) => oid(id)) } })
+          .select({ status: 1, deletedAt: 1 })
+          .lean()
+  const hiddenContractIds = new Set(
+    assignmentContracts
+      .filter((contract) => contract.deletedAt || String(contract.status) === CONTRACT_STATUSES.CANCELLED)
+      .map((contract) => contract._id.toString()),
+  )
+  const assignments = rawAssignments.filter(
+    (row) => !row.contractId || !hiddenContractIds.has(String(row.contractId)),
+  )
 
   const periodMs = toExclusive.getTime() - from.getTime()
   const availableDays = Math.max(1, Math.round(periodMs / (24 * 60 * 60 * 1000)))
+  const now = new Date()
 
   const rentedMsByVehicle = new Map<string, number>()
   for (const a of assignments) {
+    const plannedEnd = a.endsAt as Date
+    const openPastEnd =
+      String(a.status) === ASSIGNMENT_STATUSES.ACTIVE && plannedEnd.getTime() < now.getTime()
+    const effectiveEnd = openPastEnd ? now : plannedEnd
     const start = Math.max((a.startsAt as Date).getTime(), from.getTime())
-    const end = Math.min((a.endsAt as Date).getTime(), toExclusive.getTime())
+    const end = Math.min(effectiveEnd.getTime(), toExclusive.getTime())
     if (end <= start) continue
     const key = a.vehicleId.toString()
     rentedMsByVehicle.set(key, (rentedMsByVehicle.get(key) ?? 0) + (end - start))
@@ -849,7 +877,7 @@ export async function listCustomersReport(
       : Contract.aggregate([
           {
             $match: {
-              ...buildScopeMatch(scope),
+              ...buildLiveContractMatch(scope),
               customerId: { $in: customerIds },
               status: CONTRACT_STATUSES.ACTIVE,
             },
@@ -935,7 +963,7 @@ export async function customerPerformance(
       createdAt: { $gte: from, $lt: toExclusive },
     }),
     Contract.distinct('customerId', {
-      ...buildScopeMatch(scope),
+      ...buildLiveContractMatch(scope),
       status: CONTRACT_STATUSES.ACTIVE,
     }).then((ids) => ids.length),
     Invoice.aggregate([
@@ -981,7 +1009,7 @@ export async function listContractsReport(
     order: 'asc' | 'desc'
   },
 ) {
-  const match: Record<string, unknown> = { ...buildScopeMatch(scope) }
+  const match: Record<string, unknown> = { ...buildLiveContractMatch(scope) }
   if (filters.from || filters.toExclusive) {
     match.startsAt = {
       ...(filters.from ? { $gte: filters.from } : {}),
@@ -1656,7 +1684,7 @@ export async function listSalesReport(
   trend: Array<{ period: string; amount: string }>
 }> {
   const match: Record<string, unknown> = {
-    ...buildScopeMatch(scope),
+    ...buildLiveContractMatch(scope),
     status: { $nin: [CONTRACT_STATUSES.CANCELLED, CONTRACT_STATUSES.DRAFT] },
   }
   if (filters.from || filters.toExclusive) {

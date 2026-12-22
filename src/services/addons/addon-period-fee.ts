@@ -3,7 +3,7 @@
  * The contract rental period selects which rate applies.
  */
 
-export type AddonRentalPeriod = 'daily' | 'weekly' | 'monthly'
+export type AddonRentalPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom'
 
 export type AddonPeriodFees = {
   dailyFee?: number | null
@@ -28,7 +28,7 @@ export function resolveAddonFeeForPeriod(
   const weekly = positiveFee(fees.weeklyFee) ?? daily
   const monthly = positiveFee(fees.monthlyFee) ?? weekly ?? daily
   const key = String(period || 'daily').trim().toLowerCase()
-  if (key === 'monthly') return monthly
+  if (key === 'yearly' || key === 'custom' || key === 'monthly') return monthly
   if (key === 'weekly') return weekly
   return daily
 }

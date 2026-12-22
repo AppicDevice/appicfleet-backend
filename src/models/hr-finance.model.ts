@@ -3,6 +3,7 @@ import {
   ADVANCE_KINDS,
   COMMISSION_BASES,
   COMMISSION_STATUSES,
+  COMMISSION_TIER_MODES,
   ENCASHMENT_STATUSES,
   RECOVERY_LEDGER_KINDS,
   RECOVERY_SOURCE_TYPES,
@@ -23,6 +24,11 @@ const commissionPlanSchema = new Schema(
     ratePercent: { type: String, trim: true, maxlength: 20 },
     fixedAmount: { type: String, trim: true, maxlength: 20 },
     targetAmount: { type: String, trim: true, maxlength: 20 },
+    tierMode: {
+      type: String,
+      enum: Object.values(COMMISSION_TIER_MODES),
+      default: COMMISSION_TIER_MODES.WHOLE_AMOUNT,
+    },
     tiers: {
       type: [
         {

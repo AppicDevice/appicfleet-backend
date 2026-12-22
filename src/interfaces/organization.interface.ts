@@ -21,6 +21,8 @@ export interface IOrganization {
   /** Unique, uppercase business code (for example `ORG-A`). Immutable after creation. */
   code: string
   status: EntityStatus
+  /** Yes = daily fraction of the period rate × contract days. Default No (ceil leftover days). */
+  applyProratedRental?: boolean
   pdfBranding?: IOrganizationPdfBranding
   createdAt: Date
   updatedAt: Date

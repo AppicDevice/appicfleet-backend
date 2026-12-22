@@ -5,7 +5,9 @@ export const CONTRACT_TYPES = {
   LPO: 'LPO',
   BORROW: 'BORROW',
   OLD_CONTRACT: 'OLD_CONTRACT',
+  /** @deprecated Draft is a status. Kept so historical rows still load. */
   DRAFT_B2C: 'DRAFT_B2C',
+  /** @deprecated Draft is a status. Kept so historical rows still load. */
   DRAFT_B2B: 'DRAFT_B2B',
   NON_REVENUE: 'NON_REVENUE',
 } as const
@@ -37,6 +39,7 @@ export const CONTRACT_STATUSES = {
   DRAFT: 'DRAFT',
   PENDING_APPROVAL: 'PENDING_APPROVAL',
   APPROVED: 'APPROVED',
+  RESERVED: 'RESERVED',
   ACTIVE: 'ACTIVE',
   SUSPENDED: 'SUSPENDED',
   COMPLETED: 'COMPLETED',
@@ -161,6 +164,7 @@ export const REPLACEMENT_STATUSES = {
   APPROVED: 'APPROVED',
   REJECTED: 'REJECTED',
   COMPLETED: 'COMPLETED',
+  RESTORED: 'RESTORED',
 } as const
 export type ReplacementStatus = (typeof REPLACEMENT_STATUSES)[keyof typeof REPLACEMENT_STATUSES]
 
@@ -170,4 +174,14 @@ export type ContractSortField = (typeof CONTRACT_SORT_FIELDS)[number]
 export const ASSIGNMENT_TYPES = {
   CONTRACT: 'CONTRACT',
   REPLACEMENT: 'REPLACEMENT',
+  RESTORATION: 'RESTORATION',
+  HOLD: 'HOLD',
 } as const
+
+export const CHARGE_BILLING_STATUSES = {
+  PENDING: 'PENDING',
+  INVOICED: 'INVOICED',
+  CREDITED: 'CREDITED',
+  WAIVED: 'WAIVED',
+} as const
+export type ChargeBillingStatus = (typeof CHARGE_BILLING_STATUSES)[keyof typeof CHARGE_BILLING_STATUSES]

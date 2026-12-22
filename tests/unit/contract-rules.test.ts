@@ -30,19 +30,20 @@ const DAY = 24 * 60 * 60 * 1000
 const at = (iso: string) => new Date(iso).getTime()
 
 describe('contract types and lifecycle', () => {
-  it('treats draft B2C and draft B2B as a type plus draft', () => {
+  it('treats draft as a status on B2C and B2B, not as a contract type', () => {
     assert.equal(isDraftType(CONTRACT_TYPES.B2C, CONTRACT_STATUSES.DRAFT), true)
     assert.equal(isDraftType(CONTRACT_TYPES.B2B, CONTRACT_STATUSES.DRAFT), true)
-    assert.equal(isDraftType(CONTRACT_TYPES.BORROW, CONTRACT_STATUSES.DRAFT), false)
+    assert.equal(isDraftType(CONTRACT_TYPES.BORROW, CONTRACT_STATUSES.DRAFT), true)
+    assert.equal(isDraftType(CONTRACT_TYPES.B2C, CONTRACT_STATUSES.ACTIVE), false)
     assert.equal(requiredCustomerType(CONTRACT_TYPES.B2C), 'INDIVIDUAL')
     assert.equal(requiredCustomerType(CONTRACT_TYPES.B2B), 'CORPORATE')
     assert.equal(requiredCustomerType(CONTRACT_TYPES.LPO), 'CORPORATE')
     assert.equal(requiredCustomerType(CONTRACT_TYPES.BORROW), undefined)
+    assert.equal(requiredCustomerType(CONTRACT_TYPES.DRAFT_B2C), 'INDIVIDUAL')
   })
 
-  it('gates draft B2C/B2B activation on signature and promotes type after signature', () => {
-    assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.DRAFT_B2C), true)
-    assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.DRAFT_B2B), true)
+  it('maps historical draft lease types onto B2C and B2B without activating them', () => {
+    assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.DRAFT_B2C), false)
     assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.B2C), false)
     assert.equal(promoteDraftLeaseType(CONTRACT_TYPES.DRAFT_B2C), CONTRACT_TYPES.B2C)
     assert.equal(promoteDraftLeaseType(CONTRACT_TYPES.DRAFT_B2B), CONTRACT_TYPES.B2B)
@@ -53,6 +54,8 @@ describe('contract types and lifecycle', () => {
     assert.equal(canTransition(CONTRACT_STATUSES.DRAFT, CONTRACT_STATUSES.PENDING_APPROVAL), true)
     assert.equal(canTransition(CONTRACT_STATUSES.PENDING_APPROVAL, CONTRACT_STATUSES.APPROVED), true)
     assert.equal(canTransition(CONTRACT_STATUSES.PENDING_APPROVAL, CONTRACT_STATUSES.CANCELLED), true)
+    assert.equal(canTransition(CONTRACT_STATUSES.APPROVED, CONTRACT_STATUSES.RESERVED), true)
+    assert.equal(canTransition(CONTRACT_STATUSES.RESERVED, CONTRACT_STATUSES.ACTIVE), true)
     assert.equal(canTransition(CONTRACT_STATUSES.APPROVED, CONTRACT_STATUSES.ACTIVE), true)
     assert.equal(canTransition(CONTRACT_STATUSES.ACTIVE, CONTRACT_STATUSES.SUSPENDED), true)
     assert.equal(canTransition(CONTRACT_STATUSES.SUSPENDED, CONTRACT_STATUSES.ACTIVE), true)

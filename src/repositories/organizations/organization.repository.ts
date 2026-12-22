@@ -42,6 +42,7 @@ export type OrganizationRecord = {
   name: string
   code: string
   status: EntityStatus
+  applyProratedRental: boolean
   pdfBranding?: OrganizationPdfBranding
   createdAt: Date
   updatedAt: Date
@@ -52,6 +53,7 @@ type PersistableOrganization = {
   name: string
   code: string
   status: string
+  applyProratedRental?: boolean | null
   pdfBranding?: {
     letterheadImageStorageKey?: string | null
     letterheadImageMimeType?: string | null
@@ -95,6 +97,7 @@ function toRecord(doc: PersistableOrganization): OrganizationRecord {
     name: doc.name,
     code: doc.code,
     status: doc.status === ENTITY_STATUSES.ACTIVE ? ENTITY_STATUSES.ACTIVE : ENTITY_STATUSES.INACTIVE,
+    applyProratedRental: doc.applyProratedRental === true,
     pdfBranding: toPdfBranding(doc.pdfBranding),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
@@ -143,6 +146,7 @@ export async function createOrganization(input: {
   name: string
   code: string
   status: EntityStatus
+  applyProratedRental?: boolean
   pdfBranding?: OrganizationPdfBranding
 }): Promise<OrganizationRecord> {
   try {
@@ -155,7 +159,12 @@ export async function createOrganization(input: {
 
 export async function updateOrganization(
   id: string,
-  input: { name?: string; status?: EntityStatus; pdfBranding?: OrganizationPdfBranding | null },
+  input: {
+    name?: string
+    status?: EntityStatus
+    applyProratedRental?: boolean
+    pdfBranding?: OrganizationPdfBranding | null
+  },
 ): Promise<OrganizationRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null

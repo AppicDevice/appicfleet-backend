@@ -1,6 +1,5 @@
 import { toPublicEnum } from '../../constants/vehicles.js'
 import {
-  findActiveAssignmentsOverlapping,
   findVehicleAssignment,
   insertVehicleAssignment,
   listVehicleAssignments,
@@ -17,10 +16,12 @@ import type {
   ListVehicleAssignmentsQuery,
 } from '../../validations/vehicle.validation.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
-import { decideAssignment, decideAvailability } from './availability-rules.js'
-import { isNonOperationalStatus } from './status-rules.js'
 import { loadAccessibleVehicle } from './vehicle-access.js'
 import { withVehicleLock } from './vehicle-lock.service.js'
+import {
+  assertVehicleAssignable,
+  evaluateVehicleAvailability,
+} from './vehicle-availability.service.js'
 
 export type VehicleAssignmentResource = {
   id: string
@@ -55,6 +56,8 @@ export type AvailabilityResource = {
   reasons: string[]
   /** Overlapping ACTIVE windows (ids and times only). */
   conflicts: { id: string; startsAt: string; endsAt: string }[]
+  timezone: string
+  turnaroundBufferMinutes: number
 }
 
 /** Read-only check. The answer can change before a caller acts on it; createAssignment re-checks under the lock. */
@@ -64,21 +67,17 @@ export async function checkAvailability(
   window: CheckAvailabilityBody,
 ): Promise<AvailabilityResource> {
   const vehicle = await loadAccessibleVehicle(ctx, vehicleId)
-  const overlapping = await findActiveAssignmentsOverlapping(
-    vehicle.id,
-    vehicle.organizationId,
-    window.startsAt,
-    window.endsAt,
-  )
-  const decision = decideAvailability(vehicle.status, overlapping, window)
+  const decision = await evaluateVehicleAvailability(vehicle, window)
   return {
     available: decision.available,
     reasons: decision.reasons,
     conflicts: decision.conflicts.map((entry) => ({
       id: entry.id,
-      startsAt: entry.startsAt.toISOString(),
-      endsAt: entry.endsAt.toISOString(),
+      startsAt: entry.startsAt,
+      endsAt: entry.endsAt,
     })),
+    timezone: decision.timezone,
+    turnaroundBufferMinutes: decision.turnaroundBufferMinutes,
   }
 }
 
@@ -118,20 +117,9 @@ export async function createAssignment(
     if (!current || current.organizationId !== vehicle.organizationId) {
       throw notFound('Vehicle was not found.')
     }
-    if (isNonOperationalStatus(current.status)) {
-      throw conflict(`Vehicle is ${toPublicEnum(current.status)} and cannot be assigned.`)
-    }
-
-    const overlapping = await findActiveAssignmentsOverlapping(
-      current.id,
-      current.organizationId,
-      input.startsAt,
-      input.endsAt,
-    )
-    const decision = decideAssignment(overlapping, input)
-    if (!decision.accepted) {
-      throw conflict('The vehicle already has an active assignment in this period.')
-    }
+    await assertVehicleAssignable(current, input, {
+      message: 'The vehicle already has an active assignment in this period.',
+    })
 
     return insertVehicleAssignment({
       vehicleId: current.id,

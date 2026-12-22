@@ -89,6 +89,24 @@ export function percentOfMoney(amount: string, ratePercent: string): string {
 }
 
 /**
+ * Prorates `amount` by integer `numerator / denominator` with half-up cent rounding.
+ * Example: 960.00 × 10 / 7 → 1371.43.
+ */
+export function prorateMoneyByCount(amount: string, numerator: number, denominator: number): string {
+  if (!Number.isInteger(numerator) || numerator < 0) {
+    throw new Error('numerator must be a non-negative integer')
+  }
+  if (!Number.isInteger(denominator) || denominator <= 0) {
+    throw new Error('denominator must be a positive integer')
+  }
+  if (numerator === 0) return '0.00'
+  const denom = BigInt(denominator)
+  const product = toCents(amount) * BigInt(numerator)
+  const rounded = (product + denom / 2n) / denom
+  return fromCents(rounded)
+}
+
+/**
  * Prorates `amount` by `numerator / denominator` with half-up cent rounding.
  * Used to remove VAT from collected amounts without floating-point math.
  */

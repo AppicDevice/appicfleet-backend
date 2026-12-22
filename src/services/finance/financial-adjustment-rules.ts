@@ -7,7 +7,7 @@ import {
   type AdjustmentType,
 } from '../../constants/financial-adjustments.js'
 import { ROLES, type Role } from '../../constants/roles.js'
-import { addMoney, compareMoney, isZeroMoney, subtractMoney } from '../../utils/money.js'
+import { addMoney, compareMoney, isZeroMoney, normalizeMoney, prorateMoney, subtractMoney } from '../../utils/money.js'
 
 export function canTransitionAdjustment(from: AdjustmentStatus, to: AdjustmentStatus): boolean {
   return ADJUSTMENT_TRANSITIONS[from].includes(to)
@@ -28,12 +28,36 @@ export function remainingCreditable(originalAmount: string, previouslyCredited: 
 }
 
 export function assertCreditWithinCapacity(currentCredit: string, remaining: string): void {
-  if (compareMoney(currentCredit, '0.00') <= 0) {
+  const requested = normalizeMoney(currentCredit)
+  const available = normalizeMoney(remaining)
+  if (compareMoney(requested, '0.00') <= 0) {
     throw new Error('Credit amount must be greater than zero.')
   }
-  if (compareMoney(currentCredit, remaining) > 0) {
-    throw new Error(`Credit cannot exceed remaining creditable amount (${remaining}).`)
+  if (compareMoney(requested, available) > 0) {
+    throw new Error(`Credit cannot exceed remaining creditable amount (${available}).`)
   }
+}
+
+/** Split an inclusive credit total into taxable amount and VAT using the original line rate. */
+export function splitInclusiveCredit(total: string, taxRatePercent: string): {
+  taxableAmount: string
+  vatAmount: string
+  totalAmount: string
+} {
+  const gross = normalizeMoney(total)
+  if (isZeroMoney(taxRatePercent) || isZeroMoney(gross)) {
+    return { taxableAmount: gross, vatAmount: '0.00', totalAmount: gross }
+  }
+  const taxableAmount = prorateMoney(gross, '100.00', addMoney('100.00', normalizeMoney(taxRatePercent)))
+  return {
+    taxableAmount,
+    vatAmount: subtractMoney(gross, taxableAmount),
+    totalAmount: gross,
+  }
+}
+
+export function creditLineExceedsRemaining(requestedTotal: string, remaining: string): boolean {
+  return compareMoney(normalizeMoney(requestedTotal), normalizeMoney(remaining)) > 0
 }
 
 export function outstandingAfterCredit(outstanding: string, creditTotal: string): {
