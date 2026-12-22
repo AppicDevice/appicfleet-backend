@@ -514,6 +514,16 @@ export async function deleteInvoiceLines(invoiceId: string) {
   await InvoiceLine.deleteMany({ invoiceId: invId })
 }
 
+/** Hard-remove an invoice created by a failed contract submit. */
+export async function deleteInvoice(invoiceId: string, organizationId: string) {
+  const invId = toObjectId(invoiceId)
+  const orgId = toObjectId(organizationId)
+  if (!invId || !orgId) return
+  await InvoiceLine.deleteMany({ invoiceId: invId })
+  await FinanceStatusEvent.deleteMany({ entityType: 'invoice', entityId: invId })
+  await Invoice.deleteOne({ _id: invId, organizationId: orgId })
+}
+
 export async function replaceInvoiceLines(
   invoiceId: string,
   organizationId: string,

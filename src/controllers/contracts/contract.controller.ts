@@ -8,6 +8,7 @@ import {
   updateContractClosure,
 } from '../../services/contracts/contract-closure.service.js'
 import {
+  abortContractCreate,
   activateContract,
   addTerms,
   amendPricing,
@@ -18,6 +19,7 @@ import {
   convertBookingToContract,
   createDraft,
   deleteContract,
+  generateDeferredContractCreatePdfs,
   extendContract,
   getContract,
   getContractRegisterStats,
@@ -56,6 +58,7 @@ import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
 import type { CustomerIdParams } from '../../validations/customer.validation.js'
 import type {
+  AbortContractCreateBody,
   AmendPricingBody,
   ContractAgreementHistoryParams,
   ContractDamageParams,
@@ -125,9 +128,30 @@ export const tradeLicenseOcrHandler = asyncHandler(async (req, res) => {
   sendSuccess(res, 'Trade license OCR completed successfully.', result)
 })
 
+function watchClientAbort(req: { aborted?: boolean; on: (event: string, listener: () => void) => void }, res: { writableEnded: boolean; on: (event: string, listener: () => void) => void }) {
+  let cancelled = false
+  const mark = () => {
+    if (!res.writableEnded) cancelled = true
+  }
+  req.on('aborted', mark)
+  res.on('close', mark)
+  return () => cancelled || Boolean(req.aborted)
+}
+
 export const createContractHandler = asyncHandler(async (req, res) => {
   const { body } = getValidated<ValidatedRequest<CreateContractBody>>(req)
-  const contract = await createDraft(requireAccess(req), body, getRequestMeta(req))
+  const access = requireAccess(req)
+  const meta = getRequestMeta(req)
+  const clientGone = watchClientAbort(req, res)
+  const contract = await createDraft(access, body, meta, { isCancelled: clientGone })
+  if (clientGone()) {
+    await abortContractCreate(
+      access,
+      { organizationId: body.organizationId, createKey: body.createKey, contractId: contract.id },
+      meta,
+    )
+    return
+  }
   const activated = contract.status === 'active'
   sendSuccess(
     res,
@@ -137,6 +161,13 @@ export const createContractHandler = asyncHandler(async (req, res) => {
     contract,
     201,
   )
+  void generateDeferredContractCreatePdfs(access, contract, meta)
+})
+
+export const abortContractCreateHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<AbortContractCreateBody>>(req)
+  const result = await abortContractCreate(requireAccess(req), body, getRequestMeta(req))
+  sendSuccess(res, 'Contract create rolled back.', result)
 })
 
 export const uploadContractDocumentHandler = asyncHandler(async (req, res) => {

@@ -93,6 +93,8 @@ export type ContractRecord = {
   activatedAt?: Date
   closure: ContractClosureState
   createdBy: string
+  createKey?: string
+  createCustomerIds?: string[]
   deletedAt?: Date
   deletedBy?: string
   trashSnapshot?: {
@@ -170,6 +172,8 @@ type Persistable = {
     updatedBy?: { toString(): string }
   } | null
   createdBy: { toString(): string }
+  createKey?: string
+  createCustomerIds?: Array<{ toString(): string }>
   deletedAt?: Date | null
   deletedBy?: { toString(): string } | null
   trashSnapshot?: {
@@ -246,6 +250,8 @@ function toContract(doc: Persistable): ContractRecord {
     activatedAt: doc.activatedAt,
     closure: toClosure(doc.closure),
     createdBy: doc.createdBy.toString(),
+    createKey: doc.createKey,
+    createCustomerIds: doc.createCustomerIds?.map((id) => id.toString()),
     deletedAt: doc.deletedAt ?? undefined,
     deletedBy: doc.deletedBy ? doc.deletedBy.toString() : undefined,
     trashSnapshot: doc.trashSnapshot
@@ -304,6 +310,8 @@ export async function insertContract(input: {
   notes?: string
   details?: Record<string, unknown>
   createdBy: string
+  createKey?: string
+  createCustomerIds?: string[]
 }): Promise<ContractRecord> {
   try {
     const doc = await Contract.create({
@@ -321,6 +329,7 @@ export async function insertContract(input: {
         ? toObjectId(input.staffDriverEmployeeId)
         : undefined,
       createdBy: toObjectId(input.createdBy),
+      createCustomerIds: input.createCustomerIds?.map((id) => toObjectId(id)).filter(Boolean),
     })
     return toContract(doc)
   } catch (error) {
@@ -339,6 +348,16 @@ export async function findContractById(
   const record = toContract(doc as Persistable)
   if (record.deletedAt && !options?.includeDeleted) return null
   return record
+}
+
+export async function findContractByCreateKey(
+  organizationId: string,
+  createKey: string,
+): Promise<ContractRecord | null> {
+  const orgId = toObjectId(organizationId)
+  if (!orgId || !createKey.trim()) return null
+  const doc = await Contract.findOne({ organizationId: orgId, createKey: createKey.trim() }).lean()
+  return doc ? toContract(doc as Persistable) : null
 }
 
 export async function findContractByBookingId(bookingId: string): Promise<ContractRecord | null> {
@@ -1141,6 +1160,54 @@ export async function releaseContractKey(organizationId: string, key: string) {
   const orgId = toObjectId(organizationId)
   if (!orgId) return
   await ContractIdempotency.deleteOne({ organizationId: orgId, key, contractId: { $exists: false } })
+}
+
+export async function deleteContractKey(organizationId: string, key: string) {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return
+  await ContractIdempotency.deleteOne({ organizationId: orgId, key })
+}
+
+const CANCELLED_CREATE = 'cancelled'
+
+export async function markContractCreateCancelled(organizationId: string, key: string) {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return
+  await ContractIdempotency.findOneAndUpdate(
+    { organizationId: orgId, key },
+    {
+      $set: { requestHash: CANCELLED_CREATE },
+      $setOnInsert: { organizationId: orgId, key },
+    },
+    { upsert: true },
+  )
+}
+
+export async function isContractCreateCancelled(organizationId: string, key: string): Promise<boolean> {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return false
+  const doc = await ContractIdempotency.findOne({ organizationId: orgId, key }).lean()
+  return doc?.requestHash === CANCELLED_CREATE
+}
+
+export async function claimContractCreateKey(
+  organizationId: string,
+  key: string,
+  requestHash: string,
+): Promise<'claimed' | 'cancelled' | 'busy'> {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return 'busy'
+  try {
+    await ContractIdempotency.create({ organizationId: orgId, key, requestHash })
+    return 'claimed'
+  } catch (error) {
+    const code = (error as { code?: number }).code
+    if (code !== 11000) throw error
+    const existing = await ContractIdempotency.findOne({ organizationId: orgId, key }).lean()
+    if (!existing) return 'busy'
+    if (existing.requestHash === CANCELLED_CREATE) return 'cancelled'
+    return 'busy'
+  }
 }
 
 export async function contractIdForKey(organizationId: string, key: string): Promise<string | undefined> {

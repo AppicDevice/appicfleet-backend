@@ -91,6 +91,10 @@ const contractSchema = new Schema(
       updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    /** Client create attempt. A timed-out submit rolls this contract back by this key. */
+    createKey: { type: String, trim: true, maxlength: 80 },
+    /** Customers created only for this create attempt, removed if the create is rolled back. */
+    createCustomerIds: { type: [Schema.Types.ObjectId], default: undefined },
     deletedAt: { type: Date, default: null, index: true },
     deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     /** Captured on soft-delete so restore can reverse vehicle release. */
@@ -112,6 +116,10 @@ contractSchema.index({ organizationId: 1, branchId: 1, status: 1, startsAt: 1, d
 contractSchema.index({ organizationId: 1, customerId: 1, startsAt: 1, deletedAt: 1 })
 contractSchema.index({ organizationId: 1, currentVehicleId: 1, startsAt: 1, deletedAt: 1 })
 contractSchema.index({ organizationId: 1, deletedAt: 1 })
+contractSchema.index(
+  { organizationId: 1, createKey: 1 },
+  { unique: true, partialFilterExpression: { createKey: { $type: 'string' }, deletedAt: null } },
+)
 contractSchema.index(
   { bookingId: 1 },
   {

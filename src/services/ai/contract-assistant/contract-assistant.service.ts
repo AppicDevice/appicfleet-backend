@@ -1080,7 +1080,9 @@ export async function createContractFromAssistantDraft(
     draft: ContractAssistantDraft
     signerName?: string
     action?: 'draft' | 'review'
+    createKey?: string
   },
+  options?: { isCancelled?: () => boolean },
 ) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_CREATE)
   if (input.action === 'review') assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
@@ -1155,18 +1157,30 @@ export async function createContractFromAssistantDraft(
       driverName: body.driverName,
       notes: body.notes,
       details: body.details,
+      createKey: input.createKey,
     },
     meta,
+    options,
   )
 
-  if (created.status === 'active' || created.type === 'draft_b2c' || created.type === 'draft_b2b') {
+  try {
+    if (created.status === 'active' || created.type === 'draft_b2c' || created.type === 'draft_b2b') {
+      return created
+    }
+    if (input.action === 'review') {
+      assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
+      return await submitForApproval(ctx, created.id, meta)
+    }
     return created
+  } catch (error) {
+    const { abortContractCreate } = await import('../../contracts/contract.service.js')
+    await abortContractCreate(
+      ctx,
+      { organizationId, createKey: input.createKey, contractId: created.id },
+      meta,
+    ).catch(() => undefined)
+    throw error
   }
-  if (input.action === 'review') {
-    assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
-    return submitForApproval(ctx, created.id, meta)
-  }
-  return created
 }
 
 export function contractAssistantStatus() {

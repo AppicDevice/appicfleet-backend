@@ -20,7 +20,7 @@ import {
   JournalEntry,
   JournalLine,
 } from '../../models/accounting.model.js'
-import { addMoney, normalizeMoney } from '../../utils/money.js'
+import { addMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { escapeRegex, toObjectId } from '../object-id.js'
 
 type Lean = { _id: { toString(): string }; [key: string]: unknown }
@@ -449,6 +449,36 @@ export async function findJournalBySourceKey(organizationId: string, sourceIdemp
   return doc ? toJournal(doc as Lean) : null
 }
 
+export async function listJournalsBySourceId(organizationId: string, sourceId: string) {
+  const orgId = toObjectId(organizationId)
+  const id = toObjectId(sourceId)
+  if (!orgId || !id) return []
+  const docs = await JournalEntry.find({ organizationId: orgId, sourceId: id }).lean()
+  return docs.map((doc) => toJournal(doc as Lean))
+}
+
+/** Undo posted balances and hard-remove a journal created by a failed contract submit. */
+export async function purgeOperationalJournal(journalId: string, organizationId: string) {
+  const id = toObjectId(journalId)
+  const orgId = toObjectId(organizationId)
+  if (!id || !orgId) return
+  const journal = await findJournalById(journalId)
+  if (!journal || journal.organizationId !== organizationId) return
+  if (journal.status === 'POSTED' && journal.fiscalPeriodId) {
+    const lines = await listJournalLines(journal.id)
+    await reversePeriodBalanceDeltas(
+      journal.organizationId,
+      journal.legalEntityId,
+      journal.fiscalPeriodId,
+      journal.branchId,
+      lines.map((line) => ({ accountId: line.accountId, debit: line.debit, credit: line.credit })),
+    )
+  }
+  await JournalLine.deleteMany({ journalId: id })
+  await AccountingStatusEvent.deleteMany({ entityType: 'journal', entityId: id })
+  await JournalEntry.deleteOne({ _id: id, organizationId: orgId })
+}
+
 export async function replaceJournalLines(
   journalId: string,
   organizationId: string,
@@ -586,6 +616,32 @@ export async function listJournals(input: {
     JournalEntry.countDocuments(filter),
   ])
   return { items: items.map((doc) => toJournal(doc as Lean)), total }
+}
+
+async function reversePeriodBalanceDeltas(
+  organizationId: string,
+  legalEntityId: string,
+  fiscalPeriodId: string,
+  branchId: string,
+  lines: Array<{ accountId: string; debit: string; credit: string }>,
+) {
+  for (const line of lines) {
+    const filter = {
+      organizationId: oid(organizationId),
+      legalEntityId: oid(legalEntityId),
+      fiscalPeriodId: oid(fiscalPeriodId),
+      accountId: oid(line.accountId),
+      branchId: oid(branchId),
+    }
+    const existing = await AccountBalance.findOne(filter).lean()
+    if (!existing) continue
+    await AccountBalance.updateOne(filter, {
+      $set: {
+        periodDebit: subtractMoney(String(existing.periodDebit), normalizeMoney(line.debit), true),
+        periodCredit: subtractMoney(String(existing.periodCredit), normalizeMoney(line.credit), true),
+      },
+    })
+  }
 }
 
 export async function applyPeriodBalanceDeltas(

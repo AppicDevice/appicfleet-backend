@@ -47,6 +47,7 @@ export const createContractBodySchema = z
     borrowCost: moneySchema.optional(),
     notes: optionalText(2000),
     details: z.record(z.string(), z.unknown()).optional(),
+    createKey: z.string().trim().min(8).max(80).optional(),
   })
   .superRefine((value, ctx) => {
     if (value.customerId && value.newCustomer) {
@@ -580,7 +581,20 @@ export const contractAssistantCreateBodySchema = z.object({
   signerName: optionalText(200),
   action: z.enum(['draft', 'review']).optional(),
   draft: contractAssistantDraftSchema,
+  createKey: z.string().trim().min(8).max(80).optional(),
 })
+
+export const abortContractCreateBodySchema = z
+  .object({
+    organizationId: objectIdSchema.optional(),
+    createKey: z.string().trim().min(8).max(80).optional(),
+    contractId: objectIdSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.createKey && !value.contractId) {
+      ctx.addIssue({ code: 'custom', message: 'Provide the create key or contract id to roll back.', path: ['createKey'] })
+    }
+  })
 
 export type CreateContractBody = z.infer<typeof createContractBodySchema>
 export type UpdateContractBody = z.infer<typeof updateContractBodySchema>
@@ -604,3 +618,5 @@ export type TradeLicenseOcrBody = z.infer<typeof tradeLicenseOcrBodySchema>
 export type UpdateClosureBody = z.infer<typeof updateClosureBodySchema>
 export type ContractAssistantTurnBody = z.infer<typeof contractAssistantTurnBodySchema>
 export type ContractAssistantCreateBody = z.infer<typeof contractAssistantCreateBodySchema>
+export type AbortContractCreateBody = z.infer<typeof abortContractCreateBodySchema>
+export type AbortContractCreateBody = z.infer<typeof abortContractCreateBodySchema>

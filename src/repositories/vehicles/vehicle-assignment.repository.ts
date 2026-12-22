@@ -343,6 +343,13 @@ export async function linkAssignmentToContract(
   return doc ? toRecord(doc) : null
 }
 
+export async function deleteAssignmentsForContract(contractId: string, organizationId: string) {
+  const id = toObjectId(contractId)
+  const orgId = toObjectId(organizationId)
+  if (!id || !orgId) return
+  await VehicleAssignment.deleteMany({ contractId: id, organizationId: orgId })
+}
+
 export async function listAssignmentsForContract(
   contractId: string,
   organizationId: string,

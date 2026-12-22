@@ -29,11 +29,16 @@ import {
   acceptTerms,
   allocateContractNumber,
   attachContractKey,
+  claimContractCreateKey,
   claimContractKey,
   countContractsByStatusAndType,
   contractIdForKey,
+  deleteContractKey,
   findContractByBookingId,
+  findContractByCreateKey,
   findContractById,
+  isContractCreateCancelled,
+  markContractCreateCancelled,
   findExtensionWindow,
   findChargeBySource,
   findHandover,
@@ -87,6 +92,7 @@ import {
 } from '../../repositories/contracts/contract-document.repository.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
 import {
+  deleteAssignmentsForContract,
   insertVehicleAssignment,
   linkAssignmentToContract,
   listAssignmentsForContract,
@@ -134,6 +140,7 @@ import { BOOKING_STATUSES } from '../../constants/bookings.js'
 import type {
   AmendPricingBody,
   ContractStatsQuery,
+  AbortContractCreateBody,
   CreateContractBody,
   ExtendContractBody,
   HandoverBody,
@@ -159,6 +166,12 @@ import { canTransition as canTransitionVehicleStatus, isNonOperationalStatus } f
 import { assertVehicleAssignable } from '../vehicles/vehicle-availability.service.js'
 import { withVehicleLock } from '../vehicles/vehicle-lock.service.js'
 import { canAccessContract, isOrganizationWide, loadAccessibleContract, resolveContractOrganization } from './contract-access.js'
+import {
+  contractCreateHasPayments,
+  contractCreateIdempotencyKey,
+  purgeFailedContractFinance,
+  rollbackCreatedCustomers,
+} from './contract-create-rollback.service.js'
 // import { quoteContractWindow } from '../../services/contracts/contract-pricing.js'
 import {
   activatesImmediatelyOnCreate,
@@ -251,6 +264,7 @@ async function upsertDriverCustomer(
     nationality?: string
     identityNumber?: string
     identityExpiresOn?: Date
+    createdIds?: string[]
   },
 ): Promise<string> {
   const { firstName, lastName } = splitPersonName(input.name)
@@ -306,6 +320,7 @@ async function upsertDriverCustomer(
     },
     meta,
   )
+  input.createdIds?.push(created.id)
   return created.id
 }
 
@@ -317,6 +332,7 @@ async function resolveAdditionalDriverCustomer(
     branchId: string
     details?: Record<string, unknown>
     existingCustomerId?: string
+    createdIds?: string[]
   },
 ): Promise<{ customerId?: string; details: Record<string, unknown> | undefined }> {
   const {
@@ -357,6 +373,7 @@ async function resolveAdditionalDriverCustomer(
       licenseNumber: row.licenseNumber || undefined,
       licenseExpiresOn: parseDateOnly(row.licenseExpiry || undefined),
       existingCustomerId: row.customerId || undefined,
+      createdIds: input.createdIds,
       dateOfBirth: parseDateOnly(row.dob || undefined),
       nationality: row.nationality || undefined,
       identityNumber: row.idNumber || undefined,
@@ -381,6 +398,7 @@ async function resolvePrimaryDriverCustomer(
     branchId: string
     details?: Record<string, unknown>
     hirerCustomerId?: string
+    createdIds?: string[]
   },
 ): Promise<{ details: Record<string, unknown> | undefined }> {
   const { isHirerActingAsDriver } = await import('./contract-parties.js')
@@ -426,6 +444,7 @@ async function resolvePrimaryDriverCustomer(
     licenseNumber: detailText(details, 'drvLicenseNumber') || undefined,
     licenseExpiresOn: parseDateOnly(detailText(details, 'drvLicenseExpiry') || undefined),
     existingCustomerId: detailText(details, 'primaryDriverCustomerId') || undefined,
+    createdIds: input.createdIds,
     dateOfBirth: parseDateOnly(detailText(details, 'drvDob') || undefined),
     nationality: detailText(details, 'drvNationality') || undefined,
     identityNumber: detailText(details, 'drvIdNumber') || undefined,
@@ -497,6 +516,7 @@ async function linkContractDrivers(
     hirerCustomerId?: string
     existingAdditionalDriverCustomerId?: string
     existingStaffDriverEmployeeId?: string
+    createdIds?: string[]
   },
 ): Promise<{
   details?: Record<string, unknown>
@@ -509,12 +529,14 @@ async function linkContractDrivers(
     branchId: input.branchId,
     details: input.details,
     hirerCustomerId: input.hirerCustomerId,
+    createdIds: input.createdIds,
   })
   const additional = await resolveAdditionalDriverCustomer(ctx, meta, {
     organizationId: input.organizationId,
     branchId: input.branchId,
     details: primary.details,
     existingCustomerId: input.existingAdditionalDriverCustomerId,
+    createdIds: input.createdIds,
   })
   const staff = await resolveStaffDriverEmployee(
     input.organizationId,
@@ -918,60 +940,93 @@ export async function quoteForCaller(
   // return quote ?? null
 }
 
+type CreateAttemptOptions = {
+  isCancelled?: () => boolean
+}
+
+async function assertCreateStillOpen(
+  organizationId: string,
+  createKey: string | undefined,
+  options?: CreateAttemptOptions,
+) {
+  if (options?.isCancelled?.()) {
+    throw conflict('Contract create was cancelled.')
+  }
+  if (createKey && (await isContractCreateCancelled(organizationId, contractCreateIdempotencyKey(createKey)))) {
+    throw conflict('Contract create was cancelled.')
+  }
+}
+
 export async function createDraft(
   ctx: AccessContext,
   input: CreateContractBody,
   meta: RequestMeta,
+  options?: CreateAttemptOptions,
 ): Promise<ContractDetail> {
   assertPermission(ctx, PERMISSIONS.CONTRACT_CREATE)
   const organizationId = resolveContractOrganization(ctx, input.organizationId)
+  const createKey = input.createKey?.trim() || undefined
+  const idempotencyKey = createKey ? contractCreateIdempotencyKey(createKey) : undefined
+  let claimedCreateKey = false
+  if (idempotencyKey) {
+    const claim = await claimContractCreateKey(organizationId, idempotencyKey, ctx.userId)
+    if (claim === 'cancelled') throw conflict('Contract create was cancelled.')
+    if (claim === 'busy') throw conflict('This contract create is already in progress.')
+    claimedCreateKey = true
+  }
+  const createdCustomerIds: string[] = []
   const type = input.type
   const window = defaultDraftWindow(input.startsAt, input.endsAt)
-  const vehicle = input.vehicleId
-    ? await requireVehicle(ctx, input.vehicleId, organizationId, canonicalContractType(type))
-    : undefined
-  let customer: Awaited<ReturnType<typeof requireCustomer>> | undefined
-  if (input.newCustomer) {
-    assertNewCustomerType(type, input.newCustomer.type)
-    const created = await addCustomer(
-      ctx,
-      {
-        ...input.newCustomer,
-        organizationId,
-        branchId: vehicle?.branchId ?? input.newCustomer.branchId,
-      },
-      meta,
-    )
-    customer = await requireCustomer(ctx, created.id, organizationId, type)
-  } else if (input.customerId) {
-    customer = await requireCustomer(ctx, input.customerId, organizationId, type)
-  }
-  const placement = await resolveDraftPlacement(ctx, organizationId, {
-    vehicleBranchId: vehicle?.branchId,
-    vehicleLegalEntityId: vehicle?.legalEntityId,
-    customerBranchId: customer?.branchId,
-    customerLegalEntityId: customer?.legalEntityId,
-  })
-  if (!canAccessContract(ctx, {
-    organizationId,
-    branchId: placement.branchId,
-    legalEntityId: placement.legalEntityId,
-  } as ContractRecord)) {
-    throw notFound('Branch was not found.')
-  }
-  if (vehicle) {
-    await assertVehicleWindowAvailable(vehicle, window.startsAt, window.endsAt)
-  }
-  const linkedDrivers = await linkContractDrivers(ctx, meta, {
-    organizationId,
-    branchId: placement.branchId,
-    details: input.details,
-    hirerCustomerId: customer?.id,
-  })
-  const contractNumber = await allocateContractNumber(organizationId)
-  const currency = resolveContractCurrency(linkedDrivers.details)
   let contract: ContractRecord | undefined
   try {
+    await assertCreateStillOpen(organizationId, createKey, options)
+    const vehicle = input.vehicleId
+      ? await requireVehicle(ctx, input.vehicleId, organizationId, canonicalContractType(type))
+      : undefined
+    let customer: Awaited<ReturnType<typeof requireCustomer>> | undefined
+    if (input.newCustomer) {
+      assertNewCustomerType(type, input.newCustomer.type)
+      const created = await addCustomer(
+        ctx,
+        {
+          ...input.newCustomer,
+          organizationId,
+          branchId: vehicle?.branchId ?? input.newCustomer.branchId,
+        },
+        meta,
+      )
+      createdCustomerIds.push(created.id)
+      customer = await requireCustomer(ctx, created.id, organizationId, type)
+    } else if (input.customerId) {
+      customer = await requireCustomer(ctx, input.customerId, organizationId, type)
+    }
+    await assertCreateStillOpen(organizationId, createKey, options)
+    const placement = await resolveDraftPlacement(ctx, organizationId, {
+      vehicleBranchId: vehicle?.branchId,
+      vehicleLegalEntityId: vehicle?.legalEntityId,
+      customerBranchId: customer?.branchId,
+      customerLegalEntityId: customer?.legalEntityId,
+    })
+    if (!canAccessContract(ctx, {
+      organizationId,
+      branchId: placement.branchId,
+      legalEntityId: placement.legalEntityId,
+    } as ContractRecord)) {
+      throw notFound('Branch was not found.')
+    }
+    if (vehicle) {
+      await assertVehicleWindowAvailable(vehicle, window.startsAt, window.endsAt)
+    }
+    const linkedDrivers = await linkContractDrivers(ctx, meta, {
+      organizationId,
+      branchId: placement.branchId,
+      details: input.details,
+      hirerCustomerId: customer?.id,
+      createdIds: createdCustomerIds,
+    })
+    const contractNumber = await allocateContractNumber(organizationId)
+    const currency = resolveContractCurrency(linkedDrivers.details)
+    await assertCreateStillOpen(organizationId, createKey, options)
     contract = await insertContract({
       organizationId,
       legalEntityId: placement.legalEntityId,
@@ -1006,7 +1061,10 @@ export async function createDraft(
         { allowIncomplete: true },
       ),
       createdBy: ctx.userId,
+      createKey,
+      createCustomerIds: createdCustomerIds,
     })
+    if (idempotencyKey) await attachContractKey(organizationId, idempotencyKey, contract.id)
     await insertTerms({
       contractId: contract.id,
       organizationId,
@@ -1021,13 +1079,23 @@ export async function createDraft(
       type: contract.type,
       status: CONTRACT_STATUSES.DRAFT,
     })
-    if (activatesImmediatelyOnCreate(contract.type)) {
-      return activateLeaseFromDraft(ctx, contract, meta, 'activated on create')
-    }
-    return detail(contract)
+    await assertCreateStillOpen(organizationId, createKey, options)
+    const saved = activatesImmediatelyOnCreate(contract.type)
+      ? await activateLeaseFromDraft(ctx, contract, meta, 'activated on create', {
+          requirePostedInvoice: true,
+          deferPdfs: true,
+        })
+      : detail(contract)
+    await assertCreateStillOpen(organizationId, createKey, options)
+    return saved
   } catch (error) {
     if (contract) {
-      await rollbackFailedContractCreate(contract, ctx.userId).catch(() => undefined)
+      await rollbackFailedContractCreate(contract, ctx.userId, createdCustomerIds).catch(() => undefined)
+    } else {
+      await rollbackCreatedCustomers(organizationId, createdCustomerIds, ctx.userId).catch(() => undefined)
+    }
+    if (claimedCreateKey && idempotencyKey) {
+      await deleteContractKey(organizationId, idempotencyKey).catch(() => undefined)
     }
     throw error
   }
@@ -1037,9 +1105,11 @@ export async function createDraft(
 async function rollbackFailedContractCreate(
   contract: ContractRecord,
   actorUserId: string,
+  createdCustomerIds: readonly string[] = [],
 ): Promise<void> {
   const live = await findContractById(contract.id, { includeDeleted: true })
   if (!live) return
+  await purgeFailedContractFinance(live.organizationId, live.id)
   const rows = await listAssignmentsForContract(live.id, live.organizationId)
   const open = openAssignment(rows)
   if (open) {
@@ -1049,7 +1119,16 @@ async function rollbackFailedContractCreate(
   if (vehicleId) {
     await freeContractVehicle(vehicleId, live.organizationId)
   }
+  await deleteAssignmentsForContract(live.id, live.organizationId)
   await purgeFailedContractCreate(live.id, live.organizationId)
+  await rollbackCreatedCustomers(
+    live.organizationId,
+    [...createdCustomerIds, ...(live.createCustomerIds ?? [])],
+    actorUserId,
+  )
+  if (live.createKey) {
+    await deleteContractKey(live.organizationId, contractCreateIdempotencyKey(live.createKey)).catch(() => undefined)
+  }
   await recordAuditEvent({
     action: AUDIT_ACTIONS.CONTRACT_DELETE,
     entityType: AUDIT_ENTITY_TYPES.CONTRACT,
@@ -1064,6 +1143,44 @@ async function rollbackFailedContractCreate(
     },
     meta: {},
   }).catch(() => undefined)
+}
+
+const CREATE_ABORT_WINDOW_MS = 15 * 60 * 1000
+
+/**
+ * Roll back a create the client never accepted.
+ * Used after a timeout, a later upload error, or a dropped connection.
+ */
+export async function abortContractCreate(
+  ctx: AccessContext,
+  input: AbortContractCreateBody,
+  _meta: RequestMeta,
+): Promise<{ aborted: boolean }> {
+  assertPermission(ctx, PERMISSIONS.CONTRACT_CREATE)
+  const organizationId = resolveContractOrganization(ctx, input.organizationId)
+  const createKey = input.createKey?.trim() || undefined
+  if (createKey) {
+    await markContractCreateCancelled(organizationId, contractCreateIdempotencyKey(createKey))
+  }
+
+  let contract =
+    (input.contractId ? await findContractById(input.contractId, { includeDeleted: true }) : null) ??
+    (createKey ? await findContractByCreateKey(organizationId, createKey) : null)
+  if (!contract && createKey) {
+    const attachedId = await contractIdForKey(organizationId, contractCreateIdempotencyKey(createKey))
+    if (attachedId) contract = await findContractById(attachedId, { includeDeleted: true })
+  }
+  if (!contract || contract.organizationId !== organizationId) return { aborted: true }
+  if (!canAccessContract(ctx, contract)) throw notFound('Contract was not found.')
+  if (contract.createdBy !== ctx.userId) throw notFound('Contract was not found.')
+  if (Date.now() - contract.createdAt.getTime() > CREATE_ABORT_WINDOW_MS) {
+    throw conflict('This contract can no longer be rolled back from the create attempt.')
+  }
+  if (await contractCreateHasPayments(contract.organizationId, contract.id)) {
+    throw conflict('This contract already has a payment and cannot be rolled back.')
+  }
+  await rollbackFailedContractCreate(contract, ctx.userId)
+  return { aborted: true }
 }
 
 export async function updateDraft(
@@ -1625,6 +1742,7 @@ async function activateLeaseFromDraft(
   contract: ContractRecord,
   meta: RequestMeta,
   reason: string,
+  options?: { requirePostedInvoice?: boolean; deferPdfs?: boolean },
 ): Promise<ContractDetail> {
   if (contract.status === CONTRACT_STATUSES.ACTIVE) return detail(contract)
   if (contract.status !== CONTRACT_STATUSES.DRAFT) {
@@ -1692,18 +1810,56 @@ async function activateLeaseFromDraft(
     const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
     const invoiceResult = await ensureInvoiceOnContractActivation(ctx, sealed, meta)
     invoiceId = invoiceResult.invoiceId
-  } catch {
-    // Activation stays in place. Opening the contract retries invoice and journal posting.
+    if (
+      options?.requirePostedInvoice &&
+      !invoiceResult.posted &&
+      invoiceResult.skippedReason !== 'no_contract_charges' &&
+      invoiceResult.skippedReason !== 'contract_not_billable'
+    ) {
+      throw conflict('The contract invoice could not be posted.')
+    }
+  } catch (error) {
+    if (options?.requirePostedInvoice) throw error
+    // Signature activation stays in place. Opening the contract retries invoice and journal posting.
   }
 
-  try {
-    const { generateOperationalPdfsOnActivation } = await import('../pdf/operational-documents.service.js')
-    await generateOperationalPdfsOnActivation(ctx, sealed, invoiceId, meta)
-  } catch {
-    // PDF generation must not undo an activated rental.
+  if (!options?.deferPdfs) {
+    try {
+      const { generateOperationalPdfsOnActivation } = await import('../pdf/operational-documents.service.js')
+      await generateOperationalPdfsOnActivation(ctx, sealed, invoiceId, meta)
+    } catch {
+      // PDF generation must not undo an activated rental.
+    }
   }
 
   return detail(sealed)
+}
+
+/** PDFs run after a successful create response so submit is not held open for document rendering. */
+export async function generateDeferredContractCreatePdfs(
+  ctx: AccessContext,
+  contract: ContractDetail,
+  meta: RequestMeta,
+) {
+  if (contract.status !== 'active') return
+  try {
+    const live = await findContractById(contract.id)
+    if (!live) return
+    const { listInvoices } = await import('../../repositories/finance/finance.repository.js')
+    const page = await listInvoices({
+      organizationId: live.organizationId,
+      contractId: live.id,
+      skip: 0,
+      take: 5,
+      sort: 'createdAt',
+      order: 'asc',
+    })
+    const invoiceId = page.items.find((row) => row.status !== 'VOIDED')?.id
+    const { generateOperationalPdfsOnActivation } = await import('../pdf/operational-documents.service.js')
+    await generateOperationalPdfsOnActivation(ctx, live, invoiceId, meta)
+  } catch {
+    // PDF generation must not undo an activated rental.
+  }
 }
 
 /** Draft B2C / Draft B2B activate only after the customer signature is stored. */

@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { PERMISSIONS } from '../constants/permissions.js'
 import {
+  abortContractCreateHandler,
   activateContractHandler,
   amendPricingHandler,
   approveContractHandler,
@@ -53,6 +54,7 @@ import { authenticate, requirePermission } from '../middlewares/auth.middleware.
 import { validate } from '../middlewares/validation.middleware.js'
 import { idParamsSchema } from '../validations/common.validation.js'
 import {
+  abortContractCreateBodySchema,
   amendPricingBodySchema,
   contractAssistantCreateBodySchema,
   contractAssistantTurnBodySchema,
@@ -134,6 +136,12 @@ contractRouter.post(
   requirePermission(PERMISSIONS.CONTRACT_CREATE),
   validate({ body: contractAssistantCreateBodySchema }),
   contractAssistantCreateHandler,
+)
+contractRouter.post(
+  '/create-abort',
+  requirePermission(PERMISSIONS.CONTRACT_CREATE),
+  validate({ body: abortContractCreateBodySchema }),
+  abortContractCreateHandler,
 )
 contractRouter.post('/', requirePermission(PERMISSIONS.CONTRACT_CREATE), validate({ body: createContractBodySchema }), createContractHandler)
 contractRouter.post(
