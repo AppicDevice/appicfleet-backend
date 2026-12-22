@@ -14,6 +14,7 @@ import { assertPermission, hasPermission } from '../authorization/authorization.
 import { createJournalDraft, postJournal, type JournalLineBody } from './posting.service.js'
 import { resolveAccountingOrganization } from './accounting-access.js'
 import { ensureVatAccountsForLegalEntity } from './account.service.js'
+import { ensureOperationalAccountingReady } from './operational-readiness.service.js'
 
 export type OperationalSourceModule = 'finance' | 'charges' | 'procurement'
 
@@ -419,6 +420,13 @@ export async function postFromOperationalSource(
   const organizationId = resolveAccountingOrganization(ctx, body.organizationId)
   const amount = normalizeMoney(body.amount)
   const sourceType = body.sourceType.toUpperCase()
+  await ensureOperationalAccountingReady({
+    organizationId,
+    legalEntityId: body.legalEntityId,
+    branchId: body.branchId,
+    accountingDate: body.accountingDate,
+    actorUserId: ctx.userId,
+  })
   if (
     body.sourceModule === 'finance' &&
     (sourceType === 'INVOICE' || sourceType === 'DEBIT_NOTE' || sourceType === 'CREDIT_NOTE')

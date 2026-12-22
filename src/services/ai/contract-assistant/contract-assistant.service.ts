@@ -29,6 +29,7 @@ import {
   evaluateVehicleAvailability,
   findUnavailableVehicleIds,
 } from '../../vehicles/vehicle-availability.service.js'
+import { getZonedYmd, zonedLocalToUtc } from '../../vehicles/fleet-timezone.js'
 import { addonAppliesToVehicleType } from '../../addons/addon-vehicle-types.js'
 import { resolveAddonFeeString } from '../../addons/addon-period-fee.js'
 import { createChatCompletion, isOpenAiConfigured } from '../openai.client.js'
@@ -218,17 +219,51 @@ function parseClock(textValue: string): { hours: number; minutes: number } {
   return { hours, minutes }
 }
 
-function dubaiIso(year: number, monthIndex: number, day: number, hours: number, minutes: number): string {
-  const hh = String(hours).padStart(2, '0')
-  const mm = String(minutes).padStart(2, '0')
-  const dd = String(day).padStart(2, '0')
-  const mo = String(monthIndex + 1).padStart(2, '0')
-  return `${year}-${mo}-${dd}T${hh}:${mm}:00+04:00`
+function resolveAssistantTimezone(value?: string): string {
+  const zone = value?.trim()
+  if (!zone) return 'UTC'
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: zone }).format(new Date())
+    return zone
+  } catch {
+    return 'UTC'
+  }
+}
+
+function wallTimeIso(
+  year: number,
+  monthIndex: number,
+  day: number,
+  hours: number,
+  minutes: number,
+  timeZone: string,
+): string {
+  const ymd = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  const hm = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
+  return zonedLocalToUtc(ymd, hm, timeZone).toISOString()
+}
+
+/** Instants without an offset are the staff browser clock, not the server clock. */
+function normalizeDraftInstant(value: string | undefined, timeZone: string): string | undefined {
+  if (!value?.trim()) return value
+  const raw = value.trim()
+  if (/[zZ]|[+-]\d{2}:\d{2}$/.test(raw)) {
+    const instant = new Date(raw)
+    return Number.isNaN(instant.getTime()) ? raw : instant.toISOString()
+  }
+  const match = raw.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/)
+  if (!match) return raw
+  try {
+    return zonedLocalToUtc(match[1]!, match[2]!, timeZone).toISOString()
+  } catch {
+    return raw
+  }
 }
 
 function parseNaturalRentalWindow(
   textValue: string,
   now: Date,
+  timeZone: string,
 ): { startsAt?: string; endsAt?: string } {
   const lower = textValue.toLowerCase()
   const month = 'january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec'
@@ -244,12 +279,13 @@ function parseNaturalRentalWindow(
   if (startMonth == null || endMonth == null) return {}
   const startDay = Number.parseInt(range[2]!, 10)
   const endDay = Number.parseInt(range[5]!, 10)
-  const startYear = range[3] ? Number.parseInt(range[3], 10) : now.getFullYear()
+  const localYear = Number.parseInt(getZonedYmd(now, timeZone).slice(0, 4), 10)
+  const startYear = range[3] ? Number.parseInt(range[3], 10) : localYear
   const endYear = range[6] ? Number.parseInt(range[6], 10) : startYear
   const { hours, minutes } = parseClock(lower)
   return {
-    startsAt: dubaiIso(startYear, startMonth, startDay, hours, minutes),
-    endsAt: dubaiIso(endYear, endMonth, endDay, hours, minutes),
+    startsAt: wallTimeIso(startYear, startMonth, startDay, hours, minutes, timeZone),
+    endsAt: wallTimeIso(endYear, endMonth, endDay, hours, minutes, timeZone),
   }
 }
 
@@ -634,6 +670,7 @@ export async function runContractAssistantTurn(
   input: {
     organizationId?: string
     locale?: string
+    timezone?: string
     messages: AssistantChatMessage[]
     draft?: ContractAssistantDraft
   },
@@ -664,6 +701,7 @@ export async function runContractAssistantTurn(
     includeAddons: addonsIsNext,
   })
   const locale = input.locale === 'ar' ? 'ar' : 'en'
+  const timeZone = resolveAssistantTimezone(input.timezone)
 
   const content = await createChatCompletion({
     responseFormat: 'json_object',
@@ -676,6 +714,7 @@ export async function runContractAssistantTurn(
           nowIso: new Date().toISOString(),
           organizationId,
           locale,
+          timezone: timeZone,
           priorDraft: seededPrior,
           customerSuggestions: earlySuggestions.customers,
           vehicleSuggestions: earlySuggestions.vehicles,
@@ -707,7 +746,9 @@ export async function runContractAssistantTurn(
   if (!draft.vehiclePlate && inferredPlate) draft.vehiclePlate = inferredPlate
   const inferredPeriod = normalizeRentalPeriod(model.draft?.rentalPeriod ?? latestUserText)
   if (!draft.rentalPeriod && inferredPeriod) draft.rentalPeriod = inferredPeriod
-  const naturalWindow = parseNaturalRentalWindow(latestUserText, new Date())
+  draft.startsAt = normalizeDraftInstant(draft.startsAt, timeZone)
+  draft.endsAt = normalizeDraftInstant(draft.endsAt, timeZone)
+  const naturalWindow = parseNaturalRentalWindow(latestUserText, new Date(), timeZone)
   if (!draft.startsAt && naturalWindow.startsAt) draft.startsAt = naturalWindow.startsAt
   if (!draft.endsAt && naturalWindow.endsAt) draft.endsAt = naturalWindow.endsAt
   if (naturalWindow.startsAt && naturalWindow.endsAt) {
@@ -856,8 +897,8 @@ export async function runContractAssistantTurn(
   } else if (!readyToCreate && missingFields.length && !/\?/.test(reply)) {
     const hints: Record<string, { en: string; ar: string }> = {
       type: {
-        en: 'Which contract type do you want — B2C, B2B, LPO, Borrow, Old contract, or Non-revenue?',
-        ar: 'ما نوع العقد المطلوب — أفراد (B2C)، شركات (B2B)، LPO، إعارة، عقد قديم، أو غير إيرادي؟',
+        en: 'Which contract type do you want — B2C, B2B, Draft B2C, Draft B2B, LPO, Borrow, Old contract, or Non-revenue?',
+        ar: 'ما نوع العقد المطلوب — أفراد (B2C)، شركات (B2B)، مسودة عقد أفراد، مسودة عقد شركات، LPO، إعارة، عقد قديم، أو غير إيرادي؟',
       },
       emirate: {
         en: 'Which emirate should appear on the tax report?',
@@ -1118,6 +1159,9 @@ export async function createContractFromAssistantDraft(
     meta,
   )
 
+  if (created.status === 'active' || created.type === 'draft_b2c' || created.type === 'draft_b2b') {
+    return created
+  }
   if (input.action === 'review') {
     assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
     return submitForApproval(ctx, created.id, meta)

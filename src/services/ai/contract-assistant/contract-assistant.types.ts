@@ -5,13 +5,14 @@ export type AssistantChatMessage = {
   content: string
 }
 
-/** Canonical public contract types. Draft is a status, not a type. */
 export type ContractAssistantType =
   | 'b2c'
   | 'b2b'
   | 'lpo'
   | 'borrow'
   | 'old_contract'
+  | 'draft_b2c'
+  | 'draft_b2b'
   | 'non_revenue'
 
 export type ContractAssistantRentalPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly'

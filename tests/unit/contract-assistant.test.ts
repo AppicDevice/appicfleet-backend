@@ -54,10 +54,11 @@ function completeDraft(overrides: Partial<ContractAssistantDraft> = {}): Contrac
 }
 
 describe('AI contract assistant mapping', () => {
-  it('maps deprecated draft types onto canonical B2C and B2B', () => {
-    assert.equal(normalizeAssistantType('draft_b2c'), 'b2c')
-    assert.equal(normalizeAssistantType('draft_b2b'), 'b2b')
-    assert.equal(toContractType('draft_b2c' as never), CONTRACT_TYPES.B2C)
+  it('keeps draft B2C and draft B2B as assistant contract types', () => {
+    assert.equal(normalizeAssistantType('draft_b2c'), 'draft_b2c')
+    assert.equal(normalizeAssistantType('draft_b2b'), 'draft_b2b')
+    assert.equal(toContractType('draft_b2c'), CONTRACT_TYPES.DRAFT_B2C)
+    assert.equal(toContractType('draft_b2b'), CONTRACT_TYPES.DRAFT_B2B)
     assert.equal(toContractType('b2b'), CONTRACT_TYPES.B2B)
   })
 

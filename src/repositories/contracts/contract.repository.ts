@@ -219,7 +219,7 @@ function toContract(doc: Persistable): ContractRecord {
     legalEntityId: doc.legalEntityId.toString(),
     branchId: doc.branchId.toString(),
     contractNumber: doc.contractNumber,
-    type: (doc.type === 'DRAFT_B2C' ? 'B2C' : doc.type === 'DRAFT_B2B' ? 'B2B' : doc.type) as ContractType,
+    type: doc.type as ContractType,
     status: doc.status as ContractStatus,
     customerId: doc.customerId?.toString() ?? '',
     customerSnapshot: doc.customerSnapshot ?? undefined,

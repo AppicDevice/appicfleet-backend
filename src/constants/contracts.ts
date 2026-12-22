@@ -5,9 +5,7 @@ export const CONTRACT_TYPES = {
   LPO: 'LPO',
   BORROW: 'BORROW',
   OLD_CONTRACT: 'OLD_CONTRACT',
-  /** @deprecated Draft is a status. Kept so historical rows still load. */
   DRAFT_B2C: 'DRAFT_B2C',
-  /** @deprecated Draft is a status. Kept so historical rows still load. */
   DRAFT_B2B: 'DRAFT_B2B',
   NON_REVENUE: 'NON_REVENUE',
 } as const

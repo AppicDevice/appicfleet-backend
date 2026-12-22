@@ -161,11 +161,14 @@ import { withVehicleLock } from '../vehicles/vehicle-lock.service.js'
 import { canAccessContract, isOrganizationWide, loadAccessibleContract, resolveContractOrganization } from './contract-access.js'
 // import { quoteContractWindow } from '../../services/contracts/contract-pricing.js'
 import {
+  activatesImmediatelyOnCreate,
   canTransition,
   canonicalContractType,
   extensionContinuity,
   freezeSnapshot,
+  promoteDraftLeaseType,
   requiredCustomerType,
+  requiresCustomerSignatureForActivation,
   selectBillableCharges,
 } from './contract-rules.js'
 import { findBranchesByOrganization } from '../../repositories/branches/branch.repository.js'
@@ -922,10 +925,10 @@ export async function createDraft(
 ): Promise<ContractDetail> {
   assertPermission(ctx, PERMISSIONS.CONTRACT_CREATE)
   const organizationId = resolveContractOrganization(ctx, input.organizationId)
-  const type = canonicalContractType(input.type)
+  const type = input.type
   const window = defaultDraftWindow(input.startsAt, input.endsAt)
   const vehicle = input.vehicleId
-    ? await requireVehicle(ctx, input.vehicleId, organizationId, type)
+    ? await requireVehicle(ctx, input.vehicleId, organizationId, canonicalContractType(type))
     : undefined
   let customer: Awaited<ReturnType<typeof requireCustomer>> | undefined
   if (input.newCustomer) {
@@ -1018,6 +1021,9 @@ export async function createDraft(
       type: contract.type,
       status: CONTRACT_STATUSES.DRAFT,
     })
+    if (activatesImmediatelyOnCreate(contract.type)) {
+      return activateLeaseFromDraft(ctx, contract, meta, 'activated on create')
+    }
     return detail(contract)
   } catch (error) {
     if (contract) {
@@ -1074,10 +1080,10 @@ export async function updateDraft(
   if (contract.status !== CONTRACT_STATUSES.DRAFT) {
     throw invalidField('status', 'Only a draft contract can be edited.')
   }
-  const type = canonicalContractType(input.type ?? contract.type)
+  const type = input.type ?? contract.type
   const vehicleId = input.vehicleId === null ? undefined : (input.vehicleId ?? contract.currentVehicleId)
   const vehicle = vehicleId
-    ? await requireVehicle(ctx, vehicleId, contract.organizationId, type)
+    ? await requireVehicle(ctx, vehicleId, contract.organizationId, canonicalContractType(type))
     : undefined
   const startsAt = input.startsAt ?? contract.startsAt
   const endsAt = input.endsAt ?? contract.endsAt
@@ -1158,7 +1164,10 @@ export async function updateDraft(
   })
   if (!saved) throw conflict('Contract changed in the meantime. Reload and retry.')
   await audit(AUDIT_ACTIONS.CONTRACT_UPDATE, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
-  return detail(saved)
+  if (activatesImmediatelyOnCreate(saved.type)) {
+    return activateLeaseFromDraft(ctx, saved, meta, 'activated on create')
+  }
+  return activateSignedDraftLease(ctx, saved.id, meta)
 }
 
 const LOCKED_ACTIVE_DETAIL_KEYS = [
@@ -1277,7 +1286,7 @@ export async function submitForApproval(ctx: AccessContext, id: string, meta: Re
   const customer = await requireCustomer(ctx, contract.customerId, contract.organizationId, contract.type)
   const saved = await move(ctx, id, CONTRACT_STATUSES.PENDING_APPROVAL, 'submit', meta, {
     customerSnapshot: snapshotOf(customer),
-    type: canonicalContractType(contract.type),
+    type: contract.type,
   }, PERMISSIONS.CONTRACT_UPDATE)
   await audit(AUDIT_ACTIONS.CONTRACT_SUBMIT, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
   return detail(saved)
@@ -1320,7 +1329,7 @@ export async function approveContract(ctx: AccessContext, id: string, meta: Requ
     approvedBy: ctx.userId,
     approvedAt: new Date(),
     acceptedTermsVersionId: terms ? String(terms._id) : undefined,
-    type: canonicalContractType(contract.type),
+    type: contract.type,
   }, PERMISSIONS.CONTRACT_APPROVE)
   await audit(AUDIT_ACTIONS.CONTRACT_APPROVE, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
   return detail(await reserveApprovedContract(ctx, saved))
@@ -1598,17 +1607,126 @@ async function ensureWindow(
   })
 }
 
+async function contractHasCustomerSignature(contract: ContractRecord): Promise<boolean> {
+  const documents = await listContractDocuments(contract.id, contract.organizationId)
+  if (documents.some((document) => document.documentType === CONTRACT_DOCUMENT_TYPES.CUSTOMER_SIGNATURE)) {
+    return true
+  }
+  const signatures = await listSignatures(contract.id)
+  return signatures.some((row) => String((row as { status?: string }).status) === SIGNATURE_STATUSES.SIGNED)
+}
+
 /**
- * A signature on a draft is stored with the contract. Activation stays a separate approved step.
+ * B2C / B2B created as a live rental, or a signed Draft B2C / Draft B2B.
+ * Draft contracts stay unsynced until this activation writes the assignment, invoice, and journal.
  */
+async function activateLeaseFromDraft(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  meta: RequestMeta,
+  reason: string,
+): Promise<ContractDetail> {
+  if (contract.status === CONTRACT_STATUSES.ACTIVE) return detail(contract)
+  if (contract.status !== CONTRACT_STATUSES.DRAFT) {
+    throw invalidField('status', 'Only a draft contract can be activated from this path.')
+  }
+  await assertContractReadyToActivate(contract)
+  if (!contract.currentVehicleId) throw invalidField('vehicleId', 'Choose a vehicle before activation.')
+  const vehicle = await requireVehicle(
+    ctx,
+    contract.currentVehicleId,
+    contract.organizationId,
+    canonicalContractType(contract.type),
+  )
+  await assertVehicleWindowAvailable(vehicle, contract.startsAt, contract.endsAt, contract.id)
+  const terms = await latestTerms(contract.id)
+  if (terms && terms.status === 'DRAFT') await acceptTerms(String(terms._id))
+  const assignment = await ensureWindow(contract, vehicle, ctx.userId)
+  const saved = await transitionContract(
+    contract.id,
+    contract.organizationId,
+    CONTRACT_STATUSES.DRAFT,
+    CONTRACT_STATUSES.ACTIVE,
+    {
+      activatedAt: new Date(),
+      originalEndsAt: contract.originalEndsAt ?? contract.endsAt,
+      currentPlate: assignment.vehiclePlate ?? vehicle.plateNumber,
+      currentVehicleName: vehicleDisplayName(vehicle),
+      currentVin: vehicle.vin,
+      currentVehicleId: vehicle.id,
+      acceptedTermsVersionId: terms ? String(terms._id) : contract.acceptedTermsVersionId,
+      type: promoteDraftLeaseType(contract.type),
+    },
+  )
+  if (!saved) throw conflict('Contract changed in the meantime. Reload and retry.')
+  await writeHistory(saved, CONTRACT_STATUSES.DRAFT, CONTRACT_STATUSES.ACTIVE, reason, ctx.userId)
+  await audit(AUDIT_ACTIONS.CONTRACT_ACTIVATE, saved, ctx.userId, meta, {
+    contractNumber: saved.contractNumber,
+    assignmentId: assignment.id,
+    activatedFromDraft: true,
+  })
+
+  const liveVehicle = await findVehicleById(assignment.vehicleId)
+  if (
+    liveVehicle &&
+    liveVehicle.status !== VEHICLE_STATUSES.RENTED &&
+    (liveVehicle.status === VEHICLE_STATUSES.AVAILABLE || liveVehicle.status === VEHICLE_STATUSES.RESERVED)
+  ) {
+    const moved = await transitionVehicleStatus(
+      liveVehicle.id,
+      liveVehicle.organizationId,
+      liveVehicle.status,
+      VEHICLE_STATUSES.RENTED,
+    )
+    if (!moved) {
+      await updateVehicle(liveVehicle.id, liveVehicle.organizationId, { status: VEHICLE_STATUSES.RENTED })
+    }
+  }
+
+  const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
+  await syncContractProtectionCharges(saved, ctx.userId)
+  const sealed = await sealPartySnapshot(saved)
+
+  let invoiceId: string | undefined
+  try {
+    const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
+    const invoiceResult = await ensureInvoiceOnContractActivation(ctx, sealed, meta)
+    invoiceId = invoiceResult.invoiceId
+  } catch {
+    // Activation stays in place. Opening the contract retries invoice and journal posting.
+  }
+
+  try {
+    const { generateOperationalPdfsOnActivation } = await import('../pdf/operational-documents.service.js')
+    await generateOperationalPdfsOnActivation(ctx, sealed, invoiceId, meta)
+  } catch {
+    // PDF generation must not undo an activated rental.
+  }
+
+  return detail(sealed)
+}
+
+/** Draft B2C / Draft B2B activate only after the customer signature is stored. */
+export async function activateSignedDraftLease(
+  ctx: AccessContext,
+  contractId: string,
+  meta: RequestMeta,
+): Promise<ContractDetail> {
+  const contract = await loadAccessibleContract(ctx, contractId)
+  if (!requiresCustomerSignatureForActivation(contract.type)) return detail(contract)
+  if (contract.status !== CONTRACT_STATUSES.DRAFT) return detail(contract)
+  if (!(await contractHasCustomerSignature(contract))) return detail(contract)
+  return activateLeaseFromDraft(ctx, contract, meta, 'activated after signature')
+}
+
+/** @deprecated Use activateSignedDraftLease. Kept for existing signature callers. */
 export async function activateDraftContractAfterSignature(
   ctx: AccessContext,
   contractId: string,
-  _meta: RequestMeta,
+  meta: RequestMeta,
   _signerName?: string,
 ): Promise<ContractDetail> {
-  const contract = await loadAccessibleContract(ctx, contractId)
-  return detail(contract)
+  return activateSignedDraftLease(ctx, contractId, meta)
 }
 
 /**
@@ -3365,7 +3483,9 @@ export async function signContract(ctx: AccessContext, id: string, input: Signat
   if (!terms) throw invalidField('terms', 'Add contract terms before signing.')
   const termsId = String(terms._id)
   const existing = await findSignedTerms(contract.id, termsId)
-  if (existing && existing.signerName === input.signerName) return detail(contract)
+  if (existing && existing.signerName === input.signerName) {
+    return activateSignedDraftLease(ctx, id, meta)
+  }
   if (terms.status === 'DRAFT') await acceptTerms(termsId)
   try {
     await insertSignature({
@@ -3391,8 +3511,7 @@ export async function signContract(ctx: AccessContext, id: string, input: Signat
     termsVersionId: termsId,
     provider: input.provider ?? 'internal',
   })
-  const fresh = await loadAccessibleContract(ctx, id)
-  return detail(fresh)
+  return activateSignedDraftLease(ctx, id, meta)
 }
 
 export async function applySignatureCallback(ctx: AccessContext, input: SignatureCallbackBody, meta: RequestMeta) {
@@ -3431,6 +3550,9 @@ export async function applySignatureCallback(ctx: AccessContext, input: Signatur
     externalEventId: input.externalEventId,
     provider: input.provider,
   })
+  if (input.status === SIGNATURE_STATUSES.SIGNED) {
+    return { contract: await activateSignedDraftLease(ctx, contract.id, meta), duplicate: false }
+  }
   return { contract: await detail(await loadAccessibleContract(ctx, contract.id)), duplicate: false }
 }
 

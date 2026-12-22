@@ -36,7 +36,7 @@ export function toContractResource(contract: ContractRecord) {
     organizationId: contract.organizationId,
     legalEntityId: contract.legalEntityId,
     branchId: contract.branchId,
-    type: toPublicEnum(contract.type === 'DRAFT_B2C' ? 'B2C' : contract.type === 'DRAFT_B2B' ? 'B2B' : contract.type),
+    type: toPublicEnum(contract.type),
     status: toPublicEnum(contract.status),
     customerId: contract.customerId || undefined,
     customerName: contract.customerSnapshot?.displayName,

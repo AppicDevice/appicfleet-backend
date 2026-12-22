@@ -42,8 +42,9 @@ describe('contract types and lifecycle', () => {
     assert.equal(requiredCustomerType(CONTRACT_TYPES.DRAFT_B2C), 'INDIVIDUAL')
   })
 
-  it('maps historical draft lease types onto B2C and B2B without activating them', () => {
-    assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.DRAFT_B2C), false)
+  it('keeps draft lease types until signature and promotes them on activation', () => {
+    assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.DRAFT_B2C), true)
+    assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.DRAFT_B2B), true)
     assert.equal(requiresCustomerSignatureForActivation(CONTRACT_TYPES.B2C), false)
     assert.equal(promoteDraftLeaseType(CONTRACT_TYPES.DRAFT_B2C), CONTRACT_TYPES.B2C)
     assert.equal(promoteDraftLeaseType(CONTRACT_TYPES.DRAFT_B2B), CONTRACT_TYPES.B2B)

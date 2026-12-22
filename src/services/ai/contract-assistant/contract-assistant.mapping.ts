@@ -16,6 +16,8 @@ import type {
 export const ASSISTANT_CONTRACT_TYPES: ContractAssistantType[] = [
   'b2c',
   'b2b',
+  'draft_b2c',
+  'draft_b2b',
   'lpo',
   'borrow',
   'old_contract',
@@ -60,8 +62,10 @@ export function normalizeAssistantType(value: unknown): ContractAssistantType | 
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, '_')
-  if (raw === 'draft_b2c' || raw === 'b2c') return 'b2c'
-  if (raw === 'draft_b2b' || raw === 'b2b') return 'b2b'
+  if (raw === 'draft_b2c') return 'draft_b2c'
+  if (raw === 'b2c') return 'b2c'
+  if (raw === 'draft_b2b') return 'draft_b2b'
+  if (raw === 'b2b') return 'b2b'
   if (raw === 'lpo') return 'lpo'
   if (raw === 'borrow') return 'borrow'
   if (raw === 'old_contract' || raw === 'old') return 'old_contract'
@@ -71,6 +75,10 @@ export function normalizeAssistantType(value: unknown): ContractAssistantType | 
 
 export function toContractType(value: ContractAssistantType | undefined): ContractType {
   switch (normalizeAssistantType(value) ?? value) {
+    case 'draft_b2c':
+      return CONTRACT_TYPES.DRAFT_B2C
+    case 'draft_b2b':
+      return CONTRACT_TYPES.DRAFT_B2B
     case 'b2b':
       return CONTRACT_TYPES.B2B
     case 'lpo':
@@ -89,7 +97,7 @@ export function toContractType(value: ContractAssistantType | undefined): Contra
 
 export function isCorporateContract(type: ContractAssistantType | undefined): boolean {
   const normalized = normalizeAssistantType(type)
-  return normalized === 'b2b' || normalized === 'lpo'
+  return normalized === 'b2b' || normalized === 'draft_b2b' || normalized === 'lpo'
 }
 
 export function requiresRentalPricing(type: ContractAssistantType | undefined): boolean {

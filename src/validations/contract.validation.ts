@@ -562,6 +562,7 @@ const contractAssistantDraftSchema = z.object({
 export const contractAssistantTurnBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   locale: z.enum(['en', 'ar']).optional(),
+  timezone: z.string().trim().min(1).max(80).optional(),
   messages: z
     .array(
       z.object({

@@ -180,9 +180,6 @@ export async function ensureInvoiceOnContractActivation(
   contract: ContractRecord,
   meta: RequestMeta,
 ): Promise<{ invoiceId?: string; created: boolean; posted: boolean; skippedReason?: string }> {
-  if (!hasPermission(ctx, PERMISSIONS.INVOICE_CREATE) && !hasPermission(ctx, PERMISSIONS.INVOICE_VIEW)) {
-    return { created: false, posted: false, skippedReason: 'missing_invoice_permission' }
-  }
   if (
     contract.status !== 'ACTIVE' &&
     contract.status !== 'SUSPENDED' &&
@@ -191,6 +188,8 @@ export async function ensureInvoiceOnContractActivation(
   ) {
     return { created: false, posted: false, skippedReason: 'contract_not_billable' }
   }
+
+  const trusted = { trustOperationalCaller: true } as const
 
   const existing = await listInvoices({
     organizationId: contract.organizationId,
@@ -203,9 +202,9 @@ export async function ensureInvoiceOnContractActivation(
   const liveExisting = existing.items.filter((row) => row.status !== DOC_STATUSES.VOIDED)
   if (liveExisting.length > 0) {
     const current = liveExisting[0]!
-    if (current.status === DOC_STATUSES.DRAFT && hasPermission(ctx, PERMISSIONS.INVOICE_POST)) {
+    if (current.status === DOC_STATUSES.DRAFT) {
       try {
-        const posted = await postInvoice(ctx, current.id, meta)
+        const posted = await postInvoice(ctx, current.id, meta, trusted)
         return { invoiceId: posted.id, created: false, posted: true }
       } catch (error) {
         await recordAuditEvent({
@@ -282,14 +281,11 @@ export async function ensureInvoiceOnContractActivation(
       source: 'CONTRACT_HANDOVER',
     },
     meta,
+    trusted,
   )
 
-  if (!hasPermission(ctx, PERMISSIONS.INVOICE_POST)) {
-    return { invoiceId: draft.id, created: true, posted: false, skippedReason: 'missing_invoice_post_permission' }
-  }
-
   try {
-    const posted = await postInvoice(ctx, draft.id, meta)
+    const posted = await postInvoice(ctx, draft.id, meta, trusted)
     return { invoiceId: posted.id, created: true, posted: true }
   } catch (error) {
     await recordAuditEvent({
@@ -326,9 +322,16 @@ export async function ensureSupplementalInvoiceForContract(
     rentalEndsAt?: Date
   },
 ): Promise<{ invoiceId?: string; created: boolean; posted: boolean; skippedReason?: string }> {
-  if (!hasPermission(ctx, PERMISSIONS.INVOICE_CREATE)) {
-    return { created: false, posted: false, skippedReason: 'missing_invoice_permission' }
+  if (
+    contract.status !== 'ACTIVE' &&
+    contract.status !== 'SUSPENDED' &&
+    contract.status !== 'COMPLETED' &&
+    contract.status !== 'TERMINATED'
+  ) {
+    return { created: false, posted: false, skippedReason: 'contract_not_billable' }
   }
+
+  const trusted = { trustOperationalCaller: true } as const
 
   const unbilled = await listUnbilledContractChargeIds(contract)
   const wanted = options?.chargeIds?.length
@@ -378,14 +381,11 @@ export async function ensureSupplementalInvoiceForContract(
       source: 'CONTRACT_SUPPLEMENT',
     },
     meta,
+    trusted,
   )
 
-  if (!hasPermission(ctx, PERMISSIONS.INVOICE_POST)) {
-    return { invoiceId: draft.id, created: true, posted: false, skippedReason: 'missing_invoice_post_permission' }
-  }
-
   try {
-    const posted = await postInvoice(ctx, draft.id, meta)
+    const posted = await postInvoice(ctx, draft.id, meta, trusted)
     return { invoiceId: posted.id, created: true, posted: true }
   } catch (error) {
     await recordAuditEvent({
@@ -588,7 +588,10 @@ export async function repairMissingContractAddonInvoice(
     order: 'asc',
   })
   const live = page.items.filter((row) => row.status !== DOC_STATUSES.VOIDED)
-  if (live.length === 0) return
+  if (live.length === 0) {
+    await ensureInvoiceOnContractActivation(ctx, contract, meta)
+    return
+  }
 
   const charges = (await listCharges(contract.id)).filter((row) => !row.supersededBy)
   const unbilled = await listUnbilledContractChargeIds(contract)
@@ -612,9 +615,9 @@ export async function repairMissingContractAddonInvoice(
   }
 
   const afterCharges = await findInvoiceById(primary.id)
-  if (afterCharges?.status === DOC_STATUSES.DRAFT && hasPermission(ctx, PERMISSIONS.INVOICE_POST)) {
+  if (afterCharges?.status === DOC_STATUSES.DRAFT) {
     try {
-      await postInvoice(ctx, afterCharges.id, meta)
+      await postInvoice(ctx, afterCharges.id, meta, { trustOperationalCaller: true })
       try {
         const posted = await findInvoiceById(afterCharges.id)
         if (posted) {

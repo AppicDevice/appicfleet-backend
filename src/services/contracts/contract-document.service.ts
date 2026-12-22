@@ -118,6 +118,11 @@ export async function uploadContractDocument(
     meta,
   })
 
+  if (input.documentType === CONTRACT_DOCUMENT_TYPES.CUSTOMER_SIGNATURE) {
+    const { activateSignedDraftLease } = await import('./contract.service.js')
+    await activateSignedDraftLease(ctx, contract.id, meta)
+  }
+
   return toResource(document)
 }
 

@@ -4,7 +4,7 @@ import { intervalsOverlap, type Interval } from '../vehicles/intervals.js'
 
 const S = CONTRACT_STATUSES
 
-/** Type is commercial kind. Status is lifecycle. Draft is never a contract type. */
+/** Type is commercial kind. Status is lifecycle. Draft B2C / Draft B2B stay draft until signature. */
 export const CONTRACT_TRANSITIONS: Readonly<Record<ContractStatus, readonly ContractStatus[]>> = {
   [S.DRAFT]: [S.PENDING_APPROVAL, S.CANCELLED],
   [S.PENDING_APPROVAL]: [S.APPROVED, S.CANCELLED],
@@ -124,18 +124,24 @@ export function isDraftType(type: ContractType, status: ContractStatus): boolean
   return status === S.DRAFT
 }
 
-/** Signature is collected on the contract; saving a draft never activates it. */
-export function requiresCustomerSignatureForActivation(_type: ContractType): boolean {
-  return false
+/** B2C and B2B activate when the contract is created. */
+export function activatesImmediatelyOnCreate(type: ContractType): boolean {
+  return type === CONTRACT_TYPES.B2C || type === CONTRACT_TYPES.B2B
 }
 
-/** Historical Draft B2C / Draft B2B types collapse to B2C / B2B. Draft is a status. */
+/** Draft B2C / Draft B2B stay draft until the customer signature is received. */
+export function requiresCustomerSignatureForActivation(type: ContractType): boolean {
+  return type === CONTRACT_TYPES.DRAFT_B2C || type === CONTRACT_TYPES.DRAFT_B2B
+}
+
+/** Draft B2C / Draft B2B become B2C / B2B when they activate. */
 export function promoteDraftLeaseType(type: ContractType): ContractType {
   if (type === CONTRACT_TYPES.DRAFT_B2C) return CONTRACT_TYPES.B2C
   if (type === CONTRACT_TYPES.DRAFT_B2B) return CONTRACT_TYPES.B2B
   return type
 }
 
+/** Customer and vehicle rules use the live lease type. Draft types stay draft until activation. */
 export function canonicalContractType(type: ContractType): ContractType {
   return promoteDraftLeaseType(type)
 }

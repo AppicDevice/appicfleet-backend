@@ -626,13 +626,18 @@ export async function patchInvoiceContractSnapshot(
     finesTotal: string
     customerPhone: string
     customerTrn: string
+    legalEntityId: string
+    branchId: string
   }>,
 ): Promise<InvoiceRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
+  const $set: Record<string, unknown> = { ...patch }
+  if (patch.legalEntityId) $set.legalEntityId = toObjectId(patch.legalEntityId)
+  if (patch.branchId) $set.branchId = toObjectId(patch.branchId)
   const doc = await Invoice.findOneAndUpdate(
     { _id: objectId, status: DOC_STATUSES.DRAFT },
-    { $set: patch },
+    { $set },
     { returnDocument: 'after' },
   ).lean()
   return doc ? toInvoice(doc as LeanDoc) : null

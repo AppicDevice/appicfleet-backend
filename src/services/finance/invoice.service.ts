@@ -20,6 +20,7 @@ import {
   listFinanceStatusEvents,
   listInvoiceLines,
   listInvoices,
+  patchInvoiceContractSnapshot,
   recordFinanceStatusEvent,
   replaceInvoiceLines,
   transitionInvoice,
@@ -374,8 +375,15 @@ export async function getInvoice(ctx: AccessContext, id: string) {
  * D037 / D008 — invoices bill charges only. Creating or posting an invoice must never
  * call contract extend / mutate contract.endsAt or assignment windows.
  */
-export async function createInvoiceDraft(ctx: AccessContext, body: CreateInvoiceBody, meta: RequestMeta) {
-  assertAnyPermission(ctx, [PERMISSIONS.INVOICE_CREATE, PERMISSIONS.FINANCIAL_ADJUSTMENT_ISSUE])
+export async function createInvoiceDraft(
+  ctx: AccessContext,
+  body: CreateInvoiceBody,
+  meta: RequestMeta,
+  options?: { trustOperationalCaller?: boolean },
+) {
+  if (!options?.trustOperationalCaller) {
+    assertAnyPermission(ctx, [PERMISSIONS.INVOICE_CREATE, PERMISSIONS.FINANCIAL_ADJUSTMENT_ISSUE])
+  }
   const organizationId = resolveFinanceOrganization(ctx, body.organizationId)
   const customer = await requireCustomer(ctx, body.customerId, organizationId)
   if (!canAccessFinanceRecord(ctx, {
@@ -386,6 +394,8 @@ export async function createInvoiceDraft(ctx: AccessContext, body: CreateInvoice
     throw notFound('Customer was not found.')
   }
   let contractId = body.contractId
+  let legalEntityId = customer.legalEntityId
+  let branchId = customer.branchId
   if (contractId) {
     const contract = await requireContract(ctx, contractId, organizationId, customer.id)
     if (contract.branchId !== customer.branchId && !hasBranchAccess(ctx, contract.branchId, organizationId)) {
@@ -399,6 +409,8 @@ export async function createInvoiceDraft(ctx: AccessContext, body: CreateInvoice
     ) {
       throw invalidField('contractId', 'A draft or unactivated contract cannot be invoiced.')
     }
+    legalEntityId = contract.legalEntityId
+    branchId = contract.branchId
   }
   if (body.dueDate.getTime() < body.documentDate.getTime()) {
     throw invalidField('dueDate', 'Due date must be on or after the invoice date.')
@@ -424,8 +436,8 @@ export async function createInvoiceDraft(ctx: AccessContext, body: CreateInvoice
   }
   const invoice = await insertInvoice({
     organizationId,
-    legalEntityId: customer.legalEntityId,
-    branchId: customer.branchId,
+    legalEntityId,
+    branchId,
     customerId: customer.id,
     customerDisplayName: customer.displayName,
     customerPhone: customer.phone || customer.alternatePhone,
@@ -648,9 +660,29 @@ export async function rebuildDraftInvoiceFromCharges(
   return updated
 }
 
-export async function postInvoice(ctx: AccessContext, id: string, meta: RequestMeta) {
-  assertAnyPermission(ctx, [PERMISSIONS.INVOICE_POST, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST])
-  const existing = await loadAccessibleInvoice(ctx, id)
+export async function postInvoice(
+  ctx: AccessContext,
+  id: string,
+  meta: RequestMeta,
+  options?: { trustOperationalCaller?: boolean },
+) {
+  if (!options?.trustOperationalCaller) {
+    assertAnyPermission(ctx, [PERMISSIONS.INVOICE_POST, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST])
+  }
+  let existing = await loadAccessibleInvoice(ctx, id)
+  if (existing.status === DOC_STATUSES.DRAFT && existing.contractId) {
+    const contract = await findContractById(existing.contractId)
+    if (
+      contract &&
+      (contract.legalEntityId !== existing.legalEntityId || contract.branchId !== existing.branchId)
+    ) {
+      const aligned = await patchInvoiceContractSnapshot(existing.id, {
+        legalEntityId: contract.legalEntityId,
+        branchId: contract.branchId,
+      })
+      if (aligned) existing = aligned
+    }
+  }
   if (existing.status === DOC_STATUSES.POSTED && existing.accountingJournalId) {
     return detail(existing)
   }
