@@ -18,6 +18,10 @@ import {
 } from '../../repositories/contracts/contract.repository.js'
 import { listAssignmentsForContract } from '../../repositories/vehicles/vehicle-assignment.repository.js'
 import {
+  assignmentPdfHandoverFallbacks,
+  originalContractAssignment,
+} from '../contracts/assignment-handover.js'
+import {
   AGREEMENT_HISTORY_REASON_REPLACED,
   buildContractPdfVehicle,
   buildReplacementVehicleSections,
@@ -37,6 +41,8 @@ import { findOrganizationById } from '../../repositories/organizations/organizat
 import { findTaxConfiguration } from '../../repositories/tax/tax.repository.js'
 import { listVehicleDocuments } from '../../repositories/vehicles/vehicle-document.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
+import { FLEET_DEFAULT_TIMEZONE } from '../../constants/vehicles.js'
+import { formatFleetDate, formatFleetTime } from '../vehicles/fleet-timezone.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import {
@@ -45,7 +51,15 @@ import {
   periodFeeForWindow,
   resolveCustomPeriodDays,
   resolveRentalPeriod,
+  vatFlagsFromDetails,
 } from '../pricing/rental-pricing.service.js'
+import {
+  chargeAmountsFromStoredCharge,
+  overlayContractFinancialDetails,
+  replacementChargeSummary,
+} from '../contracts/contract-financial-summary.js'
+import { loadContractFinancials } from '../contracts/contract-financial-summary.service.js'
+import { addMoney, compareMoney, isZeroMoney, subtractMoney } from '../../utils/money.js'
 import { getStorage } from '../storage/index.js'
 import { buildInvoicePdfData } from './build-invoice-pdf-data.js'
 import { ContractPdfDocument, type ContractPdfAttachment } from './contract-pdf.js'
@@ -168,22 +182,16 @@ function pad2(value: number) {
 
 function moneyDate(value?: Date | string | null): string | undefined {
   if (!value) return undefined
-  if (value instanceof Date) {
-    return `${value.getFullYear()}-${pad2(value.getMonth() + 1)}-${pad2(value.getDate())}`
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return undefined
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed
   }
-  const trimmed = String(value).trim()
-  if (!trimmed) return undefined
-  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10)
-  const parsed = new Date(trimmed)
-  if (Number.isNaN(parsed.getTime())) return trimmed
-  return `${parsed.getFullYear()}-${pad2(parsed.getMonth() + 1)}-${pad2(parsed.getDate())}`
+  return formatFleetDate(value, FLEET_DEFAULT_TIMEZONE)
 }
 
 function moneyTime(value?: Date | string | null): string | undefined {
-  if (!value) return undefined
-  const date = value instanceof Date ? value : new Date(String(value))
-  if (Number.isNaN(date.getTime())) return undefined
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+  return formatFleetTime(value, FLEET_DEFAULT_TIMEZONE, true)
 }
 
 function textOf(value: unknown): string | undefined {
@@ -370,7 +378,7 @@ export async function generateContractPdfDocument(
     organization?.name ?? 'Fleet',
     organization?.pdfBranding,
   )
-  const details = (contract.details ?? {}) as Record<string, unknown>
+  let details = (contract.details ?? {}) as Record<string, unknown>
   const dailyRate = details.dailyRate != null ? String(details.dailyRate) : undefined
   const staffDriverId =
     contract.staffDriverEmployeeId ||
@@ -416,6 +424,12 @@ export async function generateContractPdfDocument(
     staffDriverIdLooksValid ? findEmployeeById(staffDriverId!) : Promise.resolve(null),
     listAssignmentsForContract(contract.id, contract.organizationId),
   ])
+  try {
+    const financials = await loadContractFinancials(contract)
+    details = overlayContractFinancialDetails(details, financials.summary, financials.postedInvoiceCount)
+  } catch {
+    // PDF generation still proceeds from the stored snapshot if finance documents cannot be loaded.
+  }
   const attachments = attachmentBundle.attachments
   const hirerSignatureSrc = attachmentBundle.hirerSignatureSrc
 
@@ -563,12 +577,43 @@ export async function generateContractPdfDocument(
   }))
   const firstAdditional = additionalDriverRows[0]
 
-  const outAt = handover?.occurredAt instanceof Date ? handover.occurredAt : contract.startsAt
-  const inAt = vehicleReturn?.occurredAt instanceof Date ? vehicleReturn.occurredAt : contract.endsAt
+  const originalAssignment = originalContractAssignment(assignments)
+  const currentAssignment =
+    [...assignments]
+      .filter(
+        (row) =>
+          String(row.assignmentType ?? '').toUpperCase() !== 'HOLD' &&
+          (!contract.currentVehicleId || row.vehicleId === contract.currentVehicleId),
+      )
+      .at(-1) ?? originalAssignment
+  const currentIsOriginal = originalAssignment?.id === currentAssignment?.id
+  const currentFallbacks = assignmentPdfHandoverFallbacks({
+    assignment: currentAssignment,
+    details,
+    handoverMileageKm:
+      currentIsOriginal && handover && typeof handover.mileageKm === 'number' ? handover.mileageKm : undefined,
+    handoverFuelPercent:
+      currentIsOriginal && handover && typeof handover.fuelPercent === 'number'
+        ? handover.fuelPercent
+        : undefined,
+    allowOriginalDetails: currentIsOriginal,
+  })
+  const outAt =
+    currentAssignment?.handoverAt ??
+    currentAssignment?.startsAt ??
+    (currentIsOriginal && handover?.occurredAt instanceof Date ? handover.occurredAt : contract.startsAt)
+  const inAt =
+    currentAssignment?.returnAt ??
+    currentAssignment?.endsAt ??
+    (currentIsOriginal && vehicleReturn?.occurredAt instanceof Date
+      ? vehicleReturn.occurredAt
+      : contract.endsAt)
   const fuelPercent =
-    handover && typeof handover.fuelPercent === 'number'
+    currentFallbacks.fuelOut ||
+    (currentIsOriginal && handover && typeof handover.fuelPercent === 'number'
       ? String(handover.fuelPercent)
-      : textOf(details.fuelPercent) || textOf(details.fuelLevel)
+      : undefined) ||
+    (currentIsOriginal ? textOf(details.fuelPercent) || textOf(details.fuelLevel) || textOf(details.fuel) : undefined)
 
   const asReplacementDocument = Boolean(options?.asReplacementDocument)
   const activeCharges = charges.filter((row) => !row.supersededBy)
@@ -580,40 +625,73 @@ export async function generateContractPdfDocument(
           String(row.sourceId ?? '').startsWith('replacement:'),
       )
     : activeCharges.filter((row) => String(row.kind) !== CHARGE_KINDS.VEHICLE_ADJUSTMENT)
-  const chargeTaxTotal = pdfCharges.reduce((sum, row) => {
-    const tax = Number(row.taxAmount ?? 0)
-    return Number.isFinite(tax) ? sum + tax : sum
-  }, 0)
-  const chargeNetTotal = pdfCharges.reduce((sum, row) => {
-    const total = Number(row.totalAmount ?? 0)
-    const tax = Number(row.taxAmount ?? 0)
-    const net = Number.isFinite(total) ? total - (Number.isFinite(tax) ? tax : 0) : 0
-    return sum + net
-  }, 0)
-  const chargeGrandTotal = pdfCharges.reduce((sum, row) => {
-    const total = Number(row.totalAmount ?? 0)
-    return Number.isFinite(total) ? sum + total : sum
-  }, 0)
+  const vatFlags = vatFlagsFromDetails(details)
+  const pdfChargeMoney = asReplacementDocument
+    ? replacementChargeSummary(
+        pdfCharges.map((row) => ({
+          kind: String(row.kind),
+          sourceId: row.sourceId ? String(row.sourceId) : undefined,
+          unitAmount: row.unitAmount,
+          quantityDays: row.quantityDays,
+          totalAmount: row.totalAmount,
+          taxAmount: row.taxAmount,
+        })),
+        vatFlags,
+      )
+    : pdfCharges.reduce(
+        (sum, row) => {
+          const amounts = chargeAmountsFromStoredCharge(
+            {
+              kind: String(row.kind),
+              unitAmount: row.unitAmount,
+              quantityDays: row.quantityDays,
+              totalAmount: row.totalAmount,
+              taxAmount: row.taxAmount,
+            },
+            vatFlags,
+          )
+          return {
+            net: addMoney(sum.net, amounts.net),
+            vat: addMoney(sum.vat, amounts.vat),
+            gross: addMoney(sum.gross, amounts.gross),
+          }
+        },
+        { net: '0.00', vat: '0.00', gross: '0.00' },
+      )
+  const chargeTaxTotal = pdfChargeMoney.vat
+  const chargeNetTotal = pdfChargeMoney.net
+  const chargeGrandTotal = pdfChargeMoney.gross
   const moneyOrFallback = (value: unknown, fallback?: string) =>
     textOf(value) || fallback
 
   const vehicleContext = {
     details,
+    timeZone: FLEET_DEFAULT_TIMEZONE,
     fuelPercent,
     outAt,
     inAt,
     kmOut:
-      handover && typeof handover.mileageKm === 'number'
+      currentFallbacks.kmOut ||
+      (currentIsOriginal && handover && typeof handover.mileageKm === 'number'
         ? String(handover.mileageKm)
-        : textOf(details.kmOut),
+        : undefined) ||
+      (currentIsOriginal ? textOf(details.kmOut) || textOf(details.mileage) : undefined),
     kmIn:
-      vehicleReturn && typeof vehicleReturn.mileageKm === 'number'
-        ? String(vehicleReturn.mileageKm)
-        : textOf(details.kmIn),
+      currentAssignment?.kmIn != null
+        ? String(currentAssignment.kmIn)
+        : currentIsOriginal && vehicleReturn && typeof vehicleReturn.mileageKm === 'number'
+          ? String(vehicleReturn.mileageKm)
+          : currentIsOriginal
+            ? textOf(details.kmIn)
+            : undefined,
     fuelIn:
-      vehicleReturn && typeof vehicleReturn.fuelPercent === 'number'
-        ? String(vehicleReturn.fuelPercent)
-        : textOf(details.fuelIn),
+      currentAssignment?.fuelIn != null
+        ? String(currentAssignment.fuelIn)
+        : currentIsOriginal && vehicleReturn && typeof vehicleReturn.fuelPercent === 'number'
+          ? String(vehicleReturn.fuelPercent)
+          : currentIsOriginal
+            ? textOf(details.fuelIn)
+            : undefined,
     givenBy: textOf(details.givenBy) || textOf(details.staffDriverName) || undefined,
     receivedBy: textOf(details.receivedBy) || textOf(details.recBy),
   }
@@ -647,21 +725,24 @@ export async function generateContractPdfDocument(
   // Charge rows alone miss add-ons VAT and can disagree with Including-VAT totals.
   const taxAmount =
     moneyOrFallback(details.vatAmount) ||
-    (chargeTaxTotal > 0 ? chargeTaxTotal.toFixed(2) : '0.00')
+    (!isZeroMoney(chargeTaxTotal) ? chargeTaxTotal : '0.00')
   const netAmount =
     moneyOrFallback(details.netAmount) ||
-    (chargeNetTotal > 0 ? chargeNetTotal.toFixed(2) : undefined)
+    (!isZeroMoney(chargeNetTotal) ? chargeNetTotal : undefined)
   const grandTotal =
     moneyOrFallback(details.grandTotal) ||
-    (chargeGrandTotal > 0 ? chargeGrandTotal.toFixed(2) : undefined)
+    (!isZeroMoney(chargeGrandTotal) ? chargeGrandTotal : undefined)
   const paidTotal = moneyOrFallback(details.paidTotal)
   const balanceDue =
     moneyOrFallback(details.balanceDue) ||
     (() => {
-      const total = Number(grandTotal ?? 0)
-      const advance = Number(advanceReceived ?? 0)
-      if (!Number.isFinite(total)) return '0.00'
-      return Math.max(0, total - (Number.isFinite(advance) ? advance : 0)).toFixed(2)
+      if (!grandTotal) return '0.00'
+      try {
+        const remaining = subtractMoney(grandTotal, advanceReceived, true)
+        return compareMoney(remaining, '0.00') < 0 ? '0.00' : remaining
+      } catch {
+        return '0.00'
+      }
     })()
 
   const renderedBytes = await renderPdfToBuffer(
@@ -772,13 +853,13 @@ export async function generateContractPdfDocument(
         chargesSummary: asReplacementDocument
           ? {
               currency: summaryCurrency,
-              netAmount: chargeNetTotal.toFixed(2),
-              taxAmount: chargeTaxTotal.toFixed(2),
-              grandTotal: chargeGrandTotal.toFixed(2),
+              netAmount: chargeNetTotal,
+              taxAmount: chargeTaxTotal,
+              grandTotal: chargeGrandTotal,
               advanceReceived: '0.00',
               deposit: '0.00',
               paidTotal: '0.00',
-              balanceDue: chargeGrandTotal.toFixed(2),
+              balanceDue: chargeGrandTotal,
             }
           : {
               currency: summaryCurrency,

@@ -42,6 +42,9 @@ import { migration041ContractDraftLifecycle } from './041_contract_draft_lifecyc
 import { migration042VehicleOwnershipFinanced } from './042_vehicle_ownership_financed.js'
 import { migration043ReplacementAssignmentHistory } from './043_replacement_assignment_history.js'
 import { migration044EmployeeOnboardingHrLinks } from './044_employee_onboarding_hr_links.js'
+import { migration045ContractAmendmentIdempotency } from './045_contract_amendment_idempotency.js'
+import { migration046AssignmentPricingSnapshots } from './046_assignment_pricing_snapshots.js'
+import { migration047OriginalAssignmentHandover } from './047_original_assignment_handover.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -93,4 +96,7 @@ export const migrations: readonly MigrationDefinition[] = [
   migration042VehicleOwnershipFinanced,
   migration043ReplacementAssignmentHistory,
   migration044EmployeeOnboardingHrLinks,
+  migration045ContractAmendmentIdempotency,
+  migration046AssignmentPricingSnapshots,
+  migration047OriginalAssignmentHandover,
 ]

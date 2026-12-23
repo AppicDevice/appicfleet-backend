@@ -312,6 +312,46 @@ describe('central rental pricing', () => {
     assert.equal(invoice.taxAmount, '750.00')
     assert.equal(invoice.totalAmount, '15750.00')
   })
+
+  it('keeps a VAT-exclusive replacement charge at the entered net amount', () => {
+    const billed = invoiceLineAmountsFromCharge({
+      kind: 'VEHICLE_ADJUSTMENT',
+      rateType: 'DAILY',
+      unitAmount: '100.00',
+      quantityDays: 1,
+      totalAmount: '100.00',
+      taxAmount: '5.00',
+    })
+    assert.equal(billed.quantity, 1)
+    assert.equal(billed.unitPrice, '100.00')
+    const invoice = calculateInvoice(
+      [
+        {
+          description: 'replacement additional rental',
+          quantity: billed.quantity,
+          unitPrice: billed.unitPrice,
+          taxRatePercent: '5.00',
+        },
+      ],
+      '5.00',
+    )
+    assert.equal(invoice.subtotal, '100.00')
+    assert.equal(invoice.taxAmount, '5.00')
+    assert.equal(invoice.totalAmount, '105.00')
+  })
+
+  it('still recovers net from a VAT-inclusive protection charge total', () => {
+    const billed = invoiceLineAmountsFromCharge({
+      kind: 'PROTECTION',
+      rateType: 'DAILY',
+      unitAmount: '100.00',
+      quantityDays: 1,
+      totalAmount: '105.00',
+      taxAmount: '5.00',
+    })
+    assert.equal(billed.quantity, 1)
+    assert.equal(billed.unitPrice, '100.00')
+  })
 })
 
 describe('replacement billing', () => {

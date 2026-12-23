@@ -3,6 +3,12 @@ import type { ContractDamageRecord } from '../../repositories/contracts/contract
 import type { ContractRecord } from '../../repositories/contracts/contract.repository.js'
 import type { VehicleRecord } from '../../repositories/vehicles/vehicle.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
+import {
+  assignmentPdfHandoverFallbacks,
+  originalContractAssignment,
+} from '../contracts/assignment-handover.js'
+import { FLEET_DEFAULT_TIMEZONE } from '../../constants/vehicles.js'
+import { formatFleetDate, formatFleetTime } from '../vehicles/fleet-timezone.js'
 import type {
   ContractPdfDamage,
   ContractPdfVehicle,
@@ -24,18 +30,12 @@ function titleCase(value?: string): string | undefined {
     .join(' ')
 }
 
-function moneyDate(value?: Date | string | null): string | undefined {
-  if (!value) return undefined
-  const date = value instanceof Date ? value : new Date(value)
-  if (Number.isNaN(date.getTime())) return undefined
-  return date.toISOString().slice(0, 10)
+function moneyDate(value?: Date | string | null, timeZone = FLEET_DEFAULT_TIMEZONE): string | undefined {
+  return formatFleetDate(value, timeZone)
 }
 
-function moneyTime(value?: Date | string | null): string | undefined {
-  if (!value) return undefined
-  const date = value instanceof Date ? value : new Date(value)
-  if (Number.isNaN(date.getTime())) return undefined
-  return date.toISOString().slice(11, 16)
+function moneyTime(value?: Date | string | null, timeZone = FLEET_DEFAULT_TIMEZONE): string | undefined {
+  return formatFleetTime(value, timeZone)
 }
 
 export function mapContractPdfDamage(damage: ContractDamageRecord): ContractPdfDamage {
@@ -61,6 +61,7 @@ export type ContractPdfVehicleContext = {
   fuelIn?: string
   givenBy?: string
   receivedBy?: string
+  timeZone?: string
 }
 
 export function buildContractPdfVehicle(
@@ -83,12 +84,12 @@ export function buildContractPdfVehicle(
     mulkiyaNumber: row?.mulkiyaNumber,
     kmLimit: textOf(context.details.dailyKmLimit) || textOf(context.details.kmLimit),
     fuelPercent: context.fuelPercent,
-    outDate: moneyDate(context.outAt),
-    outTime: moneyTime(context.outAt),
+    outDate: moneyDate(context.outAt, context.timeZone),
+    outTime: moneyTime(context.outAt, context.timeZone),
     kmOut: context.kmOut,
     givenBy: context.givenBy,
-    inDate: moneyDate(context.inAt),
-    inTime: moneyTime(context.inAt),
+    inDate: moneyDate(context.inAt, context.timeZone),
+    inTime: moneyTime(context.inAt, context.timeZone),
     kmIn: context.kmIn,
     fuelIn: context.fuelIn,
     receivedBy: context.receivedBy,
@@ -178,21 +179,25 @@ export async function buildReplacementVehicleSections(input: {
     assignments.find((row) => row.id === String(latest.replacementAssignmentId ?? '')) ??
     custody(currentId).at(-1)
   const occurredAt = asDate(latest.occurredAt) ?? previousAssignment?.endsAt ?? context.inAt
+  const originalAssignment = originalContractAssignment(assignments)
+  const previousFallbacks = assignmentPdfHandoverFallbacks({
+    assignment: previousAssignment,
+    details: context.details,
+    allowOriginalDetails: Boolean(originalAssignment && previousAssignment?.id === originalAssignment.id),
+  })
 
   const previousContext: ContractPdfVehicleContext = {
     ...context,
     outAt: previousAssignment?.startsAt ?? context.outAt,
     inAt: previousAssignment?.endsAt ?? occurredAt,
-    kmOut:
-      previousAssignment?.kmOut != null ? String(previousAssignment.kmOut) : context.kmOut,
+    kmOut: previousFallbacks.kmOut ?? context.kmOut,
     kmIn:
       previousAssignment?.kmIn != null
         ? String(previousAssignment.kmIn)
         : latest.previousMileageKm != null
           ? String(latest.previousMileageKm)
           : context.kmIn,
-    fuelPercent:
-      previousAssignment?.fuelOut != null ? String(previousAssignment.fuelOut) : context.fuelPercent,
+    fuelPercent: previousFallbacks.fuelOut ?? context.fuelPercent,
     fuelIn:
       previousAssignment?.fuelIn != null
         ? String(previousAssignment.fuelIn)

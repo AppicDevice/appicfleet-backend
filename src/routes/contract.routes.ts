@@ -22,6 +22,7 @@ import {
   getContractClosureHandler,
   getContractHandler,
   getContractPricingReconciliationHandler,
+  getContractFinancialReconciliationHandler,
   getContractStatsHandler,
   handoverHandler,
   issueFinalStatementHandler,
@@ -194,6 +195,12 @@ contractRouter.get(
   requirePermission(PERMISSIONS.CONTRACT_VIEW),
   validate({ params: idParamsSchema }),
   getContractPricingReconciliationHandler,
+)
+contractRouter.get(
+  '/:id/financial-reconciliation',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  validate({ params: idParamsSchema }),
+  getContractFinancialReconciliationHandler,
 )
 contractRouter.get('/:id', requirePermission(PERMISSIONS.CONTRACT_VIEW), validate({ params: idParamsSchema }), getContractHandler)
 contractRouter.patch(

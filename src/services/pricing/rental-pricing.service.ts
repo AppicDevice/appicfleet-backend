@@ -533,9 +533,15 @@ export function invoiceLineAmountsFromCharge(charge: {
     product = unit
   }
 
-  // Charge totals for protection/addons may already include VAT; invoice tax is applied later.
+  // Protection/addons/event charges store totalAmount as net + VAT.
+  // Extensions and replacement adjustments store the VAT-exclusive amount and keep VAT beside it.
+  // Subtract tax only when the stored total is a VAT-inclusive gross.
+  const storedLooksExclusive =
+    compareMoney(storedTotal, product) === 0 || compareMoney(storedTotal, unit) === 0
   const storedNet =
-    taxAmount !== '0.00' && compareMoney(storedTotal, taxAmount) >= 0
+    taxAmount !== '0.00' &&
+    compareMoney(storedTotal, taxAmount) >= 0 &&
+    !storedLooksExclusive
       ? subtractMoney(storedTotal, taxAmount, true)
       : storedTotal
 

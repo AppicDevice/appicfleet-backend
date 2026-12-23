@@ -78,6 +78,38 @@ export function zonedLocalToUtc(ymd: string, hm: string, timeZone: string): Date
   return new Date(utcMillis)
 }
 
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+/** Civil date in the fleet timezone, e.g. 2026-12-16. Date-only strings stay unchanged. */
+export function formatFleetDate(value?: Date | string | null, timeZone = FLEET_DEFAULT_TIMEZONE): string | undefined {
+  if (!value) return undefined
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed
+  }
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return undefined
+  const parts = parseParts(date, timeZone)
+  return `${parts.year.toString().padStart(4, '0')}-${pad2(parts.month)}-${pad2(parts.day)}`
+}
+
+/** Local clock time in the fleet timezone, e.g. 18:40. */
+export function formatFleetTime(
+  value?: Date | string | null,
+  timeZone = FLEET_DEFAULT_TIMEZONE,
+  withSeconds = false,
+): string | undefined {
+  if (!value) return undefined
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return undefined
+  const parts = parseParts(date, timeZone)
+  return withSeconds
+    ? `${pad2(parts.hour)}:${pad2(parts.minute)}:${pad2(parts.second)}`
+    : `${pad2(parts.hour)}:${pad2(parts.minute)}`
+}
+
 export function addCalendarDays(ymd: string, days: number): string {
   const [year, month, day] = ymd.split('-').map(Number)
   const dt = new Date(Date.UTC(year!, month! - 1, day! + days))

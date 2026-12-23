@@ -189,11 +189,16 @@ const amendmentSchema = new Schema(
     quantityDays: { type: Number, required: true },
     reason: { type: String, required: true, maxlength: 500 },
     effectiveAt: { type: Date, required: true },
+    idempotencyKey: { type: String, trim: true, maxlength: 80 },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'contract_pricing_amendments' },
 )
 amendmentSchema.index({ contractId: 1, createdAt: 1 })
+amendmentSchema.index(
+  { contractId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } },
+)
 
 const extensionSchema = new Schema(
   {
@@ -207,6 +212,7 @@ const extensionSchema = new Schema(
     quantityDays: { type: Number, required: true },
     totalAmount: { type: String, required: true },
     rateType: { type: String, required: true },
+    idempotencyKey: { type: String, trim: true, maxlength: 80 },
     /** D037 — stored consent; invoice alone must never create this row. */
     renewalConsent: { type: Boolean, required: true, default: true },
     renewalConsentBy: { type: Schema.Types.ObjectId, ref: 'User' },
@@ -215,6 +221,10 @@ const extensionSchema = new Schema(
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'contract_extensions' },
 )
 extensionSchema.index({ contractId: 1, startsAt: 1 }, { unique: true })
+extensionSchema.index(
+  { contractId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } },
+)
 
 const replacementSchema = new Schema(
   {
@@ -259,6 +269,7 @@ const replacementSchema = new Schema(
     billingSnapshot: { type: Schema.Types.Mixed },
     expectedReturnAt: { type: Date },
     previousVehicleStatus: { type: String, maxlength: 32 },
+    idempotencyKey: { type: String, trim: true, maxlength: 80 },
     holdAssignmentId: { type: Schema.Types.ObjectId, ref: 'VehicleAssignment' },
     restorationAssignmentId: { type: Schema.Types.ObjectId, ref: 'VehicleAssignment' },
     restoredAt: { type: Date },
@@ -268,6 +279,10 @@ const replacementSchema = new Schema(
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'contract_replacements' },
 )
 replacementSchema.index({ contractId: 1, occurredAt: 1 })
+replacementSchema.index(
+  { contractId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } },
+)
 
 const handoverSchema = new Schema(
   {
@@ -353,8 +368,11 @@ const idempotencySchema = new Schema(
     key: { type: String, required: true, maxlength: 200 },
     requestHash: { type: String, required: true },
     contractId: { type: Schema.Types.ObjectId, ref: 'Contract' },
+    /** Amendment retries: pending while the first request is still writing. */
+    status: { type: String, enum: ['pending', 'completed'] },
+    operation: { type: String, maxlength: 40 },
   },
-  { timestamps: { createdAt: true, updatedAt: false }, collection: 'contract_idempotency_keys' },
+  { timestamps: true, collection: 'contract_idempotency_keys' },
 )
 idempotencySchema.index({ organizationId: 1, key: 1 }, { unique: true })
 

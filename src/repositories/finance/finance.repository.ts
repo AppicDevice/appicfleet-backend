@@ -1545,6 +1545,37 @@ export async function findIdempotency(organizationId: string, key: string) {
   return FinanceIdempotency.findOne({ organizationId: orgId, key }).lean()
 }
 
+/** All invoices and notes for one contract, including drafts. Notes may be linked by invoice when contractId is missing. */
+export async function listFinanceDocumentsForContract(
+  organizationId: string,
+  contractId: string,
+): Promise<{
+  invoices: InvoiceRecord[]
+  creditNotes: CreditNoteRecord[]
+  debitNotes: DebitNoteRecord[]
+}> {
+  const orgId = toObjectId(organizationId)
+  const scopedContractId = toObjectId(contractId)
+  if (!orgId || !scopedContractId) return { invoices: [], creditNotes: [], debitNotes: [] }
+  const invoices = (
+    await Invoice.find({ organizationId: orgId, contractId: scopedContractId }).sort({ createdAt: 1 }).lean()
+  ).map((doc) => toInvoice(doc as LeanDoc))
+  const invoiceIds = invoices.map((row) => toObjectId(row.id)).filter(Boolean)
+  const noteFilter = {
+    organizationId: orgId,
+    $or: [{ contractId: scopedContractId }, ...(invoiceIds.length ? [{ invoiceId: { $in: invoiceIds } }] : [])],
+  }
+  const [creditNotes, debitNotes] = await Promise.all([
+    CreditNote.find(noteFilter).sort({ createdAt: 1 }).lean(),
+    DebitNote.find(noteFilter).sort({ createdAt: 1 }).lean(),
+  ])
+  return {
+    invoices,
+    creditNotes: creditNotes.map((doc) => toCreditNote(doc as LeanDoc)),
+    debitNotes: debitNotes.map((doc) => toDebitNote(doc as LeanDoc)),
+  }
+}
+
 export async function claimWebhookEvent(input: {
   organizationId: string
   provider: string

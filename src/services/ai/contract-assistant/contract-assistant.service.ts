@@ -2,6 +2,7 @@ import { CUSTOMER_STATUSES, CUSTOMER_TYPES } from '../../../constants/customers.
 import { PERMISSIONS } from '../../../constants/permissions.js'
 import { ENTITY_STATUSES } from '../../../constants/roles.js'
 import {
+  FLEET_DEFAULT_TIMEZONE,
   OWNERSHIP_TYPES,
   VEHICLE_FUEL_TYPES,
   VEHICLE_STATUSES,
@@ -29,22 +30,29 @@ import {
   evaluateVehicleAvailability,
   findUnavailableVehicleIds,
 } from '../../vehicles/vehicle-availability.service.js'
-import { getZonedYmd, zonedLocalToUtc } from '../../vehicles/fleet-timezone.js'
+import { formatFleetDate, formatFleetTime } from '../../vehicles/fleet-timezone.js'
 import { addonAppliesToVehicleType } from '../../addons/addon-vehicle-types.js'
 import { resolveAddonFeeString } from '../../addons/addon-period-fee.js'
 import { createChatCompletion, isOpenAiConfigured } from '../openai.client.js'
 import {
+  applyCustomerRecordToDraft,
+  applyDriverConversation,
   applyUserDocumentEdits,
   coerceMoney,
   confirmPendingOcr,
   customerSearchTerm,
+  extractPlateCandidate,
   mapAssistantDraftToCreateBody,
   missingFieldsOf,
+  normalizeAssistantInstant,
   normalizeAssistantType,
   normalizePaymentMethod,
   normalizeRentalPeriod,
+  parseNaturalRentalWindow,
+  preserveProvidedFacts,
   previewAssistantPricing,
   rejectPendingOcr,
+  sanitizeCustomerPhone,
   type AssistantAddonCatalogItem,
   sanitizeModelTrustFlags,
   text,
@@ -120,6 +128,8 @@ function sanitizeDraftIds(draft: ContractAssistantDraft): ContractAssistantDraft
   if (next.vehicleId != null && !isObjectId(next.vehicleId)) next.vehicleId = undefined
   const type = normalizeAssistantType(next.type)
   next.type = type
+  if (next.customerPhone) next.customerPhone = sanitizeCustomerPhone(next.customerPhone)
+  if (next.driverPhone) next.driverPhone = sanitizeCustomerPhone(next.driverPhone) ?? next.driverPhone
   if (next.dailyRate) next.dailyRate = coerceMoney(next.dailyRate) ?? next.dailyRate
   if (next.discount) next.discount = coerceMoney(next.discount) ?? next.discount
   if (next.advanceAmount) next.advanceAmount = coerceMoney(next.advanceAmount) ?? next.advanceAmount
@@ -146,7 +156,12 @@ function restoreVerifiedFacts(
   if (prior.customerId && prior.customerId === next.customerId && prior.customerVerified) {
     next.customerVerified = true
     next.customerName = prior.customerName ?? next.customerName
-    next.customerPhone = prior.customerPhone ?? next.customerPhone
+    next.customerPhone = sanitizeCustomerPhone(prior.customerPhone) ?? sanitizeCustomerPhone(next.customerPhone)
+    next.customerEmail = prior.customerEmail ?? next.customerEmail
+    next.customerNumber = prior.customerNumber ?? next.customerNumber
+    next.billingAddress = prior.billingAddress ?? next.billingAddress
+    next.vatNumber = prior.vatNumber ?? next.vatNumber
+    next.creditLimitAmount = prior.creditLimitAmount ?? next.creditLimitAmount
   } else if (prior.createNewCustomer && next.createNewCustomer && prior.customerVerified) {
     next.customerVerified = true
   } else if (next.customerId && prior.customerId === next.customerId && prior.customerVerified !== true) {
@@ -161,6 +176,9 @@ function restoreVerifiedFacts(
   if (prior.discountConfirmed && (next.discount ?? prior.discount) === prior.discount) {
     next.discountConfirmed = true
     next.discount = prior.discount ?? next.discount
+  }
+  if (prior.hirerActingAsDriver !== undefined && next.hirerActingAsDriver === undefined) {
+    next.hirerActingAsDriver = prior.hirerActingAsDriver
   }
   if (prior.driverConfirmed && (next.driverName ?? prior.driverName) === prior.driverName) {
     next.driverConfirmed = true
@@ -181,122 +199,28 @@ function restoreVerifiedFacts(
   return next
 }
 
-const MONTHS: Record<string, number> = {
-  january: 0,
-  jan: 0,
-  february: 1,
-  feb: 1,
-  march: 2,
-  mar: 2,
-  april: 3,
-  apr: 3,
-  may: 4,
-  june: 5,
-  jun: 5,
-  july: 6,
-  jul: 6,
-  august: 7,
-  aug: 7,
-  september: 8,
-  sep: 8,
-  sept: 8,
-  october: 9,
-  oct: 9,
-  november: 10,
-  nov: 10,
-  december: 11,
-  dec: 11,
+function resolveAssistantTimezone(_value?: string): string {
+  return FLEET_DEFAULT_TIMEZONE
 }
 
-function parseClock(textValue: string): { hours: number; minutes: number } {
-  const match = textValue.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i)
-  if (!match) return { hours: 10, minutes: 0 }
-  let hours = Number.parseInt(match[1]!, 10)
-  const minutes = Number.parseInt(match[2] || '0', 10)
-  const meridiem = match[3]!.toLowerCase()
-  if (meridiem === 'pm' && hours < 12) hours += 12
-  if (meridiem === 'am' && hours === 12) hours = 0
-  return { hours, minutes }
+function assistantInstantDisplay(value: string | undefined, timeZone: string): string | undefined {
+  if (!value) return undefined
+  const date = formatFleetDate(value, timeZone)
+  const time = formatFleetTime(value, timeZone)
+  if (!date || !time) return undefined
+  return `${date} ${time} (${timeZone})`
 }
 
-function resolveAssistantTimezone(value?: string): string {
-  const zone = value?.trim()
-  if (!zone) return 'UTC'
-  try {
-    Intl.DateTimeFormat('en-US', { timeZone: zone }).format(new Date())
-    return zone
-  } catch {
-    return 'UTC'
-  }
-}
-
-function wallTimeIso(
-  year: number,
-  monthIndex: number,
-  day: number,
-  hours: number,
-  minutes: number,
+function normalizeDraftInstant(
+  value: string | undefined,
   timeZone: string,
-): string {
-  const ymd = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-  const hm = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
-  return zonedLocalToUtc(ymd, hm, timeZone).toISOString()
-}
-
-/** Instants without an offset are the staff browser clock, not the server clock. */
-function normalizeDraftInstant(value: string | undefined, timeZone: string): string | undefined {
-  if (!value?.trim()) return value
-  const raw = value.trim()
-  if (/[zZ]|[+-]\d{2}:\d{2}$/.test(raw)) {
-    const instant = new Date(raw)
-    return Number.isNaN(instant.getTime()) ? raw : instant.toISOString()
-  }
-  const match = raw.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/)
-  if (!match) return raw
-  try {
-    return zonedLocalToUtc(match[1]!, match[2]!, timeZone).toISOString()
-  } catch {
-    return raw
-  }
-}
-
-function parseNaturalRentalWindow(
-  textValue: string,
-  now: Date,
-  timeZone: string,
-): { startsAt?: string; endsAt?: string } {
-  const lower = textValue.toLowerCase()
-  const month = 'january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec'
-  const range = lower.match(
-    new RegExp(
-      `\\b(${month})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?\\s*(?:to|-|until|through)\\s*(?:(${month})\\s+)?(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,?\\s*(\\d{4}))?`,
-      'i',
-    ),
-  )
-  if (!range) return {}
-  const startMonth = MONTHS[range[1]!.toLowerCase()]
-  const endMonth = MONTHS[(range[4] || range[1]!).toLowerCase()]
-  if (startMonth == null || endMonth == null) return {}
-  const startDay = Number.parseInt(range[2]!, 10)
-  const endDay = Number.parseInt(range[5]!, 10)
-  const localYear = Number.parseInt(getZonedYmd(now, timeZone).slice(0, 4), 10)
-  const startYear = range[3] ? Number.parseInt(range[3], 10) : localYear
-  const endYear = range[6] ? Number.parseInt(range[6], 10) : startYear
-  const { hours, minutes } = parseClock(lower)
-  return {
-    startsAt: wallTimeIso(startYear, startMonth, startDay, hours, minutes, timeZone),
-    endsAt: wallTimeIso(endYear, endMonth, endDay, hours, minutes, timeZone),
-  }
+  options?: { reinterpretUtcClockAsLocal?: boolean; priorValue?: string },
+): string | undefined {
+  return normalizeAssistantInstant(value, timeZone, options)
 }
 
 function vehicleLabel(row: { plateNumber: string; make: string; model: string }): string {
   return `${row.plateNumber} · ${row.make} ${row.model}`.trim()
-}
-
-function extractPlateCandidate(textValue: string): string | undefined {
-  const match = textValue.match(/\b([A-Za-z]{1,4})\s*[-]?\s*(\d{2,6})\b/)
-  if (!match) return undefined
-  return `${match[1]!.toUpperCase()} ${match[2]}`
 }
 
 function lastUserText(messages: AssistantChatMessage[]): string {
@@ -319,12 +243,35 @@ async function loadVerifiedCustomer(
   }
   return {
     id: customer.id,
+    customerNumber: customer.customerNumber,
     displayName: customer.displayName,
-    phone: customer.phone,
+    phone: sanitizeCustomerPhone(customer.phone),
+    email: customer.email,
+    billingAddress: [customer.address?.line1, customer.address?.city, customer.address?.country]
+      .filter(Boolean)
+      .join(', ') || undefined,
+    vatNumber: customer.vatNumber ?? customer.corporate?.taxNumber,
+    creditLimitAmount: customer.creditLimitAmount ?? undefined,
+    companyName: customer.corporate?.legalName ?? customer.corporate?.tradeName,
     type: customer.type,
     status: customer.status,
     blacklisted: customer.blacklisted === true,
   }
+}
+
+async function hydrateCustomerFromRecord(
+  ctx: AccessContext,
+  organizationId: string,
+  draft: ContractAssistantDraft,
+): Promise<ContractAssistantDraft> {
+  if (!draft.customerId || draft.createNewCustomer) {
+    return { ...draft, customerPhone: sanitizeCustomerPhone(draft.customerPhone) }
+  }
+  const customer = await findCustomerById(draft.customerId)
+  if (!customer || customer.organizationId !== organizationId || !canAccessCustomer(ctx, customer)) {
+    throw notFound('Customer was not found.')
+  }
+  return applyCustomerRecordToDraft(draft, customer)
 }
 
 async function assertCustomerReady(
@@ -354,24 +301,31 @@ async function assertCustomerReady(
   }
 }
 
+function currentAvailabilityWindow(now = new Date()) {
+  return { startsAt: now, endsAt: new Date(now.getTime() + 60 * 1000) }
+}
+
+async function vehicleCurrentlyAvailable(
+  organizationId: string,
+  vehicle: NonNullable<Awaited<ReturnType<typeof findVehicleById>>>,
+  draft: Pick<ContractAssistantDraft, 'type'>,
+): Promise<boolean> {
+  if (vehicle.organizationId !== organizationId) return false
+  if (vehicle.status !== VEHICLE_STATUSES.AVAILABLE) return false
+  if (vehicleRentabilityReasons(vehicle).length) return false
+  if (draft.type === 'borrow' && vehicle.ownershipType !== OWNERSHIP_TYPES.BORROWED) return false
+  const result = await evaluateVehicleAvailability(vehicle, currentAvailabilityWindow())
+  return result.available
+}
+
 async function vehicleAvailableForDraft(
   organizationId: string,
   vehicleId: string,
   draft: ContractAssistantDraft,
 ): Promise<boolean> {
   const vehicle = await findVehicleById(vehicleId)
-  if (!vehicle || vehicle.organizationId !== organizationId) return false
-  if (vehicle.status !== VEHICLE_STATUSES.AVAILABLE) return false
-  if (vehicleRentabilityReasons(vehicle).length) return false
-  if (draft.type === 'borrow' && vehicle.ownershipType !== OWNERSHIP_TYPES.BORROWED) return false
-  if (!draft.startsAt || !draft.endsAt) return true
-  const startsAt = new Date(draft.startsAt)
-  const endsAt = new Date(draft.endsAt)
-  if (Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime()) || !(endsAt > startsAt)) {
-    return true
-  }
-  const result = await evaluateVehicleAvailability(vehicle, { startsAt, endsAt })
-  return result.available
+  if (!vehicle) return false
+  return vehicleCurrentlyAvailable(organizationId, vehicle, draft)
 }
 
 async function resolveSuggestions(
@@ -418,7 +372,7 @@ async function resolveSuggestions(
         if (!canAccessCustomer(ctx, row)) continue
         pushCustomer(
           row.id,
-          [row.displayName, row.phone, row.customerNumber].filter(Boolean).join(' · '),
+          [row.displayName, row.customerNumber, sanitizeCustomerPhone(row.phone)].filter(Boolean).join(' · '),
         )
       }
     }
@@ -430,32 +384,15 @@ async function resolveSuggestions(
     extractPlateCandidate(options?.latestUserText ?? '') ||
     undefined
 
-  const windowReady = Boolean(draft.startsAt && draft.endsAt)
-  const startsAt = draft.startsAt ? new Date(draft.startsAt) : undefined
-  const endsAt = draft.endsAt ? new Date(draft.endsAt) : undefined
-  const windowIsValid = Boolean(
-    windowReady &&
-      startsAt &&
-      endsAt &&
-      !Number.isNaN(startsAt.getTime()) &&
-      !Number.isNaN(endsAt.getTime()) &&
-      endsAt > startsAt,
+  const currentWindow = currentAvailabilityWindow()
+  const unavailableIds = new Set(
+    await findUnavailableVehicleIds(organizationId, currentWindow.startsAt, currentWindow.endsAt),
   )
-  const unavailableIds =
-    windowIsValid && startsAt && endsAt
-      ? new Set(await findUnavailableVehicleIds(organizationId, startsAt, endsAt))
-      : new Set<string>()
 
   async function considerVehicle(row: Awaited<ReturnType<typeof findVehicleById>>) {
     if (!row) return
-    if (row.status !== VEHICLE_STATUSES.AVAILABLE) return
-    if (vehicleRentabilityReasons(row).length) return
     if (unavailableIds.has(row.id)) return
-    if (windowIsValid && startsAt && endsAt) {
-      const availability = await evaluateVehicleAvailability(row, { startsAt, endsAt })
-      if (!availability.available) return
-    }
-    if (draft.type === 'borrow' && row.ownershipType !== OWNERSHIP_TYPES.BORROWED) return
+    if (!(await vehicleCurrentlyAvailable(organizationId, row, draft))) return
     pushVehicle(row.id, vehicleLabel(row))
   }
 
@@ -524,11 +461,7 @@ async function hydrateDraftIds(
 
   if (!next.createNewVehicle && !next.vehicleId && next.vehiclePlate) {
     const vehicle = await findVehicleByPlateInOrganization(organizationId, next.vehiclePlate)
-    if (
-      vehicle &&
-      vehicle.status === VEHICLE_STATUSES.AVAILABLE &&
-      vehicleRentabilityReasons(vehicle).length === 0
-    ) {
+    if (vehicle && (await vehicleCurrentlyAvailable(organizationId, vehicle, next))) {
       next.vehicleId = vehicle.id
       next.vehiclePlate = vehicle.plateNumber
       next.vehicleName = `${vehicle.make} ${vehicle.model}`.trim()
@@ -640,11 +573,7 @@ function applyConversationConfirmations(
   ) {
     next.vehicleVerified = true
   }
-  if (/\b(hirer is the driver|same as customer|customer is the driver|العميل هو السائق)\b/i.test(latestUserText)) {
-    next.hirerActingAsDriver = true
-    next.driverName = next.customerName || next.driverName
-    next.driverConfirmed = Boolean(next.driverName)
-  }
+  next = applyDriverConversation(next, latestUserText)
   if (/\b(no discount|without discount|zero discount|بدون خصم)\b/i.test(latestUserText)) {
     next.discount = '0.00'
     next.discountConfirmed = true
@@ -687,8 +616,13 @@ export async function runContractAssistantTurn(
   const prior = sanitizeDraftIds(input.draft ?? {})
   const latestUserText = lastUserText(input.messages)
   const inferredPlate = extractPlateCandidate(latestUserText)
-  const seededPrior =
-    !prior.vehiclePlate && inferredPlate ? { ...prior, vehiclePlate: inferredPlate } : prior
+  const timeZone = resolveAssistantTimezone(input.timezone)
+  const seededPrior = {
+    ...(!prior.vehiclePlate && inferredPlate ? { ...prior, vehiclePlate: inferredPlate } : prior),
+    startsAt: normalizeDraftInstant(prior.startsAt, timeZone),
+    endsAt: normalizeDraftInstant(prior.endsAt, timeZone),
+    customerPhone: sanitizeCustomerPhone(prior.customerPhone),
+  }
   const priorMissing = missingFieldsOf(seededPrior)
   const customerIsNext = priorMissing[0] === 'customer' && !seededPrior.createNewCustomer
   const vehicleIsNext =
@@ -701,7 +635,6 @@ export async function runContractAssistantTurn(
     includeAddons: addonsIsNext,
   })
   const locale = input.locale === 'ar' ? 'ar' : 'en'
-  const timeZone = resolveAssistantTimezone(input.timezone)
 
   const content = await createChatCompletion({
     responseFormat: 'json_object',
@@ -720,6 +653,8 @@ export async function runContractAssistantTurn(
           vehicleSuggestions: earlySuggestions.vehicles,
           addonSuggestions: earlySuggestions.addons,
           missingFields: priorMissing,
+          pickupDisplay: assistantInstantDisplay(seededPrior.startsAt, timeZone),
+          returnDisplay: assistantInstantDisplay(seededPrior.endsAt, timeZone),
         }),
       },
       ...input.messages.map((row) => ({
@@ -746,20 +681,31 @@ export async function runContractAssistantTurn(
   if (!draft.vehiclePlate && inferredPlate) draft.vehiclePlate = inferredPlate
   const inferredPeriod = normalizeRentalPeriod(model.draft?.rentalPeriod ?? latestUserText)
   if (!draft.rentalPeriod && inferredPeriod) draft.rentalPeriod = inferredPeriod
-  draft.startsAt = normalizeDraftInstant(draft.startsAt, timeZone)
-  draft.endsAt = normalizeDraftInstant(draft.endsAt, timeZone)
+  draft.startsAt = normalizeDraftInstant(draft.startsAt, timeZone, {
+    reinterpretUtcClockAsLocal: true,
+    priorValue: seededPrior.startsAt,
+  })
+  draft.endsAt = normalizeDraftInstant(draft.endsAt, timeZone, {
+    reinterpretUtcClockAsLocal: true,
+    priorValue: seededPrior.endsAt,
+  })
   const naturalWindow = parseNaturalRentalWindow(latestUserText, new Date(), timeZone)
-  if (!draft.startsAt && naturalWindow.startsAt) draft.startsAt = naturalWindow.startsAt
-  if (!draft.endsAt && naturalWindow.endsAt) draft.endsAt = naturalWindow.endsAt
   if (naturalWindow.startsAt && naturalWindow.endsAt) {
     draft.startsAt = naturalWindow.startsAt
     draft.endsAt = naturalWindow.endsAt
+  } else if (naturalWindow.startsAt && !draft.startsAt) {
+    draft.startsAt = naturalWindow.startsAt
+  } else if (naturalWindow.startsAt && draft.startsAt && !draft.endsAt) {
+    draft.endsAt = naturalWindow.startsAt
   }
   if (draft.wantAddons === false) {
     draft.addonsConfirmed = true
     draft.selectedAddons = []
   }
   draft = applyConversationConfirmations(draft, latestUserText, seededPrior)
+  if (seededPrior.hirerActingAsDriver === false && draft.hirerActingAsDriver !== true) {
+    draft.hirerActingAsDriver = false
+  }
   draft = await hydrateDraftIds(organizationId, draft)
   draft = sanitizeDraftIds(draft)
   if (draft.createNewCustomer) draft.customerId = undefined
@@ -768,20 +714,27 @@ export async function runContractAssistantTurn(
   draft = alignedTurn.draft
   const addonCatalog = catalogOf(alignedTurn.catalog)
 
+  draft = preserveProvidedFacts(seededPrior, draft, latestUserText, priorMissing)
+  draft = applyDriverConversation(draft, latestUserText)
+  if (seededPrior.hirerActingAsDriver === false && draft.hirerActingAsDriver !== true) {
+    draft.hirerActingAsDriver = false
+  }
+  draft = await hydrateCustomerFromRecord(ctx, organizationId, draft)
+  draft.customerPhone = sanitizeCustomerPhone(draft.customerPhone)
   if (draft.customerId) {
     const verification = await loadVerifiedCustomer(ctx, organizationId, draft)
-    if (verification) {
-      draft.customerName = verification.displayName
-      draft.customerPhone = verification.phone || draft.customerPhone
-      if (verification.blacklisted || verification.status !== CUSTOMER_STATUSES.ACTIVE) {
-        draft.customerVerified = false
-      }
+    if (verification && (verification.blacklisted || verification.status !== CUSTOMER_STATUSES.ACTIVE)) {
+      draft.customerVerified = false
     }
   }
-  if (draft.vehicleId && draft.startsAt && draft.endsAt) {
+  let selectedVehicleUnavailable = false
+  if (draft.vehicleId && !draft.createNewVehicle) {
     const available = await vehicleAvailableForDraft(organizationId, draft.vehicleId, draft)
     if (!available) {
       draft.vehicleVerified = false
+      selectedVehicleUnavailable = true
+    } else if (seededPrior.vehicleId === draft.vehicleId && seededPrior.vehicleVerified) {
+      draft.vehicleVerified = true
     }
   }
 
@@ -789,7 +742,7 @@ export async function runContractAssistantTurn(
   const suggestions = await resolveSuggestions(ctx, organizationId, draft, {
     latestUserText,
     includeCustomers: missingFields[0] === 'customer' && !draft.createNewCustomer,
-    includeAvailableFleet: missingFields[0] === 'vehicle' && !draft.createNewVehicle && !draft.vehicleId,
+    includeAvailableFleet: missingFields[0] === 'vehicle' && !draft.createNewVehicle,
     includeAddons: missingFields[0] === 'addons',
   })
   const organization = await findOrganizationById(organizationId)
@@ -855,7 +808,6 @@ export async function runContractAssistantTurn(
   } else if (
     !readyToCreate &&
     missingFields[0] === 'vehicle' &&
-    !draft.vehicleId &&
     !draft.createNewVehicle &&
     suggestions.vehicles.length
   ) {
@@ -873,7 +825,6 @@ export async function runContractAssistantTurn(
   } else if (
     !readyToCreate &&
     missingFields[0] === 'vehicle' &&
-    !draft.vehicleId &&
     !draft.createNewVehicle &&
     suggestions.vehicles.length === 0
   ) {
@@ -925,16 +876,22 @@ export async function runContractAssistantTurn(
           : 'اختر مركبة متاحة، أو أضف مركبة جديدة مع اللوحة والماركة والموديل والسنة.',
       },
       driver: {
-        en: 'Is the hirer also the driver? If not, provide the driver name and phone.',
-        ar: 'هل المستأجر هو السائق أيضًا؟ إن لم يكن كذلك، زوّدني باسم السائق وهاتفه.',
+        en:
+          draft.hirerActingAsDriver === false
+            ? 'Please provide the driver’s full name and phone number.'
+            : 'Is the hirer also the driver? If not, provide the driver name and phone.',
+        ar:
+          draft.hirerActingAsDriver === false
+            ? 'يرجى تزويدي بالاسم الكامل للسائق ورقم هاتفه.'
+            : 'هل المستأجر هو السائق أيضًا؟ إن لم يكن كذلك، زوّدني باسم السائق وهاتفه.',
       },
       startsAt: {
-        en: 'When does the rental start? For example: December 17 at 10 AM.',
-        ar: 'متى يبدأ الإيجار؟ مثال: 17 ديسمبر الساعة 10 صباحًا.',
+        en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
+        ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
       },
       endsAt: {
-        en: 'When does the rental end? For example: December 20 at 10 AM.',
-        ar: 'متى ينتهي الإيجار؟ مثال: 20 ديسمبر الساعة 10 صباحًا.',
+        en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
+        ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
       },
       rentalPeriod: {
         en: 'Is the rental charged daily, weekly, monthly, or yearly?',
@@ -966,11 +923,128 @@ export async function runContractAssistantTurn(
     if (hint) reply = `${reply}\n\n${locale === 'ar' ? hint.ar : hint.en}`
   }
 
+  if (!readyToCreate && missingFields[0]) {
+    const nextKey = missingFields[0]
+    const reaskedCustomer =
+      nextKey !== 'customer' &&
+      Boolean(draft.customerId || draft.customerName) &&
+      /\b(customer|phone|mobile|email|عميل|هاتف|جوال)\b/i.test(reply) &&
+      /\?/.test(reply)
+    const reaskedVehicle =
+      nextKey !== 'vehicle' &&
+      Boolean(draft.vehicleId || draft.vehiclePlate) &&
+      /\b(plate|vehicle|لوحة|مركبة)\b/i.test(reply) &&
+      /\?/.test(reply)
+    const reaskedDates =
+      nextKey !== 'startsAt' &&
+      nextKey !== 'endsAt' &&
+      Boolean(draft.startsAt && draft.endsAt) &&
+      /\b(pickup|return|start date|end date|موعد|الاستلام)\b/i.test(reply) &&
+      /\?/.test(reply)
+    if (reaskedCustomer || reaskedVehicle || reaskedDates) {
+      const followUps: Record<string, { en: string; ar: string }> = {
+        type: { en: 'Which contract type should I use?', ar: 'ما نوع العقد المطلوب؟' },
+        emirate: { en: 'Which emirate should appear on the tax report?', ar: 'أي إمارة يجب أن تظهر في التقرير الضريبي؟' },
+        ocr: { en: 'Please confirm the extracted document values.', ar: 'يرجى تأكيد القيم المستخرجة من المستند.' },
+        customer: { en: 'Please confirm the selected customer.', ar: 'يرجى تأكيد العميل المحدد.' },
+        vehicle: { en: 'Please choose an available vehicle.', ar: 'يرجى اختيار مركبة متاحة.' },
+        driver: {
+          en:
+            draft.hirerActingAsDriver === false
+              ? 'Please provide the driver’s full name and phone number.'
+              : 'Is the hirer also the driver?',
+          ar:
+            draft.hirerActingAsDriver === false
+              ? 'يرجى تزويدي بالاسم الكامل للسائق ورقم هاتفه.'
+              : 'هل المستأجر هو السائق أيضًا؟',
+        },
+        startsAt: {
+          en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
+          ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
+        },
+        endsAt: {
+          en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
+          ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
+        },
+        rentalPeriod: { en: 'Is the rental charged daily, weekly, monthly, or yearly?', ar: 'هل التسعير يومي أم أسبوعي أم شهري أم سنوي؟' },
+        rate: { en: 'What is the rental rate in AED?', ar: 'ما قيمة الأجرة بالدرهم؟' },
+        discount: { en: 'Is there a discount amount, or none?', ar: 'هل يوجد خصم أم لا يوجد خصم؟' },
+        vat: { en: 'How should VAT apply to this rate?', ar: 'كيف تُعامل ضريبة القيمة المضافة لهذه الأجرة؟' },
+        addons: { en: 'Select add-ons, then confirm — or choose no add-ons.', ar: 'اختر الإضافات ثم أكّد — أو اختر بدون إضافات.' },
+        payment: { en: 'Please confirm the payment method and any deposit.', ar: 'يرجى تأكيد طريقة الدفع وأي تأمين.' },
+      }
+      const follow = followUps[nextKey]
+      if (follow) {
+        reply = locale === 'ar' ? follow.ar : follow.en
+      }
+    }
+  }
+
+  if (
+    !readyToCreate &&
+    (missingFields[0] === 'startsAt' || missingFields[0] === 'endsAt') &&
+    (/when does the rental start|when does the rental end|متى يبدأ الإيجار|متى ينتهي الإيجار/i.test(reply) ||
+      !/start and end|بداية ونهاية|10PM/i.test(reply))
+  ) {
+    reply =
+      locale === 'ar'
+        ? 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.'
+        : 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.'
+  }
+
+  if (selectedVehicleUnavailable) {
+    const plate = draft.vehiclePlate || draft.vehicleName || 'The selected vehicle'
+    reply =
+      locale === 'ar'
+        ? `${plate} غير متاحة حاليًا أو مستأجرة الآن. اختر مركبة أخرى.`
+        : `${plate} is not currently available or is currently rented. Choose another vehicle.`
+  } else if (
+    !readyToCreate &&
+    missingFields[0] !== 'vehicle' &&
+    Boolean(draft.vehicleId && draft.vehicleVerified) &&
+    /\b(choose an available vehicle|add a new vehicle|vehicle plate|لوحة المركبة|اختر مركبة)\b/i.test(reply)
+  ) {
+    const nextKey = missingFields[0]
+    const followUps: Record<string, { en: string; ar: string }> = {
+      rentalPeriod: {
+        en: 'Is the rental charged daily, weekly, monthly, or yearly?',
+        ar: 'هل التسعير يومي أم أسبوعي أم شهري أم سنوي؟',
+      },
+      rate: { en: 'What is the rental rate in AED?', ar: 'ما قيمة الأجرة بالدرهم؟' },
+      discount: { en: 'Is there a discount amount, or none?', ar: 'هل يوجد خصم أم لا يوجد خصم؟' },
+      vat: { en: 'How should VAT apply to this rate?', ar: 'كيف تُعامل ضريبة القيمة المضافة لهذه الأجرة؟' },
+      addons: { en: 'Select add-ons, then confirm — or choose no add-ons.', ar: 'اختر الإضافات ثم أكّد — أو اختر بدون إضافات.' },
+      payment: { en: 'Please confirm the payment method and any deposit.', ar: 'يرجى تأكيد طريقة الدفع وأي تأمين.' },
+      startsAt: {
+        en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
+        ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
+      },
+      endsAt: {
+        en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
+        ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
+      },
+      driver: { en: 'Is the hirer also the driver?', ar: 'هل المستأجر هو السائق أيضًا؟' },
+    }
+    const follow = nextKey ? followUps[nextKey] : undefined
+    if (follow) reply = locale === 'ar' ? follow.ar : follow.en
+  }
+
+  if (!readyToCreate && missingFields[0] === 'driver' && draft.hirerActingAsDriver === false) {
+    const askName =
+      locale === 'ar'
+        ? 'يرجى تزويدي بالاسم الكامل للسائق ورقم هاتفه.'
+        : 'Please provide the driver’s full name and phone number.'
+    if (/hirer also the driver|المستأجر هو السائق|هل المستأجر/i.test(reply) || !/driver|سائق/i.test(reply)) {
+      reply = askName
+    }
+  }
+
   if (customerVerification && !draft.customerVerified) {
+    const phone = customerVerification.phone ?? (locale === 'ar' ? 'لا يوجد هاتف' : 'no phone on file')
     const line =
       locale === 'ar'
-        ? `تحقق من العميل قبل المتابعة: ${customerVerification.displayName} · ${customerVerification.phone ?? ''} · ${customerVerification.status}`
-        : `Verify this customer before continuing: ${customerVerification.displayName} · ${customerVerification.phone ?? ''} · ${customerVerification.status}`
+        ? `تحقق من العميل قبل المتابعة: ${customerVerification.displayName} · ${customerVerification.customerNumber ?? ''} · ${phone} · ${customerVerification.email ?? ''} · ${customerVerification.status}`
+        : `Verify this customer before continuing: ${customerVerification.displayName} · ${customerVerification.customerNumber ?? ''} · ${phone} · ${customerVerification.email ?? ''} · ${customerVerification.status}`
     reply = `${reply}\n\n${line}`
   }
 
@@ -1088,7 +1162,10 @@ export async function createContractFromAssistantDraft(
   if (input.action === 'review') assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
   const organizationId = resolveContractOrganization(ctx, input.organizationId)
   let draft = sanitizeDraftIds({ ...input.draft })
+  draft.startsAt = normalizeDraftInstant(draft.startsAt, FLEET_DEFAULT_TIMEZONE)
+  draft.endsAt = normalizeDraftInstant(draft.endsAt, FLEET_DEFAULT_TIMEZONE)
   draft = await hydrateDraftIds(organizationId, draft)
+  draft = await hydrateCustomerFromRecord(ctx, organizationId, draft)
   draft = sanitizeDraftIds(draft)
   if (draft.createNewCustomer) draft.customerId = undefined
   const alignedCreate = await alignSelectedAddons(organizationId, draft)
@@ -1111,7 +1188,7 @@ export async function createContractFromAssistantDraft(
     throw invalidField('draft.vehicleId', 'A vehicle is required to create the contract.')
   }
   if (!(await vehicleAvailableForDraft(organizationId, draft.vehicleId, draft))) {
-    throw conflict('That vehicle is no longer available for this period.')
+    throw conflict('That vehicle is not currently available or is currently rented.')
   }
   draft = await hydrateDraftIds(organizationId, draft)
   const alignedAfterVehicle = await alignSelectedAddons(organizationId, draft)

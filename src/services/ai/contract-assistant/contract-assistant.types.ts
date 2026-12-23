@@ -61,11 +61,15 @@ export type ContractAssistantDraft = {
   type?: ContractAssistantType
   emirate?: ContractAssistantEmirate
   customerId?: string
+  customerNumber?: string
   customerName?: string
   customerPhone?: string
   customerEmail?: string
   customerVerified?: boolean
   companyName?: string
+  billingAddress?: string
+  vatNumber?: string
+  creditLimitAmount?: string
   vehicleId?: string
   vehiclePlate?: string
   vehicleName?: string
@@ -144,8 +148,14 @@ export type ContractAssistantPricingPreview = {
 
 export type ContractAssistantCustomerVerification = {
   id: string
+  customerNumber?: string
   displayName: string
   phone?: string
+  email?: string
+  billingAddress?: string
+  vatNumber?: string
+  creditLimitAmount?: string
+  companyName?: string
   type: string
   status: string
   blacklisted: boolean

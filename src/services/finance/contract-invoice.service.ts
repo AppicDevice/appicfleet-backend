@@ -22,7 +22,8 @@ import {
 } from '../../repositories/finance/finance.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
-import { addMoney, compareMoney, normalizeMoney } from '../../utils/money.js'
+import { addMoney, compareMoney, normalizeMoney, percentOfMoney } from '../../utils/money.js'
+import { splitInclusive } from '../tax/tax-calc.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { hasPermission } from '../authorization/authorization.service.js'
 import { selectBillableCharges } from '../contracts/contract-rules.js'
@@ -31,6 +32,7 @@ import {
   calculateContractRental,
   rateTypeForPeriod,
   rentalDurationDays,
+  vatFlagsFromDetails,
 } from '../pricing/rental-pricing.service.js'
 
 const RECOVERY_CHARGE_KINDS = new Set<string>([
@@ -80,6 +82,27 @@ function resolveRentalChargeAmounts(contract: ContractRecord): {
   }
 }
 
+/** VAT stored beside the rental charge, using the same contract flags as the invoice. */
+export function rentalChargeTax(
+  details: Record<string, unknown> | undefined,
+  rentalTotal: string,
+): { taxRatePercent: string; taxAmount: string } {
+  const flags = vatFlagsFromDetails(details ?? {})
+  if (!flags.addVat && !flags.amountContainsVat) {
+    return { taxRatePercent: '0.00', taxAmount: '0.00' }
+  }
+  if (flags.amountContainsVat) {
+    return {
+      taxRatePercent: DEFAULT_TAX_RATE,
+      taxAmount: splitInclusive(rentalTotal, DEFAULT_TAX_RATE).taxAmount,
+    }
+  }
+  return {
+    taxRatePercent: DEFAULT_TAX_RATE,
+    taxAmount: percentOfMoney(rentalTotal, DEFAULT_TAX_RATE),
+  }
+}
+
 /**
  * Ensures a RENTAL charge exists from contract.details.dailyRate when missing
  * (B2C forms store rate in details; booking convert already inserts RENTAL).
@@ -89,6 +112,7 @@ function resolveRentalChargeAmounts(contract: ContractRecord): {
 export async function ensureRentalCharge(contract: ContractRecord, actorUserId: string) {
   const priced = resolveRentalChargeAmounts(contract)
   if (!priced) return
+  const tax = rentalChargeTax((contract.details ?? {}) as Record<string, unknown>, priced.totalAmount)
 
   const existing = await findChargeBySource(contract.id, CHARGE_KINDS.RENTAL, contract.id)
   if (existing) {
@@ -106,7 +130,9 @@ export async function ensureRentalCharge(contract: ContractRecord, actorUserId: 
     const sameQty = Number(current.quantityDays) === priced.quantity
     const sameTotal = normalizeMoney(String(current.totalAmount ?? '0')) === priced.totalAmount
     const sameRate = String(current.rateType ?? '').toUpperCase() === priced.rateType
-    if (sameUnit && sameQty && sameTotal && sameRate) return
+    const sameTaxRate = normalizeMoney(String(current.taxRatePercent ?? '0')) === tax.taxRatePercent
+    const sameTax = normalizeMoney(String(current.taxAmount ?? '0')) === tax.taxAmount
+    if (sameUnit && sameQty && sameTotal && sameRate && sameTaxRate && sameTax) return
 
     await updateRentalChargeAmounts(existing.id, {
       unitAmount: priced.unitAmount,
@@ -115,6 +141,8 @@ export async function ensureRentalCharge(contract: ContractRecord, actorUserId: 
       rateType: priced.rateType,
       periodStart: contract.startsAt,
       periodEnd: contract.endsAt,
+      taxRatePercent: tax.taxRatePercent,
+      taxAmount: tax.taxAmount,
     })
     return
   }
@@ -132,6 +160,8 @@ export async function ensureRentalCharge(contract: ContractRecord, actorUserId: 
       rateType: priced.rateType,
       periodStart: contract.startsAt,
       periodEnd: contract.endsAt,
+      taxRatePercent: tax.taxRatePercent,
+      taxAmount: tax.taxAmount,
       createdBy: actorUserId,
     })
   } catch {
@@ -306,9 +336,54 @@ export async function ensureInvoiceOnContractActivation(
   }
 }
 
+async function invoiceIdForContractCharges(
+  organizationId: string,
+  chargeIds: string[],
+): Promise<string | undefined> {
+  for (const chargeId of chargeIds) {
+    const line = await findInvoiceLineBySource(
+      organizationId,
+      INVOICE_LINE_SOURCES.CONTRACT_CHARGE,
+      chargeId,
+    )
+    if (line?.invoiceId) return line.invoiceId
+  }
+  return undefined
+}
+
+async function latestContractInvoiceId(contract: ContractRecord): Promise<string | undefined> {
+  const page = await listInvoices({
+    organizationId: contract.organizationId,
+    contractId: contract.id,
+    skip: 0,
+    take: 20,
+    sort: 'createdAt',
+    order: 'desc',
+  })
+  return page.items.find((row) => row.status !== DOC_STATUSES.VOIDED)?.id
+}
+
+async function postInvoiceIfDraft(
+  ctx: AccessContext,
+  invoiceId: string,
+  meta: RequestMeta,
+): Promise<boolean> {
+  const invoice = await findInvoiceById(invoiceId)
+  if (!invoice) return false
+  if (invoice.status === DOC_STATUSES.POSTED) return true
+  if (invoice.status !== DOC_STATUSES.DRAFT) return false
+  try {
+    await postInvoice(ctx, invoiceId, meta, { trustOperationalCaller: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * After mid-life charges (extend / amend / replace / return): invoice only unbilled charges.
  * Soft-fail friendly — callers should wrap so contract ops never block.
+ * Retries return the existing invoice and finish posting / journal work when needed.
  */
 export async function ensureSupplementalInvoiceForContract(
   ctx: AccessContext,
@@ -338,6 +413,19 @@ export async function ensureSupplementalInvoiceForContract(
     ? unbilled.filter((id) => options.chargeIds!.includes(id))
     : unbilled
   if (wanted.length === 0) {
+    const replayIds = options?.chargeIds?.length ? options.chargeIds : []
+    const existingInvoiceId = replayIds.length
+      ? await invoiceIdForContractCharges(contract.organizationId, replayIds)
+      : await latestContractInvoiceId(contract)
+    if (existingInvoiceId) {
+      const posted = await postInvoiceIfDraft(ctx, existingInvoiceId, meta)
+      return {
+        invoiceId: existingInvoiceId,
+        created: false,
+        posted,
+        skippedReason: 'already_invoiced',
+      }
+    }
     return { created: false, posted: false, skippedReason: 'no_unbilled_charges' }
   }
 
@@ -360,29 +448,42 @@ export async function ensureSupplementalInvoiceForContract(
       ? rentalEndsAt
       : new Date(documentDate.getTime() + 7 * 24 * 60 * 60 * 1000)
 
-  const draft = await createInvoiceDraft(
-    ctx,
-    {
-      organizationId: contract.organizationId,
-      customerId: contract.customerId,
-      contractId: contract.id,
-      currency: (contract.currency ?? DEFAULT_CURRENCY).toUpperCase(),
-      documentDate,
-      dueDate,
-      chargeIds: wanted,
-      notes: options?.reason ? `Contract supplement: ${options.reason}` : undefined,
-      contractNumber: contract.contractNumber,
-      vehiclePlate: contract.currentPlate ?? vehicle?.plateNumber,
-      vehicleName: vehicleDisplayLabel(contract, vehicle),
-      rentalStartsAt,
-      rentalEndsAt,
-      rentalDays: days,
-      finesTotal,
-      source: 'CONTRACT_SUPPLEMENT',
-    },
-    meta,
-    trusted,
-  )
+  let draft
+  try {
+    draft = await createInvoiceDraft(
+      ctx,
+      {
+        organizationId: contract.organizationId,
+        customerId: contract.customerId,
+        contractId: contract.id,
+        currency: (contract.currency ?? DEFAULT_CURRENCY).toUpperCase(),
+        documentDate,
+        dueDate,
+        chargeIds: wanted,
+        notes: options?.reason ? `Contract supplement: ${options.reason}` : undefined,
+        contractNumber: contract.contractNumber,
+        vehiclePlate: contract.currentPlate ?? vehicle?.plateNumber,
+        vehicleName: vehicleDisplayLabel(contract, vehicle),
+        rentalStartsAt,
+        rentalEndsAt,
+        rentalDays: days,
+        finesTotal,
+        source: 'CONTRACT_SUPPLEMENT',
+      },
+      meta,
+      trusted,
+    )
+  } catch (error) {
+    const existingInvoiceId = await invoiceIdForContractCharges(contract.organizationId, wanted)
+    if (!existingInvoiceId) throw error
+    const posted = await postInvoiceIfDraft(ctx, existingInvoiceId, meta)
+    return {
+      invoiceId: existingInvoiceId,
+      created: false,
+      posted,
+      skippedReason: 'already_invoiced',
+    }
+  }
 
   try {
     const posted = await postInvoice(ctx, draft.id, meta, trusted)

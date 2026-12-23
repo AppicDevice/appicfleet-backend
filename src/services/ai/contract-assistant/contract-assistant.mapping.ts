@@ -4,6 +4,7 @@ import {
   applyCanonicalContractPricing,
   calculateContractRental,
 } from '../../pricing/rental-pricing.service.js'
+import { getZonedYmd, zonedLocalToUtc } from '../../vehicles/fleet-timezone.js'
 import type {
   ContractAssistantDraft,
   ContractAssistantOcrPending,
@@ -39,6 +40,231 @@ export function text(value: unknown): string | undefined {
   if (value == null) return undefined
   const trimmed = String(value).trim()
   return trimmed || undefined
+}
+
+export function isCustomerReference(value: unknown): boolean {
+  return /^CUS-\d+$/i.test(String(value ?? '').trim())
+}
+
+export function sanitizeCustomerPhone(value: unknown): string | undefined {
+  const raw = text(value)
+  if (!raw || isCustomerReference(raw)) return undefined
+  if (!/\d/.test(raw)) return undefined
+  return raw
+}
+
+export function formatCustomerAddress(address?: {
+  line1?: string
+  city?: string
+  country?: string
+} | null): string | undefined {
+  if (!address) return undefined
+  return [address.line1, address.city, address.country].map((part) => text(part)).filter(Boolean).join(', ') || undefined
+}
+
+export type AssistantCustomerRecord = {
+  id: string
+  customerNumber?: string
+  displayName: string
+  phone?: string
+  email?: string
+  type?: string
+  vatNumber?: string
+  creditLimitAmount?: string | null
+  address?: { line1?: string; city?: string; country?: string } | null
+  corporate?: { legalName?: string; tradeName?: string; taxNumber?: string } | null
+  individual?: { nationality?: string; dateOfBirth?: Date | string } | null
+  identityDocumentType?: string
+  identityNumber?: string
+  licenseNumber?: string
+}
+
+/** Copy structured customer-record fields onto the assistant draft. Never use CUS- as a phone. */
+export function applyCustomerRecordToDraft(
+  draft: ContractAssistantDraft,
+  customer: AssistantCustomerRecord,
+): ContractAssistantDraft {
+  const next = { ...draft }
+  next.customerId = customer.id
+  next.createNewCustomer = false
+  next.customerNumber = text(customer.customerNumber) ?? next.customerNumber
+  next.customerName = text(customer.displayName) ?? next.customerName
+  next.customerPhone = sanitizeCustomerPhone(customer.phone)
+  next.customerEmail = text(customer.email)
+  next.companyName =
+    text(customer.corporate?.legalName) || text(customer.corporate?.tradeName) || next.companyName
+  next.billingAddress = formatCustomerAddress(customer.address)
+  next.vatNumber = text(customer.vatNumber) || text(customer.corporate?.taxNumber)
+  next.creditLimitAmount = text(customer.creditLimitAmount)
+  if (customer.individual?.nationality && !next.nationality) {
+    next.nationality = customer.individual.nationality
+  }
+  if (customer.identityNumber && !next.identityNumber) next.identityNumber = customer.identityNumber
+  if (customer.licenseNumber && !next.licenseNumber) next.licenseNumber = customer.licenseNumber
+  if (customer.identityDocumentType) {
+    const key = customer.identityDocumentType.toUpperCase()
+    if (key.includes('PASSPORT')) next.identityDocumentType = 'passport'
+    if (key.includes('EMIRATES')) next.identityDocumentType = 'emirates_id'
+  }
+  return next
+}
+
+const PRESERVED_FACT_KEYS: Array<keyof ContractAssistantDraft> = [
+  'type',
+  'emirate',
+  'customerId',
+  'customerNumber',
+  'customerName',
+  'customerPhone',
+  'customerEmail',
+  'companyName',
+  'billingAddress',
+  'vatNumber',
+  'creditLimitAmount',
+  'vehicleId',
+  'vehiclePlate',
+  'vehicleName',
+  'startsAt',
+  'endsAt',
+  'rentalPeriod',
+  'dailyRate',
+  'discount',
+  'vatMode',
+  'driverName',
+  'driverPhone',
+  'hirerActingAsDriver',
+  'advanceMethod',
+  'advanceType',
+  'advanceAmount',
+  'depositMethod',
+  'depositAmount',
+]
+
+function userIsCorrecting(userText: string): boolean {
+  return /\b(change|correct|edit|update|instead|wrong|replace|غير|صحح|عدل)\b/i.test(userText)
+}
+
+function missingKeyForFact(key: keyof ContractAssistantDraft): string | undefined {
+  if (key === 'dailyRate') return 'rate'
+  if (key === 'startsAt') return 'startsAt'
+  if (key === 'endsAt') return 'endsAt'
+  if (key === 'rentalPeriod') return 'rentalPeriod'
+  if (key === 'vatMode') return 'vat'
+  if (key === 'discount') return 'discount'
+  if (
+    key === 'customerId' ||
+    key === 'customerName' ||
+    key === 'customerPhone' ||
+    key === 'customerEmail' ||
+    key === 'customerNumber' ||
+    key === 'companyName'
+  ) {
+    return 'customer'
+  }
+  if (key === 'vehicleId' || key === 'vehiclePlate' || key === 'vehicleName') return 'vehicle'
+  if (key === 'driverName' || key === 'driverPhone' || key === 'hirerActingAsDriver') return 'driver'
+  if (
+    key === 'advanceMethod' ||
+    key === 'advanceType' ||
+    key === 'advanceAmount' ||
+    key === 'depositMethod' ||
+    key === 'depositAmount'
+  ) {
+    return 'payment'
+  }
+  if (key === 'type' || key === 'emirate') return key
+  return undefined
+}
+
+/** Keep facts the user already provided unless this turn is an explicit correction. */
+export function preserveProvidedFacts(
+  prior: ContractAssistantDraft,
+  next: ContractAssistantDraft,
+  userText: string,
+  priorMissing: string[],
+): ContractAssistantDraft {
+  const out = { ...next }
+  const correcting = userIsCorrecting(userText)
+  for (const key of PRESERVED_FACT_KEYS) {
+    const priorValue = prior[key]
+    if (priorValue == null || priorValue === '') continue
+    const missingKey = missingKeyForFact(key)
+    const wasMissing = missingKey ? priorMissing.includes(missingKey) : false
+    if (wasMissing || correcting) continue
+    if (out[key] == null || out[key] === '') {
+      ;(out as Record<string, unknown>)[key] = priorValue
+      continue
+    }
+    if (String(out[key]) !== String(priorValue)) {
+      ;(out as Record<string, unknown>)[key] = priorValue
+    }
+  }
+  out.customerPhone = sanitizeCustomerPhone(out.customerPhone)
+  if (out.driverPhone) out.driverPhone = sanitizeCustomerPhone(out.driverPhone) ?? out.driverPhone
+  return out
+}
+
+export function isValidAssistantInstant(value: string | undefined): boolean {
+  if (!value?.trim()) return false
+  return !Number.isNaN(new Date(value).getTime())
+}
+
+/**
+ * Persist pickup/return as UTC instants.
+ * Naive YYYY-MM-DDTHH:mm values are Asia/Dubai (or the supplied zone) wall clocks.
+ * Newly extracted Z timestamps keep their clock face and are treated as local wall time,
+ * so 10:00Z from the model stays 10:00 in Dubai instead of shifting to 14:00.
+ * Already-persisted UTC instants must pass reinterpretUtcClockAsLocal=false.
+ */
+export function normalizeAssistantInstant(
+  value: string | undefined,
+  timeZone: string,
+  options?: { reinterpretUtcClockAsLocal?: boolean; priorValue?: string },
+): string | undefined {
+  if (!value?.trim()) return value
+  const raw = value.trim()
+  const prior = options?.priorValue?.trim()
+  if (prior) {
+    const priorInstant = new Date(prior)
+    const nextInstant = new Date(raw)
+    if (
+      !Number.isNaN(priorInstant.getTime()) &&
+      !Number.isNaN(nextInstant.getTime()) &&
+      priorInstant.getTime() === nextInstant.getTime()
+    ) {
+      return priorInstant.toISOString()
+    }
+  }
+  if (/[zZ]$/.test(raw)) {
+    const instant = new Date(raw)
+    if (Number.isNaN(instant.getTime())) return raw
+    if (options?.reinterpretUtcClockAsLocal) {
+      const ymd = `${instant.getUTCFullYear()}-${String(instant.getUTCMonth() + 1).padStart(2, '0')}-${String(instant.getUTCDate()).padStart(2, '0')}`
+      const hm = `${String(instant.getUTCHours()).padStart(2, '0')}:${String(instant.getUTCMinutes()).padStart(2, '0')}`
+      try {
+        return zonedLocalToUtc(ymd, hm, timeZone).toISOString()
+      } catch {
+        return instant.toISOString()
+      }
+    }
+    return instant.toISOString()
+  }
+  if (/[+-]\d{2}:\d{2}$/.test(raw)) {
+    const instant = new Date(raw)
+    return Number.isNaN(instant.getTime()) ? raw : instant.toISOString()
+  }
+  const match = raw.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/)
+  if (!match) return raw
+  try {
+    return zonedLocalToUtc(match[1]!, match[2]!, timeZone).toISOString()
+  } catch {
+    return raw
+  }
+}
+
+export function isValidAssistantRate(value: string | undefined): boolean {
+  const money = coerceMoney(value)
+  return Boolean(money && Number(money) > 0)
 }
 
 export function coerceMoney(value: unknown): string | undefined {
@@ -154,7 +380,7 @@ export function missingFieldsOf(draft: ContractAssistantDraft): string[] {
     Boolean(draft.createNewCustomer) &&
     draft.customerVerified === true &&
     Boolean(draft.customerName?.trim()) &&
-    Boolean(draft.customerPhone?.trim()) &&
+    Boolean(sanitizeCustomerPhone(draft.customerPhone)) &&
     (!isCorporateContract(draft.type) || Boolean(draft.companyName?.trim() || draft.customerName?.trim()))
   if (!existingReady && !newReady) missing.push('customer')
 
@@ -167,12 +393,19 @@ export function missingFieldsOf(draft: ContractAssistantDraft): string[] {
   }
 
   if (draft.driverConfirmed !== true || !draft.driverName?.trim()) missing.push('driver')
-  if (!draft.startsAt) missing.push('startsAt')
-  if (!draft.endsAt) missing.push('endsAt')
+  if (!draft.startsAt || !isValidAssistantInstant(draft.startsAt)) missing.push('startsAt')
+  if (!draft.endsAt || !isValidAssistantInstant(draft.endsAt)) missing.push('endsAt')
+  if (
+    isValidAssistantInstant(draft.startsAt) &&
+    isValidAssistantInstant(draft.endsAt) &&
+    !(new Date(draft.endsAt!) > new Date(draft.startsAt!))
+  ) {
+    missing.push('endsAt')
+  }
 
   if (requiresRentalPricing(draft.type)) {
     if (!draft.rentalPeriod) missing.push('rentalPeriod')
-    if (!draft.dailyRate?.trim()) missing.push('rate')
+    if (!isValidAssistantRate(draft.dailyRate)) missing.push('rate')
     if (draft.discountConfirmed !== true) missing.push('discount')
     if (!draft.vatMode) missing.push('vat')
   }
@@ -187,6 +420,7 @@ export function sanitizeModelTrustFlags(
   modelDraft: ContractAssistantDraft,
 ): ContractAssistantDraft {
   const next = { ...modelDraft }
+  next.customerPhone = sanitizeCustomerPhone(next.customerPhone)
   next.customerVerified = undefined
   next.vehicleVerified = undefined
   next.ocrConfirmed = undefined
@@ -252,6 +486,65 @@ export function userConfirmedOcr(userText: string): boolean {
 
 export function userRejectedOcr(userText: string): boolean {
   return /\b(reject|incorrect|wrong|no|غير صحيح|خطأ|لا)\b/i.test(userText)
+}
+
+export function userChoseHirerAsDriver(userText: string): boolean {
+  return /\b(hirer is the driver|same as customer|customer is the driver|العميل هو السائق|المستأجر هو السائق)\b/i.test(
+    userText,
+  )
+}
+
+export function userChoseDifferentDriver(userText: string): boolean {
+  return /\b(different driver|other driver|another driver|not the driver|hirer is not the driver)\b/i.test(userText) ||
+    /سائق آخر|سائق مختلف|ليس السائق/.test(userText)
+}
+
+/** Apply the hirer/driver choice and confirm a named driver so the chat can continue. */
+export function applyDriverConversation(
+  draft: ContractAssistantDraft,
+  userText: string,
+): ContractAssistantDraft {
+  const next = { ...draft }
+  if (userChoseHirerAsDriver(userText)) {
+    next.hirerActingAsDriver = true
+    next.driverName = next.customerName || next.driverName
+    next.driverPhone = sanitizeCustomerPhone(next.customerPhone) ?? next.driverPhone
+    next.driverConfirmed = Boolean(next.driverName?.trim())
+    return next
+  }
+  if (userChoseDifferentDriver(userText)) {
+    next.hirerActingAsDriver = false
+    if (!next.driverName?.trim() || next.driverName.trim() === next.customerName?.trim()) {
+      next.driverName = undefined
+      next.driverPhone = undefined
+    }
+    next.driverConfirmed = Boolean(next.driverName?.trim())
+    return next
+  }
+  if (next.hirerActingAsDriver === false && !next.driverName?.trim()) {
+    const phoneMatch = userText.match(/\+?\d[\d\s-]{7,}\d/)
+    const name = userText
+      .replace(phoneMatch?.[0] ?? '', ' ')
+      .replace(/[,:]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    const looksLikeName =
+      Boolean(name) &&
+      /[A-Za-z\u0600-\u06FF]/.test(name) &&
+      name.length <= 80 &&
+      !/\b(am|pm|january|february|march|april|may|june|july|august|september|october|november|december)\b/i.test(name)
+    if (looksLikeName) {
+      next.driverName = name
+      if (phoneMatch) next.driverPhone = phoneMatch[0].replace(/\s+/g, '')
+    }
+  }
+  if (next.hirerActingAsDriver === true && next.driverName?.trim()) {
+    next.driverConfirmed = true
+  }
+  if (next.hirerActingAsDriver === false && next.driverName?.trim()) {
+    next.driverConfirmed = true
+  }
+  return next
 }
 
 export function buildPendingOcr(input: ContractAssistantOcrPending): ContractAssistantOcrPending {
@@ -320,9 +613,14 @@ export function buildContractDetails(
   if (draft.emirate) details.emirate = draft.emirate
   if (draft.dailyRate) details.dailyRate = coerceMoney(draft.dailyRate) ?? draft.dailyRate
   if (draft.discountConfirmed) details.discount = coerceMoney(draft.discount) ?? '0.00'
+  if (draft.customerNumber) details.customerNumber = draft.customerNumber
   if (draft.customerName) details.custName = draft.customerName
-  if (draft.customerPhone) details.custMobile = draft.customerPhone
+  const phone = sanitizeCustomerPhone(draft.customerPhone)
+  if (phone) details.custMobile = phone
   if (draft.customerEmail) details.custEmail = draft.customerEmail
+  if (draft.billingAddress) details.custAddress = draft.billingAddress
+  if (draft.vatNumber) details.custVatNumber = draft.vatNumber
+  if (draft.creditLimitAmount) details.creditLimitAmount = draft.creditLimitAmount
   if (draft.nationality) details.custNationality = draft.nationality
   if (draft.dateOfBirth) details.custDob = draft.dateOfBirth
   if (draft.identityNumber) details.custIdNumber = draft.identityNumber
@@ -496,7 +794,7 @@ export function mapAssistantDraftToCreateBody(input: {
       branchId: input.branchId,
       type: CUSTOMER_TYPES.CORPORATE,
       displayName,
-      phone: draft.customerPhone,
+      phone: sanitizeCustomerPhone(draft.customerPhone),
       email: draft.customerEmail,
       corporate: { legalName: displayName },
     }
@@ -509,7 +807,7 @@ export function mapAssistantDraftToCreateBody(input: {
     branchId: input.branchId,
     type: CUSTOMER_TYPES.INDIVIDUAL,
     displayName: draft.customerName,
-    phone: draft.customerPhone,
+    phone: sanitizeCustomerPhone(draft.customerPhone),
     email: draft.customerEmail,
     identityDocumentType: toCustomerIdentityDocumentType(draft.identityDocumentType),
     identityNumber: draft.ocrConfirmed ? draft.identityNumber : undefined,
@@ -560,11 +858,183 @@ const NON_SEARCH_PHRASES = new Set([
   'confirm customer',
 ])
 
+const PLATE_STOP_WORDS = new Set([
+  'AT',
+  'AM',
+  'PM',
+  'TO',
+  'ON',
+  'IN',
+  'OF',
+  'FOR',
+  'THE',
+  'AND',
+  'FROM',
+  'JAN',
+  'FEB',
+  'MAR',
+  'APR',
+  'MAY',
+  'JUN',
+  'JUL',
+  'AUG',
+  'SEP',
+  'OCT',
+  'NOV',
+  'DEC',
+])
+
+/** Pull a plate from staff text without treating times such as "at 10 AM" as a plate. */
+export function extractPlateCandidate(textValue: string): string | undefined {
+  const hyphenated = textValue.match(/\b([A-Za-z]{1,4}(?:-[A-Za-z0-9]{1,4})+)\b/)
+  if (hyphenated?.[1] && /\d/.test(hyphenated[1])) return hyphenated[1].toUpperCase()
+  const spaced = textValue.match(/\b([A-Za-z]{1,4})[\s-]+(\d{2,6})\b/)
+  if (!spaced?.[1] || !spaced[2]) return undefined
+  const prefix = spaced[1].toUpperCase()
+  if (PLATE_STOP_WORDS.has(prefix)) return undefined
+  return `${prefix} ${spaced[2]}`
+}
+
+const RENTAL_MONTHS: Record<string, number> = {
+  january: 0,
+  jan: 0,
+  february: 1,
+  feb: 1,
+  march: 2,
+  mar: 2,
+  april: 3,
+  apr: 3,
+  may: 4,
+  june: 5,
+  jun: 5,
+  july: 6,
+  jul: 6,
+  august: 7,
+  aug: 7,
+  september: 8,
+  sep: 8,
+  sept: 8,
+  october: 9,
+  oct: 9,
+  november: 10,
+  nov: 10,
+  december: 11,
+  dec: 11,
+}
+
+const RENTAL_MONTH_PATTERN =
+  'january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec'
+
+type ParsedRentalPoint = {
+  index: number
+  year?: number
+  month: number
+  day: number
+  hours: number
+  minutes: number
+  hasTime: boolean
+}
+
+function parseRentalClock(hoursRaw?: string, minutesRaw?: string, meridiemRaw?: string): {
+  hours: number
+  minutes: number
+  hasTime: boolean
+} {
+  if (!hoursRaw) return { hours: 10, minutes: 0, hasTime: false }
+  let hours = Number.parseInt(hoursRaw, 10)
+  const minutes = Number.parseInt(minutesRaw || '0', 10)
+  const meridiem = meridiemRaw?.toLowerCase()
+  if (meridiem === 'pm' && hours < 12) hours += 12
+  if (meridiem === 'am' && hours === 12) hours = 0
+  if (!Number.isFinite(hours) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+    return { hours: 10, minutes: 0, hasTime: false }
+  }
+  return { hours, minutes, hasTime: true }
+}
+
+function wallTimeIso(
+  year: number,
+  monthIndex: number,
+  day: number,
+  hours: number,
+  minutes: number,
+  timeZone: string,
+): string {
+  const ymd = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  const hm = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
+  return zonedLocalToUtc(ymd, hm, timeZone).toISOString()
+}
+
+function collectRentalPoints(textValue: string): ParsedRentalPoint[] {
+  const points: ParsedRentalPoint[] = []
+  const time = String.raw`(?:,?\s*(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?`
+  const dayFirst = new RegExp(
+    String.raw`\b(\d{1,2})(?:st|nd|rd|th)?\s+(${RENTAL_MONTH_PATTERN})\s*,?\s*(\d{4})?${time}`,
+    'gi',
+  )
+  const monthFirst = new RegExp(
+    String.raw`\b(${RENTAL_MONTH_PATTERN})\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s*(\d{4})?${time}`,
+    'gi',
+  )
+  for (const match of textValue.matchAll(dayFirst)) {
+    const month = RENTAL_MONTHS[match[2]!.toLowerCase()]
+    if (month == null) continue
+    const clock = parseRentalClock(match[4], match[5], match[6])
+    points.push({
+      index: match.index ?? 0,
+      day: Number.parseInt(match[1]!, 10),
+      month,
+      year: match[3] ? Number.parseInt(match[3], 10) : undefined,
+      ...clock,
+    })
+  }
+  for (const match of textValue.matchAll(monthFirst)) {
+    const month = RENTAL_MONTHS[match[1]!.toLowerCase()]
+    if (month == null) continue
+    const index = match.index ?? 0
+    if (points.some((point) => Math.abs(point.index - index) < 3)) continue
+    const clock = parseRentalClock(match[4], match[5], match[6])
+    points.push({
+      index,
+      month,
+      day: Number.parseInt(match[2]!, 10),
+      year: match[3] ? Number.parseInt(match[3], 10) : undefined,
+      ...clock,
+    })
+  }
+  return points.sort((a, b) => a.index - b.index)
+}
+
+/** Parse pickup and return from one staff reply, including `17 Dec 2026, 10PM`. */
+export function parseNaturalRentalWindow(
+  textValue: string,
+  now: Date,
+  timeZone: string,
+): { startsAt?: string; endsAt?: string } {
+  const points = collectRentalPoints(textValue)
+  if (!points.length) return {}
+  const localYear = Number.parseInt(getZonedYmd(now, timeZone).slice(0, 4), 10)
+  const start = points[0]!
+  const startIso = wallTimeIso(start.year ?? localYear, start.month, start.day, start.hours, start.minutes, timeZone)
+  if (points.length === 1) return { startsAt: startIso }
+  const end = points[1]!
+  const hours = end.hasTime ? end.hours : start.hours
+  const minutes = end.hasTime ? end.minutes : start.minutes
+  return {
+    startsAt: startIso,
+    endsAt: wallTimeIso(end.year ?? start.year ?? localYear, end.month, end.day, hours, minutes, timeZone),
+  }
+}
+
 export function customerSearchTerm(
   draft: ContractAssistantDraft,
   latestUserText: string,
 ): string | undefined {
-  const fromDraft = text(draft.customerPhone) || text(draft.customerName) || text(draft.companyName)
+  const fromDraft =
+    text(draft.customerNumber) ||
+    sanitizeCustomerPhone(draft.customerPhone) ||
+    text(draft.customerName) ||
+    text(draft.companyName)
   if (fromDraft) return fromDraft
   const query = latestUserText.trim()
   if (query.length < 2) return undefined

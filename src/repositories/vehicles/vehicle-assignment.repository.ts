@@ -30,10 +30,18 @@ export type VehicleAssignmentRecord = {
   fuelOut?: number
   fuelIn?: number
   inspectionNotes?: string
+  condition?: string
   damageNotes?: string
   handoverAt?: Date
   returnAt?: Date
   approvedBy?: string
+  dailyRate?: string
+  rateAmount?: string
+  ratePeriod?: string
+  rentalPeriod?: string
+  rentalAmount?: string
+  currency?: string
+  replacementId?: string
 }
 
 type PersistableAssignment = {
@@ -59,10 +67,18 @@ type PersistableAssignment = {
   fuelOut?: number
   fuelIn?: number
   inspectionNotes?: string
+  condition?: string
   damageNotes?: string
   handoverAt?: Date
   returnAt?: Date
   approvedBy?: { toString(): string }
+  dailyRate?: string
+  rateAmount?: string
+  ratePeriod?: string
+  rentalPeriod?: string
+  rentalAmount?: string
+  currency?: string
+  replacementId?: { toString(): string }
 }
 
 async function keepBlockingAssignments(rows: VehicleAssignmentRecord[]): Promise<VehicleAssignmentRecord[]> {
@@ -115,10 +131,18 @@ function toRecord(doc: PersistableAssignment): VehicleAssignmentRecord {
     fuelOut: doc.fuelOut,
     fuelIn: doc.fuelIn,
     inspectionNotes: doc.inspectionNotes,
+    condition: doc.condition,
     damageNotes: doc.damageNotes,
     handoverAt: doc.handoverAt,
     returnAt: doc.returnAt,
     approvedBy: doc.approvedBy?.toString(),
+    dailyRate: doc.dailyRate,
+    rateAmount: doc.rateAmount,
+    ratePeriod: doc.ratePeriod,
+    rentalPeriod: doc.rentalPeriod,
+    rentalAmount: doc.rentalAmount,
+    currency: doc.currency,
+    replacementId: doc.replacementId?.toString(),
   }
 }
 
@@ -227,8 +251,16 @@ export async function insertVehicleAssignment(input: {
   kmOut?: number
   fuelOut?: number
   inspectionNotes?: string
+  condition?: string
   handoverAt?: Date
   approvedBy?: string
+  dailyRate?: string
+  rateAmount?: string
+  ratePeriod?: string
+  rentalPeriod?: string
+  rentalAmount?: string
+  currency?: string
+  replacementId?: string
 }): Promise<VehicleAssignmentRecord> {
   try {
     const doc = await VehicleAssignment.create({
@@ -248,13 +280,59 @@ export async function insertVehicleAssignment(input: {
       kmOut: input.kmOut,
       fuelOut: input.fuelOut,
       inspectionNotes: input.inspectionNotes,
+      condition: input.condition,
       handoverAt: input.handoverAt ?? input.startsAt,
       approvedBy: input.approvedBy ? toObjectId(input.approvedBy) : undefined,
+      dailyRate: input.dailyRate,
+      rateAmount: input.rateAmount ?? input.dailyRate,
+      ratePeriod: input.ratePeriod,
+      rentalPeriod: input.rentalPeriod ?? input.ratePeriod,
+      rentalAmount: input.rentalAmount,
+      currency: input.currency,
+      replacementId: input.replacementId ? toObjectId(input.replacementId) : undefined,
     })
     return toRecord(doc)
   } catch (error) {
     rethrowDatabaseError(error, 'The assignment could not be saved.')
   }
+}
+
+/** Writes assignment pricing once. Existing snapshot rates stay frozen. */
+export async function updateAssignmentSnapshot(input: {
+  assignmentId: string
+  organizationId: string
+  patch: {
+    dailyRate?: string
+    rateAmount?: string
+    ratePeriod?: string
+    rentalPeriod?: string
+    rentalAmount?: string
+    currency?: string
+    replacementId?: string
+  }
+  overwriteRate?: boolean
+}): Promise<VehicleAssignmentRecord | null> {
+  const id = toObjectId(input.assignmentId)
+  const organizationId = toObjectId(input.organizationId)
+  if (!id || !organizationId) return null
+  const current = await VehicleAssignment.findOne({ _id: id, organizationId }).lean()
+  if (!current) return null
+  const set: Record<string, unknown> = {}
+  const freezeRate = !input.overwriteRate && Boolean(current.dailyRate || current.rateAmount)
+  if (!freezeRate) {
+    if (input.patch.dailyRate) set.dailyRate = input.patch.dailyRate
+    if (input.patch.rateAmount || input.patch.dailyRate) set.rateAmount = input.patch.rateAmount ?? input.patch.dailyRate
+    if (input.patch.ratePeriod) set.ratePeriod = input.patch.ratePeriod
+    if (input.patch.rentalPeriod || input.patch.ratePeriod) {
+      set.rentalPeriod = input.patch.rentalPeriod ?? input.patch.ratePeriod
+    }
+  }
+  if (input.patch.rentalAmount) set.rentalAmount = input.patch.rentalAmount
+  if (input.patch.currency) set.currency = input.patch.currency
+  if (input.patch.replacementId) set.replacementId = toObjectId(input.patch.replacementId)
+  if (Object.keys(set).length === 0) return toRecord(current as PersistableAssignment)
+  const doc = await VehicleAssignment.findOneAndUpdate({ _id: id, organizationId }, { $set: set }, { new: true }).lean()
+  return doc ? toRecord(doc as PersistableAssignment) : null
 }
 
 export async function updateAssignmentCustody(input: {
@@ -266,6 +344,7 @@ export async function updateAssignmentCustody(input: {
     fuelOut?: number
     fuelIn?: number
     inspectionNotes?: string
+    condition?: string
     damageNotes?: string
     handoverAt?: Date
     returnAt?: Date
@@ -276,12 +355,15 @@ export async function updateAssignmentCustody(input: {
   const id = toObjectId(input.assignmentId)
   const organizationId = toObjectId(input.organizationId)
   if (!id || !organizationId) return null
+  const patch = Object.fromEntries(
+    Object.entries(input.patch).filter(([, value]) => value !== undefined),
+  ) as typeof input.patch
   const doc = await VehicleAssignment.findOneAndUpdate(
     { _id: id, organizationId },
     {
       $set: {
-        ...input.patch,
-        ...(input.patch.approvedBy ? { approvedBy: toObjectId(input.patch.approvedBy) } : {}),
+        ...patch,
+        ...(patch.approvedBy ? { approvedBy: toObjectId(patch.approvedBy) } : {}),
       },
     },
     { new: true },

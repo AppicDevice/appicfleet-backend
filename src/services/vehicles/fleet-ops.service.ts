@@ -789,7 +789,14 @@ export async function getFleetCalendar(
   const timezone = resolveFleetTimezone(filteredBranch?.timezone ?? FLEET_DEFAULT_TIMEZONE)
 
   const { VehicleAssignment } = await import('../../models/vehicle-assignment.model.js')
-  const { Contract } = await import('../../models/contract.model.js')
+  const { Contract, ContractReplacement } = await import('../../models/contract.model.js')
+  const {
+    assignmentCalendarStatus,
+    assignmentWasReplaced,
+    matchReplacementForAssignment,
+    resolveAssignmentCalendarPricing,
+  } = await import('../contracts/assignment-snapshot.js')
+  const { originalHandoverFromDetails } = await import('../contracts/assignment-handover.js')
   const { WorkOrder } = await import('../../models/procurement.model.js')
   const { CONTRACT_STATUSES, ASSIGNMENT_TYPES } = await import('../../constants/contracts.js')
   const { WORK_ORDER_STATUSES } = await import('../../constants/procurement.js')
@@ -897,6 +904,41 @@ export async function getFleetCalendar(
       contractById.set(contract._id.toString(), contract)
     }
   }
+  const replacementContractIds = [...contractById.keys()]
+  const replacementRows =
+    replacementContractIds.length === 0
+      ? []
+      : await ContractReplacement.find({
+          contractId: { $in: replacementContractIds.map((id) => oid(id)).filter(Boolean) },
+        })
+          .select({
+            _id: 1,
+            contractId: 1,
+            previousAssignmentId: 1,
+            replacementAssignmentId: 1,
+            billingSnapshot: 1,
+          })
+          .lean()
+  const replacementsByContract = new Map<string, Array<{
+    id: string
+    previousAssignmentId?: string
+    replacementAssignmentId?: string
+    billingSnapshot?: Record<string, unknown>
+  }>>()
+  for (const row of replacementRows) {
+    const contractId = String(row.contractId)
+    const list = replacementsByContract.get(contractId) ?? []
+    list.push({
+      id: String(row._id),
+      previousAssignmentId: row.previousAssignmentId ? String(row.previousAssignmentId) : undefined,
+      replacementAssignmentId: row.replacementAssignmentId ? String(row.replacementAssignmentId) : undefined,
+      billingSnapshot:
+        row.billingSnapshot && typeof row.billingSnapshot === 'object'
+          ? (row.billingSnapshot as Record<string, unknown>)
+          : undefined,
+    })
+    replacementsByContract.set(contractId, list)
+  }
 
   type CalendarEvent = {
     id: string
@@ -925,6 +967,13 @@ export async function getFleetCalendar(
     totalAmount?: string
     currency?: string
     assignmentType?: string
+    assignmentStatus?: string
+    assignmentId?: string
+    replacementId?: string
+    kmOut?: number
+    kmIn?: number
+    fuelOut?: number
+    fuelIn?: number
     overdue?: boolean
     title: string
   }
@@ -993,8 +1042,9 @@ export async function getFleetCalendar(
       ratePeriod,
       rentalPeriod: ratePeriod,
       totalAmount:
-        detailString(details, 'grandTotal') ||
-        detailString(details, 'totalAmount') ||
+        detailString(details, 'amountOverride') ||
+        detailString(details, 'rentalAmount') ||
+        detailString(details, 'netAmount') ||
         undefined,
       currency: detailString(details, 'currency') || 'AED',
     }
@@ -1031,42 +1081,95 @@ export async function getFleetCalendar(
     const vehicle = vehicleLabel(vehicleId)
     const status = contract ? String(contract.status) : String(assignment.status)
     const assignmentType = String(assignment.assignmentType ?? '')
+    const assignmentId = assignment._id.toString()
+    const replacements = contractId ? replacementsByContract.get(contractId) ?? [] : []
+    const replacement = matchReplacementForAssignment(assignmentId, replacements)
+    const currentlyOpen =
+      String(assignment.status) === 'ACTIVE' && Boolean(contract && contractIsOpenRental(status))
     const customerName =
       contract?.customerSnapshot?.displayName ||
       contract?.customerSnapshot?.companyName ||
       detailString(contract?.details, 'custName') ||
       undefined
     const endsAt = calendarEventEnd({
-      status: contract && String(assignment.status) === 'ACTIVE' ? status : 'COMPLETED',
+      status: currentlyOpen ? status : 'COMPLETED',
       endsAt: assignment.endsAt as Date,
       now,
       viewTo: to,
     })
     const overdue =
-      String(assignment.status) === 'ACTIVE' &&
-      Boolean(contract && contractIsOpenRental(status)) &&
-      (assignment.endsAt as Date).getTime() < now.getTime()
+      currentlyOpen && (assignment.endsAt as Date).getTime() < now.getTime()
     const titleParts = [vehicle.vehicleName]
     if (customerName) titleParts.push(customerName)
     if (assignmentType === ASSIGNMENT_TYPES.REPLACEMENT) titleParts.push('Replacement')
     if (assignmentType === ASSIGNMENT_TYPES.RESTORATION) titleParts.push('Restored')
     if (assignmentType === ASSIGNMENT_TYPES.HOLD) titleParts.push('Hold')
+    if (String(assignment.status) === 'RELEASED') titleParts.push('Released')
     if (overdue) titleParts.push('Overdue')
+    const pricing = resolveAssignmentCalendarPricing({
+      assignmentId,
+      assignment: {
+        status: String(assignment.status),
+        assignmentType,
+        dailyRate: assignment.dailyRate ? String(assignment.dailyRate) : undefined,
+        rateAmount: assignment.rateAmount ? String(assignment.rateAmount) : undefined,
+        ratePeriod: assignment.ratePeriod ? String(assignment.ratePeriod) : undefined,
+        rentalPeriod: assignment.rentalPeriod ? String(assignment.rentalPeriod) : undefined,
+        rentalAmount: assignment.rentalAmount ? String(assignment.rentalAmount) : undefined,
+        currency: assignment.currency ? String(assignment.currency) : undefined,
+        replacementId: assignment.replacementId ? String(assignment.replacementId) : undefined,
+      },
+      replacement,
+      contractDetails: (contract?.details ?? undefined) as Record<string, unknown> | undefined,
+      allowLiveContractPricing:
+        currentlyOpen &&
+        !assignmentWasReplaced(assignmentId, replacements) &&
+        String(assignment.status) === 'ACTIVE',
+    })
+    const assignmentStatus = assignmentCalendarStatus({
+      assignmentStatus: String(assignment.status),
+      contractStatus: status,
+    })
     events.push({
-      id: `assignment-${assignment._id.toString()}`,
-      kind: contract ? eventKindForContract(status) : 'in_use',
+      id: `assignment-${assignmentId}`,
+      kind: contract
+        ? String(assignment.status) === 'ACTIVE'
+          ? eventKindForContract(status)
+          : 'in_use'
+        : 'in_use',
       vehicleId,
       ...vehicle,
       startsAt: (assignment.startsAt as Date).toISOString(),
       endsAt: endsAt.toISOString(),
       contractId,
       contractNumber: contract ? String(contract.contractNumber ?? '') : undefined,
-      contractStatus: contract ? status.toLowerCase() : String(assignment.status).toLowerCase(),
+      contractStatus: assignmentStatus,
       customerId: contract?.customerId ? String(contract.customerId) : undefined,
       customerName,
       driverName: contract?.driverName || undefined,
-      ...contractPricing(contract?.details),
+      ...pricing,
       assignmentType: assignmentType ? assignmentType.toLowerCase() : undefined,
+      assignmentStatus: String(assignment.status).toLowerCase(),
+      assignmentId,
+      replacementId: assignment.replacementId
+        ? String(assignment.replacementId)
+        : replacement?.id,
+      kmOut:
+        typeof assignment.kmOut === 'number'
+          ? assignment.kmOut
+          : assignmentType === ASSIGNMENT_TYPES.CONTRACT && !assignment.sourceAssignmentId
+            ? originalHandoverFromDetails((contract?.details ?? undefined) as Record<string, unknown> | undefined)
+                .kmOut
+            : undefined,
+      kmIn: typeof assignment.kmIn === 'number' ? assignment.kmIn : undefined,
+      fuelOut:
+        typeof assignment.fuelOut === 'number'
+          ? assignment.fuelOut
+          : assignmentType === ASSIGNMENT_TYPES.CONTRACT && !assignment.sourceAssignmentId
+            ? originalHandoverFromDetails((contract?.details ?? undefined) as Record<string, unknown> | undefined)
+                .fuelOut
+            : undefined,
+      fuelIn: typeof assignment.fuelIn === 'number' ? assignment.fuelIn : undefined,
       overdue,
       title: titleParts.join(' · '),
     })

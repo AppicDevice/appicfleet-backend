@@ -818,6 +818,8 @@ export async function updateRentalChargeAmounts(
     rateType: string
     periodStart: Date
     periodEnd: Date
+    taxRatePercent?: string
+    taxAmount?: string
   },
 ) {
   const id = toObjectId(chargeId)
@@ -832,6 +834,8 @@ export async function updateRentalChargeAmounts(
         rateType: input.rateType,
         periodStart: input.periodStart,
         periodEnd: input.periodEnd,
+        ...(input.taxRatePercent != null ? { taxRatePercent: input.taxRatePercent } : {}),
+        ...(input.taxAmount != null ? { taxAmount: input.taxAmount } : {}),
       },
     },
     { new: true },
@@ -850,6 +854,7 @@ export async function insertAmendment(input: {
   reason: string
   effectiveAt: Date
   createdBy: string
+  idempotencyKey?: string
 }) {
   return ContractPricingAmendment.create({
     ...input,
@@ -857,7 +862,14 @@ export async function insertAmendment(input: {
     organizationId: toObjectId(input.organizationId),
     previousChargeId: toObjectId(input.previousChargeId),
     createdBy: toObjectId(input.createdBy),
+    ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
   })
+}
+
+export async function findAmendmentByIdempotency(contractId: string, idempotencyKey: string) {
+  const id = toObjectId(contractId)
+  if (!id || !idempotencyKey.trim()) return null
+  return ContractPricingAmendment.findOne({ contractId: id, idempotencyKey: idempotencyKey.trim() }).lean()
 }
 
 export async function listAmendments(contractId: string) {
@@ -886,6 +898,7 @@ export async function insertExtension(input: {
   renewalConsent: boolean
   renewalConsentBy: string
   createdBy: string
+  idempotencyKey?: string
 }) {
   return ContractExtension.create({
     contractId: toObjectId(input.contractId),
@@ -901,7 +914,14 @@ export async function insertExtension(input: {
     renewalConsent: input.renewalConsent,
     renewalConsentBy: toObjectId(input.renewalConsentBy),
     createdBy: toObjectId(input.createdBy),
+    ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
   })
+}
+
+export async function findExtensionByIdempotency(contractId: string, idempotencyKey: string) {
+  const id = toObjectId(contractId)
+  if (!id || !idempotencyKey.trim()) return null
+  return ContractExtension.findOne({ contractId: id, idempotencyKey: idempotencyKey.trim() }).lean()
 }
 
 export async function listExtensions(contractId: string) {
@@ -915,6 +935,12 @@ export async function findReplacementAt(contractId: string, occurredAt: Date, re
   const vehicleId = toObjectId(replacementVehicleId)
   if (!id || !vehicleId) return null
   return ContractReplacement.findOne({ contractId: id, occurredAt, replacementVehicleId: vehicleId }).lean()
+}
+
+export async function findReplacementByIdempotency(contractId: string, idempotencyKey: string) {
+  const id = toObjectId(contractId)
+  if (!id || !idempotencyKey.trim()) return null
+  return ContractReplacement.findOne({ contractId: id, idempotencyKey: idempotencyKey.trim() }).lean()
 }
 
 export async function insertReplacement(input: {
@@ -948,6 +974,7 @@ export async function insertReplacement(input: {
   holdAssignmentId?: string
   requestedBy: string
   approvedBy: string
+  idempotencyKey?: string
 }) {
   return ContractReplacement.create({
     contractId: toObjectId(input.contractId),
@@ -980,6 +1007,7 @@ export async function insertReplacement(input: {
     holdAssignmentId: input.holdAssignmentId ? toObjectId(input.holdAssignmentId) : undefined,
     requestedBy: toObjectId(input.requestedBy),
     approvedBy: toObjectId(input.approvedBy),
+    ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
   })
 }
 
@@ -1215,6 +1243,66 @@ export async function contractIdForKey(organizationId: string, key: string): Pro
   if (!orgId) return undefined
   const doc = await ContractIdempotency.findOne({ organizationId: orgId, key }).lean()
   return doc?.contractId?.toString()
+}
+
+const AMENDMENT_KEY_STALE_MS = 3 * 60 * 1000
+
+export async function claimAmendmentKey(input: {
+  organizationId: string
+  key: string
+  requestHash: string
+  operation: string
+  contractId: string
+}): Promise<'claimed' | 'completed' | 'busy' | 'mismatch'> {
+  const orgId = toObjectId(input.organizationId)
+  const contractId = toObjectId(input.contractId)
+  if (!orgId || !contractId) return 'busy'
+  try {
+    await ContractIdempotency.create({
+      organizationId: orgId,
+      key: input.key,
+      requestHash: input.requestHash,
+      contractId,
+      status: 'pending',
+      operation: input.operation,
+    })
+    return 'claimed'
+  } catch (error) {
+    const code = (error as { code?: number }).code
+    if (code !== 11000) throw error
+    const existing = await ContractIdempotency.findOne({ organizationId: orgId, key: input.key }).lean()
+    if (!existing) return 'busy'
+    if (existing.requestHash !== input.requestHash) return 'mismatch'
+    if (existing.status === 'completed') return 'completed'
+    const createdAt = existing.createdAt instanceof Date ? existing.createdAt.getTime() : 0
+    if (createdAt && Date.now() - createdAt > AMENDMENT_KEY_STALE_MS) {
+      await ContractIdempotency.deleteOne({ organizationId: orgId, key: input.key, status: 'pending' })
+      return claimAmendmentKey(input)
+    }
+    return 'busy'
+  }
+}
+
+export async function findAmendmentKey(organizationId: string, key: string) {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return null
+  return ContractIdempotency.findOne({ organizationId: orgId, key }).lean()
+}
+
+export async function completeAmendmentKey(organizationId: string, key: string, contractId: string) {
+  const orgId = toObjectId(organizationId)
+  const id = toObjectId(contractId)
+  if (!orgId || !id) return
+  await ContractIdempotency.updateOne(
+    { organizationId: orgId, key },
+    { $set: { status: 'completed', contractId: id } },
+  )
+}
+
+export async function releaseAmendmentKey(organizationId: string, key: string) {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return
+  await ContractIdempotency.deleteOne({ organizationId: orgId, key, status: 'pending' })
 }
 
 /** D040 — update independent closure dimensions without forcing contract.status. */

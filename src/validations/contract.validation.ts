@@ -145,6 +145,7 @@ export const extendContractBodySchema = z
     addVat: z.boolean().optional(),
     /** Amounts already include VAT — extract net for charges, invoice re-applies 5%. */
     amountContainsVat: z.boolean().optional(),
+    idempotencyKey: z.string().trim().min(8).max(80).optional(),
   })
   .superRefine((value, ctx) => {
     if (value.endsAt.getTime() <= value.startsAt.getTime()) {
@@ -163,6 +164,7 @@ export const amendPricingBodySchema = z.object({
   unitAmount: moneySchema,
   reason: z.string().trim().min(3).max(500),
   effectiveAt: instantSchema,
+  idempotencyKey: z.string().trim().min(8).max(80).optional(),
 })
 
 export const replaceVehicleBodySchema = z
@@ -225,6 +227,7 @@ export const replaceVehicleBodySchema = z
     previousVehicleStatus: z
       .enum(['available', 'reserved', 'maintenance', 'inspection', 'out_of_service'])
       .optional(),
+    idempotencyKey: z.string().trim().min(8).max(80).optional(),
   })
   .superRefine((value, ctx) => {
     const newKm = value.newMileageKm ?? value.mileageKm
@@ -480,11 +483,15 @@ const contractAssistantDraftSchema = z.object({
     ])
     .optional(),
   customerId: optionalDraftObjectId,
+  customerNumber: optionalText(40),
   customerName: optionalText(200),
   customerPhone: optionalText(40),
   customerEmail: optionalText(200),
   customerVerified: z.boolean().optional(),
   companyName: optionalText(200),
+  billingAddress: optionalText(300),
+  vatNumber: optionalText(40),
+  creditLimitAmount: optionalText(20),
   vehicleId: optionalDraftObjectId,
   vehiclePlate: optionalText(40),
   vehicleName: optionalText(200),

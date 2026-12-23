@@ -78,6 +78,7 @@ function chargeOf(row: Row) {
     unitAmount: String(row.unitAmount),
     quantityDays: Number(row.quantityDays),
     totalAmount: String(row.totalAmount),
+    taxAmount: row.taxAmount != null ? String(row.taxAmount) : '0.00',
     rateType: toPublicEnum(String(row.rateType)),
     periodStart: iso(row.periodStart),
     periodEnd: iso(row.periodEnd),
@@ -136,6 +137,7 @@ export function toContractDetail(input: {
     mimeType: string
     createdAt: string
   }[]
+  financials?: Record<string, unknown>
 }) {
   const charges = input.charges.map(chargeOf)
   return {
@@ -171,11 +173,19 @@ export function toContractDetail(input: {
       fuelOut: row.fuelOut,
       fuelIn: row.fuelIn,
       inspectionNotes: row.inspectionNotes,
+      condition: row.condition,
       damageNotes: row.damageNotes,
       handoverAt: row.handoverAt?.toISOString(),
       returnAt: row.returnAt?.toISOString(),
       createdBy: row.createdBy,
       approvedBy: row.approvedBy,
+      dailyRate: row.dailyRate,
+      rateAmount: row.rateAmount,
+      ratePeriod: row.ratePeriod,
+      rentalPeriod: row.rentalPeriod,
+      rentalAmount: row.rentalAmount,
+      currency: row.currency,
+      replacementId: row.replacementId,
     })),
     charges,
     billableCharges: selectBillableCharges(charges),
@@ -287,6 +297,7 @@ export function toContractDetail(input: {
       createdAt: damage.createdAt.toISOString(),
     })),
     agreementHistory: input.agreementHistory ?? [],
+    financials: input.financials,
   }
 }
 

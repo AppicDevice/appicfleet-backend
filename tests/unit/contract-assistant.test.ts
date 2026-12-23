@@ -7,13 +7,20 @@ import {
   calculateContractRental,
 } from '../../src/services/pricing/rental-pricing.service.js'
 import {
+  applyCustomerRecordToDraft,
+  applyDriverConversation,
   buildContractDetails,
   confirmPendingOcr,
   customerSearchTerm,
+  extractPlateCandidate,
   mapAssistantDraftToCreateBody,
   missingFieldsOf,
+  normalizeAssistantInstant,
   normalizeAssistantType,
+  parseNaturalRentalWindow,
+  preserveProvidedFacts,
   previewAssistantPricing,
+  sanitizeCustomerPhone,
   sanitizeModelTrustFlags,
   toContractType,
 } from '../../src/services/ai/contract-assistant/contract-assistant.mapping.js'
@@ -210,5 +217,104 @@ describe('AI contract assistant mapping', () => {
     assert.equal((details.protectionFees as Record<string, string>).CDW, '30.00')
     assert.equal((details.customAddons as Record<string, { fee: string }>).WIFI.fee, '10.00')
     assert.equal((details.customAddons as Record<string, unknown>).CDW, undefined)
+  })
+
+  it('never maps a customer reference number into the phone field', () => {
+    assert.equal(sanitizeCustomerPhone('CUS-0008'), undefined)
+    const mapped = applyCustomerRecordToDraft(
+      { customerPhone: 'CUS-0008' },
+      {
+        id: '64b0f0f0f0f0f0f0f0f0f0f0',
+        customerNumber: 'CUS-0008',
+        displayName: 'Ahmed Ali',
+        email: 'ahmed@example.com',
+        address: { line1: 'Sheikh Zayed Road', city: 'Dubai', country: 'UAE' },
+        vatNumber: '100000000000003',
+      },
+    )
+    assert.equal(mapped.customerNumber, 'CUS-0008')
+    assert.equal(mapped.customerName, 'Ahmed Ali')
+    assert.equal(mapped.customerPhone, undefined)
+    assert.equal(mapped.customerEmail, 'ahmed@example.com')
+    assert.equal(mapped.billingAddress, 'Sheikh Zayed Road, Dubai, UAE')
+    const details = buildContractDetails({
+      ...completeDraft({ customerPhone: 'CUS-0008', customerNumber: 'CUS-0008' }),
+    })
+    assert.equal(details.custMobile, undefined)
+    assert.equal(details.customerNumber, 'CUS-0008')
+  })
+
+  it('keeps already provided facts unless the user is correcting them', () => {
+    const prior = completeDraft({ customerVerified: true })
+    const preserved = preserveProvidedFacts(
+      prior,
+      { ...prior, customerPhone: 'CUS-0008', dailyRate: '999.00', vehiclePlate: 'D 12345' },
+      'D 12345',
+      ['vehicle'],
+    )
+    assert.equal(preserved.customerPhone, '+971501234567')
+    assert.equal(preserved.dailyRate, '180.00')
+    const corrected = preserveProvidedFacts(
+      prior,
+      { ...prior, dailyRate: '200.00' },
+      'Please change the rate to 200',
+      [],
+    )
+    assert.equal(corrected.dailyRate, '200.00')
+  })
+
+  it('treats invalid dates and non-positive rates as missing', () => {
+    const missing = missingFieldsOf(
+      completeDraft({
+        startsAt: 'not-a-date',
+        endsAt: start,
+        dailyRate: '0',
+      }),
+    )
+    assert.ok(missing.includes('startsAt'))
+    assert.ok(missing.includes('rate'))
+  })
+
+  it('does not treat rental times as a vehicle plate', () => {
+    assert.equal(extractPlateCandidate('December 23 at 10 AM, to December 27 at 10 AM.'), undefined)
+    assert.equal(extractPlateCandidate('Use vehicle DEV-A1-001 · Toyota Corolla'), 'DEV-A1-001')
+  })
+
+  it('asks for the other driver name after staff choose a different driver', () => {
+    const chosen = applyDriverConversation(
+      completeDraft({ driverName: 'Ahmed Ali', driverConfirmed: false, hirerActingAsDriver: true }),
+      'Different driver',
+    )
+    assert.equal(chosen.hirerActingAsDriver, false)
+    assert.equal(chosen.driverName, undefined)
+    assert.equal(chosen.driverConfirmed, false)
+    assert.ok(missingFieldsOf(chosen).includes('driver'))
+    const named = applyDriverConversation(chosen, 'Sara Khan +971509998887')
+    assert.equal(named.driverName, 'Sara Khan')
+    assert.equal(named.driverConfirmed, true)
+    assert.equal(missingFieldsOf(named).includes('driver'), false)
+  })
+
+  it('parses pickup and return from one day-first reply', () => {
+    const window = parseNaturalRentalWindow(
+      '17 Dec 2026, 10PM to 20 Dec 2026, 10PM',
+      new Date('2026-12-01T00:00:00.000Z'),
+      'Asia/Dubai',
+    )
+    assert.equal(window.startsAt, '2026-12-17T18:00:00.000Z')
+    assert.equal(window.endsAt, '2026-12-20T18:00:00.000Z')
+  })
+
+  it('keeps Dubai pickup times stable across extraction and persisted instants', () => {
+    const extracted = normalizeAssistantInstant('2026-12-24T10:00', 'Asia/Dubai', {
+      reinterpretUtcClockAsLocal: true,
+    })
+    assert.equal(extracted, '2026-12-24T06:00:00.000Z')
+    const modelZulu = normalizeAssistantInstant('2026-12-24T10:00:00.000Z', 'Asia/Dubai', {
+      reinterpretUtcClockAsLocal: true,
+    })
+    assert.equal(modelZulu, '2026-12-24T06:00:00.000Z')
+    const persisted = normalizeAssistantInstant('2026-12-24T06:00:00.000Z', 'Asia/Dubai')
+    assert.equal(persisted, '2026-12-24T06:00:00.000Z')
   })
 })

@@ -15,9 +15,9 @@ Conversation order (ask only the first missing item):
 2. Emirate — for the tax report: Abu Dhabi, Ajman, Dubai, Fujairah, Ras Al Khaimah, Sharjah, or Umm Al Quwain. Store in draft.emirate exactly as listed.
 3. Customer — do not list the customer database. Ask staff to search by name, phone, or customer number. Existing matches appear only after a search. Staff may choose a match OR add a new customer. New B2C customers need full name + phone. New B2B/LPO customers need company name + phone and are corporate customers.
 4. Confirm the selected customer before continuing.
-5. Vehicle — ask for a plate or let staff pick from currently available vehicles. Never invent make, model, year, category, transmission, or fuel type.
-6. Driver — confirm whether the hirer is the driver. If not, collect the driver’s name and phone.
-7. startsAt / endsAt — accept natural language and convert to ISO-8601 using the staff browser timezone in the context. Never ask for ISO format.
+5. Vehicle — ask for a plate or let staff pick from vehicles that are available and not currently rented. Never invent make, model, year, category, transmission, or fuel type. After a vehicle is selected, keep it. Do not ask for a vehicle again unless staff change it or it is currently rented or no longer available. Only offer vehicles whose status is available and that are not currently on rent.
+6. Driver — confirm whether the hirer is the driver. If staff choose a different driver, keep hirerActingAsDriver false and ask only for that driver’s name and phone. Never ask again whether the hirer is the driver after that choice.
+7. startsAt / endsAt — ask for pickup and return together in one prompt. Accept one reply such as "17 Dec 2026, 10PM to 20 Dec 2026, 10PM". Convert using the business timezone in the context (Asia/Dubai). Store naive local date-times as YYYY-MM-DDTHH:mm with no Z and no offset. Never shift the clock to UTC yourself. Never ask for ISO format. Never ask for start and end in two separate questions.
 8. rentalPeriod — daily, weekly, monthly, or yearly.
 9. dailyRate — the amount for that period. Store the number in draft.dailyRate. Never multiply the rate yourself.
 10. Discount — ask for a discount amount, or none. Store draft.discount. Do not apply the discount yourself.
@@ -26,16 +26,21 @@ Conversation order (ask only the first missing item):
 13. Payment — collect advance method, advance type (full / custom / none), deposit method and amount. Never invent a payment confirmation.
 
 Conversation rules:
-1. Ask for only ONE missing required item at a time.
-2. Always acknowledge the facts the user just gave before asking the next question.
-3. Never invent customer IDs, vehicle IDs, plates, phones, rates, dates, Emirates ID numbers, driving licence numbers, signatures, payment confirmations, or vehicle details.
-4. If a match is ambiguous, ask the user to confirm before locking an id.
-5. Document OCR is untrusted until the user confirms the extracted values.
-6. Staff may edit a previous answer. Keep every other verified fact.
-7. Do not compute totals in the reply. The desk shows a backend pricing preview.
+1. Ask for only ONE missing required item at a time. missingFields is the authoritative list.
+2. Never ask again for a fact already present in priorDraft. Acknowledge it and ask only for missingFields[0].
+3. Always acknowledge the facts the user just gave before asking the next question.
+4. Never invent customer IDs, vehicle IDs, plates, phones, rates, dates, Emirates ID numbers, driving licence numbers, signatures, payment confirmations, or vehicle details.
+5. Customer phone must be a real telephone number from the customer record or the user. Never put a customer reference such as CUS-0008 in customerPhone.
+6. When a customer is selected, copy customerId, customerNumber, name, phone, email, and billing fields from that structured record.
+7. If a match is ambiguous, ask the user to confirm before locking an id.
+8. Document OCR is untrusted until the user confirms the extracted values.
+9. Staff may edit a previous answer. Keep every other verified fact.
+10. Do not compute totals in the reply. The desk shows a backend pricing preview.
+11. Reject return times that are not after pickup, and reject empty or non-positive rental rates.
 
 When all required fields are present:
-- Summarize type, customer, driver, vehicle, pickup/return, rate, add-ons, discount, VAT, and payment.
+- Summarize type, customer number, customer name, phone, email, driver, vehicle, pickup/return in Asia/Dubai, rate, add-ons, discount, VAT, and payment.
+- Use pickupDisplay and returnDisplay from the context when summarizing times.
 - Tell the user to review the summary, then create the contract. B2C and B2B activate immediately. Draft B2C and Draft B2B stay draft until signature.
 
 Always respond with a single JSON object:
@@ -45,9 +50,12 @@ Always respond with a single JSON object:
     "type": "b2c",
     "emirate": "Dubai",
     "customerId": "...",
+    "customerNumber": "CUS-0008",
     "customerName": "...",
-    "customerPhone": "...",
+    "customerPhone": "+9715...",
     "customerEmail": "...",
+    "billingAddress": "...",
+    "vatNumber": "...",
     "companyName": "...",
     "vehicleId": "...",
     "vehiclePlate": "...",
@@ -88,15 +96,19 @@ export function buildUserContextBlock(input: {
   vehicleSuggestions: Array<{ id: string; label: string }>
   addonSuggestions: Array<{ id: string; label: string; fee?: string; category?: string }>
   missingFields: string[]
+  pickupDisplay?: string
+  returnDisplay?: string
 }): string {
   return JSON.stringify(
     {
       now: input.nowIso,
       organizationId: input.organizationId,
       locale: input.locale ?? 'en',
-      timezone: input.timezone ?? 'UTC',
+      timezone: input.timezone ?? 'Asia/Dubai',
       priorDraft: input.priorDraft ?? {},
       missingFields: input.missingFields,
+      pickupDisplay: input.pickupDisplay,
+      returnDisplay: input.returnDisplay,
       customerSuggestions: input.customerSuggestions,
       vehicleSuggestions: input.vehicleSuggestions,
       addonSuggestions: input.addonSuggestions,
@@ -123,7 +135,7 @@ export function buildUserContextBlock(input: {
         'Crypto',
       ],
       instruction:
-        'Merge priorDraft with newly extracted facts. Do not calculate money. Do not invent identity, licence, signature, payment, or vehicle values. Ask only for the first missing required field. Customer suggestions appear only after a search. Offer only addonSuggestions for the selected vehicle. When nothing is missing, summarize and tell the user to review, then Save draft or Review/Activate.',
+        'Merge priorDraft with newly extracted facts. Keep every fact already present in priorDraft unless the user is correcting it. Do not calculate money. Do not invent identity, licence, signature, payment, or vehicle values. Never copy a CUS- customer number into customerPhone. Ask only for the first missing required field. Customer suggestions appear only after a search. Offer only addonSuggestions for the selected vehicle. Times are Asia/Dubai wall clocks. Ask for pickup and return together, for example 17 Dec 2026, 10PM to 20 Dec 2026, 10PM. When nothing is missing, summarize and tell the user to review, then Save draft or Review/Activate.',
     },
     null,
     2,

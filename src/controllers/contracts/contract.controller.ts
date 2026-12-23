@@ -41,6 +41,7 @@ import {
 } from '../../services/contracts/contract.service.js'
 import { downloadAgreementHistoryPdf } from '../../services/contracts/contract-agreement-history.service.js'
 import { reconcileContractRentalInvoices } from '../../services/finance/rental-invoice-reconciliation.service.js'
+import { reconcileContractFinancialReport } from '../../services/contracts/contract-financial-summary.service.js'
 import {
   createContractDamage,
   downloadContractDamageImage,
@@ -266,6 +267,12 @@ export const getContractPricingReconciliationHandler = asyncHandler(async (req, 
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
   const report = await reconcileContractRentalInvoices(requireAccess(req), params.id)
   sendSuccess(res, 'Rental invoice reconciliation loaded.', report)
+})
+
+export const getContractFinancialReconciliationHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  const report = await reconcileContractFinancialReport(requireAccess(req), params.id)
+  sendSuccess(res, 'Contract financial reconciliation loaded.', report)
 })
 
 export const updateContractHandler = asyncHandler(async (req, res) => {

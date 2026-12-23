@@ -211,10 +211,20 @@ export interface IVehicleAssignment {
   fuelOut?: number
   fuelIn?: number
   inspectionNotes?: string
+  condition?: string
   damageNotes?: string
   handoverAt?: Date
   returnAt?: Date
   approvedBy?: Types.ObjectId
+  /** Period rate frozen when this assignment started. Later contract edits do not change it. */
+  dailyRate?: string
+  rateAmount?: string
+  ratePeriod?: string
+  rentalPeriod?: string
+  /** Rental allocated to this assignment window, not the latest contract grand total. */
+  rentalAmount?: string
+  currency?: string
+  replacementId?: Types.ObjectId
 }
 
 export interface IVehicleLock {

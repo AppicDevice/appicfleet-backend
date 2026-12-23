@@ -40,6 +40,9 @@ import {
   isContractCreateCancelled,
   markContractCreateCancelled,
   findExtensionWindow,
+  findExtensionByIdempotency,
+  findReplacementByIdempotency,
+  findAmendmentByIdempotency,
   findChargeBySource,
   findHandover,
   findReplacementAt,
@@ -100,6 +103,7 @@ import {
   releaseVehicleAssignment,
   suspendVehicleAssignment,
   updateAssignmentCustody,
+  updateAssignmentSnapshot,
   type VehicleAssignmentRecord,
 } from '../../repositories/vehicles/vehicle-assignment.repository.js'
 import {
@@ -111,7 +115,16 @@ import {
 } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
-import { addMoney, isZeroMoney, multiplyMoney, normalizeMoney, percentOfMoney } from '../../utils/money.js'
+import { addMoney, compareMoney, isZeroMoney, multiplyMoney, normalizeMoney, percentOfMoney, subtractMoney } from '../../utils/money.js'
+import {
+  assignmentHandoverInsert,
+  handoverPatchIsEmpty,
+  missingAssignmentHandoverPatch,
+  isOriginalContractAssignment,
+  originalContractAssignment,
+  originalHandoverFromDetails,
+  withOriginalHandoverAliases,
+} from './assignment-handover.js'
 import {
   extensionRentalAmount,
   money as formatMoney,
@@ -123,6 +136,7 @@ import { findOrganizationById } from '../../repositories/organizations/organizat
 import {
   applyCanonicalContractPricing,
   applyProratedRentalFromDetails,
+  applyVatToAmount,
   rentalDurationDays,
   resolveCustomPeriodDays,
   resolveRentalPeriod,
@@ -135,6 +149,11 @@ import {
   type ReplacementBillingMethod,
 } from './replacement-billing.js'
 import { resolvePreviousVehicleStatus } from './replacement-assignment.js'
+import {
+  abortAmendmentIdempotency,
+  beginAmendmentIdempotency,
+  finishAmendmentIdempotency,
+} from './contract-amendment-idempotency.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { BOOKING_STATUSES } from '../../constants/bookings.js'
 import type {
@@ -184,6 +203,10 @@ import {
   requiresCustomerSignatureForActivation,
   selectBillableCharges,
 } from './contract-rules.js'
+import {
+  replacementAssignmentAmounts,
+  snapshotFromContractDetails,
+} from './assignment-snapshot.js'
 import { findBranchesByOrganization } from '../../repositories/branches/branch.repository.js'
 import { toContractDetail, toContractResource, type ContractDetail } from './contract.mapper.js'
 
@@ -684,7 +707,7 @@ async function assertVehicleWindowAvailable(
 }
 
 async function detail(contract: ContractRecord): Promise<ContractDetail> {
-  const [assignments, charges, terms, signatures, extensions, replacements, amendments, handover, vehicleReturn, history, documents, damages, agreementHistory, settlements, liveVehicle] =
+  const [loadedAssignments, charges, terms, signatures, extensions, replacements, amendments, handover, vehicleReturn, history, documents, damages, agreementHistory, settlements, liveVehicle] =
     await Promise.all([
       listAssignmentsForContract(contract.id, contract.organizationId),
       listCharges(contract.id),
@@ -704,12 +727,40 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
         ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
         : Promise.resolve(null),
     ])
+  const assignments = await persistOriginalAssignmentHandover(
+    contract,
+    loadedAssignments,
+    handover
+      ? {
+          mileageKm: Number(handover.mileageKm),
+          fuelPercent: Number(handover.fuelPercent),
+          occurredAt: handover.occurredAt instanceof Date ? handover.occurredAt : new Date(String(handover.occurredAt)),
+          condition: handover.condition ? String(handover.condition) : undefined,
+          notes: handover.notes ? String(handover.notes) : undefined,
+        }
+      : null,
+  )
   const enriched =
     contract.currentVehicleName || !liveVehicle
       ? contract
       : { ...contract, currentVehicleName: vehicleDisplayName(liveVehicle) }
+  let withTotals = enriched
+  let financialsPayload: Record<string, unknown> | undefined
+  try {
+    const { loadContractFinancials, applyContractFinancialOverlay } = await import(
+      './contract-financial-summary.service.js'
+    )
+    const financials = await loadContractFinancials(enriched)
+    withTotals = applyContractFinancialOverlay(enriched, financials)
+    financialsPayload = {
+      ...financials.summary,
+      reconciliation: financials.reconciliation,
+    }
+  } catch {
+    // Opening a contract must succeed even if finance documents cannot be rolled up.
+  }
   return toContractDetail({
-    contract: enriched,
+    contract: withTotals,
     assignments,
     charges,
     terms,
@@ -731,6 +782,7 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
       mimeType: row.mimeType,
       createdAt: row.createdAt.toISOString(),
     })),
+    financials: financialsPayload,
   })
 }
 
@@ -864,11 +916,65 @@ async function canonicalContractDetails(
   if (!details) return details
   try {
     const applyProratedRental = await loadApplyProratedRental(organizationId)
-    return applyCanonicalContractPricing(details, startsAt, endsAt, applyProratedRental)
+    return withOriginalHandoverAliases(
+      applyCanonicalContractPricing(details, startsAt, endsAt, applyProratedRental),
+    )
   } catch (error) {
-    if (options?.allowIncomplete) return details
+    if (options?.allowIncomplete) return withOriginalHandoverAliases(details)
     throw invalidField('details', error instanceof Error ? error.message : 'Invalid rental pricing.')
   }
+}
+
+function originalHandoverForContract(
+  contract: Pick<ContractRecord, 'details' | 'startsAt' | 'notes'>,
+  extras?: {
+    mileageKm?: number | null
+    fuelPercent?: number | null
+    occurredAt?: Date | string | null
+    condition?: string | null
+    handoverNotes?: string | null
+    vehicleCondition?: string | null
+  },
+) {
+  return originalHandoverFromDetails((contract.details ?? {}) as Record<string, unknown>, {
+    startsAt: contract.startsAt,
+    mileageKm: extras?.mileageKm,
+    fuelPercent: extras?.fuelPercent,
+    occurredAt: extras?.occurredAt,
+    condition: extras?.condition ?? extras?.vehicleCondition,
+    handoverNotes: extras?.handoverNotes,
+  })
+}
+
+async function persistOriginalAssignmentHandover(
+  contract: Pick<ContractRecord, 'id' | 'organizationId' | 'details' | 'startsAt' | 'notes'>,
+  rows: VehicleAssignmentRecord[],
+  officialHandover?: {
+    mileageKm?: number
+    fuelPercent?: number
+    occurredAt?: Date
+    condition?: string
+    notes?: string
+  } | null,
+): Promise<VehicleAssignmentRecord[]> {
+  const original = originalContractAssignment(rows)
+  if (!original || !isOriginalContractAssignment(original)) return rows
+  const handover = originalHandoverForContract(contract, {
+    mileageKm: officialHandover?.mileageKm,
+    fuelPercent: officialHandover?.fuelPercent,
+    occurredAt: officialHandover?.occurredAt,
+    condition: officialHandover?.condition,
+    handoverNotes: officialHandover?.notes,
+  })
+  const patch = missingAssignmentHandoverPatch(original, handover)
+  if (handoverPatchIsEmpty(patch)) return rows
+  const saved = await updateAssignmentCustody({
+    assignmentId: original.id,
+    organizationId: contract.organizationId,
+    patch,
+  })
+  if (!saved) return rows
+  return rows.map((row) => (row.id === saved.id ? saved : row))
 }
 
 function defaultDraftWindow(startsAt?: Date, endsAt?: Date): { startsAt: Date; endsAt: Date } {
@@ -1658,6 +1764,12 @@ async function reassignVehicleAfterRestore(input: {
         contractId: contract.id,
         assignmentType: ASSIGNMENT_TYPES.CONTRACT,
         vehiclePlate: live.plateNumber,
+        ...assignmentHandoverInsert(
+          originalHandoverForContract(contract, { vehicleCondition: live.physicalStatus }),
+        ),
+        ...snapshotFromContractDetails((contract.details ?? {}) as Record<string, unknown>, {
+          currency: contract.currency,
+        }),
       })
       const moved = await transitionVehicleStatus(
         live.id,
@@ -1694,7 +1806,25 @@ async function ensureWindow(
           message: 'That vehicle is no longer available for this period.',
         },
       )
-      return existing
+      let currentAssignment = existing
+      if (!existing.dailyRate && !existing.rentalAmount) {
+        const filled = await updateAssignmentSnapshot({
+          assignmentId: existing.id,
+          organizationId: existing.organizationId,
+          patch: snapshotFromContractDetails((contract.details ?? {}) as Record<string, unknown>, {
+            currency: contract.currency,
+          }),
+        })
+        if (filled) currentAssignment = filled
+      }
+      const original = originalContractAssignment(rows)
+      if (original && original.id === currentAssignment.id) {
+        const filledHandover = (
+          await persistOriginalAssignmentHandover(contract, [currentAssignment])
+        )[0]
+        if (filledHandover) return filledHandover
+      }
+      return currentAssignment
     })
   }
   if (!contract.currentVehicleId) throw invalidField('vehicleId', 'Choose a vehicle before activation.')
@@ -1720,6 +1850,12 @@ async function ensureWindow(
       contractId: contract.id,
       assignmentType: ASSIGNMENT_TYPES.CONTRACT,
       vehiclePlate: current.plateNumber,
+      ...assignmentHandoverInsert(
+        originalHandoverForContract(contract, { vehicleCondition: current.physicalStatus }),
+      ),
+      ...snapshotFromContractDetails((contract.details ?? {}) as Record<string, unknown>, {
+        currency: contract.currency,
+      }),
     })
   })
 }
@@ -2071,21 +2207,99 @@ export async function terminateContract(ctx: AccessContext, id: string, reason: 
   return detail(saved)
 }
 
+async function replayAmendmentFinance(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  meta: RequestMeta,
+  reason: string,
+) {
+  const fresh = (await findContractById(contract.id)) ?? contract
+  try {
+    const { ensureSupplementalInvoiceForContract } = await import('../finance/contract-invoice.service.js')
+    await ensureSupplementalInvoiceForContract(ctx, fresh, meta, { reason })
+  } catch {
+    // Replay still returns the saved contract if invoice repair fails.
+  }
+  return detail(fresh)
+}
+
 export async function extendContract(ctx: AccessContext, id: string, input: ExtendContractBody, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_EXTEND)
   const contract = await loadAccessibleContract(ctx, id)
-  if (contract.status !== CONTRACT_STATUSES.ACTIVE) {
-    throw invalidField('status', 'Only an active contract can be extended.')
-  }
-  const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
-  const open = openAssignment(rows)
-  if (!open) throw conflict('The contract has no open vehicle assignment.')
-  const continuity = extensionContinuity(open.endsAt, input.startsAt, input.endsAt)
-  if (continuity === 'empty') throw invalidField('endsAt', 'The extension must have a positive length.')
-  if (continuity === 'gap') throw invalidField('startsAt', 'The extension must start when the current assignment ends.')
-  if (continuity === 'overlap') throw conflict('The extension overlaps the current assignment.')
-  const existing = await findExtensionWindow(contract.id, input.startsAt)
-  if (existing) return detail(contract)
+  const gate = await beginAmendmentIdempotency({
+    organizationId: contract.organizationId,
+    contractId: contract.id,
+    operation: 'extend',
+    clientKey: input.idempotencyKey,
+    payload: {
+      startsAt: input.startsAt.toISOString(),
+      endsAt: input.endsAt.toISOString(),
+      unitAmount: input.unitAmount,
+      rentalPeriod: input.rentalPeriod ?? '',
+      addVat: Boolean(input.addVat),
+      amountContainsVat: Boolean(input.amountContainsVat),
+    },
+  })
+  let committed = false
+  try {
+    if (gate.replay) return replayAmendmentFinance(ctx, contract, meta, 'extension')
+    const existingByKey = input.idempotencyKey
+      ? await findExtensionByIdempotency(contract.id, input.idempotencyKey)
+      : null
+    const existing = existingByKey ?? (await findExtensionWindow(contract.id, input.startsAt))
+    if (existing) {
+      if (contract.endsAt.getTime() < new Date(existing.endsAt).getTime()) {
+        const quote = await resolveExtensionQuote(contract, contract.currentVehicleId ?? '', {
+          ...input,
+          startsAt: new Date(existing.startsAt),
+          endsAt: new Date(existing.endsAt),
+        })
+        const extensionId = String(existing._id)
+        if (!(await findChargeBySource(contract.id, CHARGE_KINDS.EXTENSION, extensionId))) {
+          await insertCharge({
+            contractId: contract.id,
+            organizationId: contract.organizationId,
+            kind: CHARGE_KINDS.EXTENSION,
+            sourceId: extensionId,
+            currency: quote.currency,
+            unitAmount: quote.billUnitAmount,
+            quantityDays: quote.chargeQuantity,
+            totalAmount: quote.billTotalAmount,
+            rateType: quote.rateType,
+            periodStart: new Date(existing.startsAt),
+            periodEnd: new Date(existing.endsAt),
+            taxRatePercent: quote.taxRatePercent,
+            taxAmount: quote.extensionTaxAmount,
+            createdBy: ctx.userId,
+          })
+        }
+        const nextDetails = syncContractWindowDetailsAfterExtension(
+          bumpContractTotalsForExtension((contract.details ?? {}) as Record<string, unknown>, quote),
+          contract.startsAt,
+          new Date(existing.endsAt),
+        )
+        await transitionContract(
+          contract.id,
+          contract.organizationId,
+          CONTRACT_STATUSES.ACTIVE,
+          CONTRACT_STATUSES.ACTIVE,
+          { endsAt: new Date(existing.endsAt), details: nextDetails },
+        )
+      }
+      committed = true
+      await finishAmendmentIdempotency(contract.organizationId, gate.key, contract.id)
+      return replayAmendmentFinance(ctx, contract, meta, 'extension')
+    }
+    if (contract.status !== CONTRACT_STATUSES.ACTIVE) {
+      throw invalidField('status', 'Only an active contract can be extended.')
+    }
+    const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
+    const open = openAssignment(rows)
+    if (!open) throw conflict('The contract has no open vehicle assignment.')
+    const continuity = extensionContinuity(open.endsAt, input.startsAt, input.endsAt)
+    if (continuity === 'empty') throw invalidField('endsAt', 'The extension must have a positive length.')
+    if (continuity === 'gap') throw invalidField('startsAt', 'The extension must start when the current assignment ends.')
+    if (continuity === 'overlap') throw conflict('The extension overlaps the current assignment.')
 
   if (!input.renewalConsent) {
     throw invalidField(
@@ -2136,6 +2350,21 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
     if (!moved) throw conflict('The assignment changed. Reload and retry.')
     return moved
   })
+  const priorAssignmentAmount = extended.rentalAmount
+  await updateAssignmentSnapshot({
+    assignmentId: extended.id,
+    organizationId: extended.organizationId,
+    patch: {
+      dailyRate: extended.dailyRate || quote.billUnitAmount,
+      rateAmount: extended.rateAmount || quote.billUnitAmount,
+      ratePeriod: extended.ratePeriod || String(quote.rateType || 'daily').toLowerCase(),
+      rentalPeriod: extended.rentalPeriod || String(quote.rentalPeriod || 'daily').toLowerCase(),
+      rentalAmount: priorAssignmentAmount
+        ? addMoney(priorAssignmentAmount, quote.billTotalAmount)
+        : quote.billTotalAmount,
+      currency: extended.currency || quote.currency,
+    },
+  })
 
   let extensionId = ''
   const billedChargeIds: string[] = []
@@ -2154,6 +2383,7 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
       renewalConsent: true,
       renewalConsentBy: ctx.userId,
       createdBy: ctx.userId,
+      idempotencyKey: input.idempotencyKey,
     })
     extensionId = String(extension._id)
     const extensionCharge = await insertCharge({
@@ -2229,6 +2459,8 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
       details: nextDetails,
     },
   )
+  committed = true
+  await finishAmendmentIdempotency(contract.organizationId, gate.key, contract.id)
   await audit(AUDIT_ACTIONS.CONTRACT_EXTEND, saved ?? contract, ctx.userId, meta, {
     contractNumber: contract.contractNumber,
     extensionId,
@@ -2282,7 +2514,14 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
     // Extension must succeed even if PDF generation fails.
   }
 
-  return detail(extendedContract)
+  const latestExtended = (await findContractById(contract.id)) ?? extendedContract
+  const { persistContractFinancialSnapshot } = await import('./contract-financial-summary.service.js')
+  const syncedExtended = await persistContractFinancialSnapshot(latestExtended).catch(() => latestExtended)
+  return detail(syncedExtended)
+  } catch (error) {
+    if (!committed) await abortAmendmentIdempotency(contract.organizationId, gate.key)
+    throw error
+  }
 }
 
 /**
@@ -2432,6 +2671,90 @@ function bumpContractTotalsForExtension(
   return next
 }
 
+function moneyLikeDetail(value: unknown): string | null {
+  const raw = typeof value === 'string' ? value.replace(/,/g, '').trim() : ''
+  return /^-?\d+(\.\d+)?$/.test(raw) ? normalizeMoney(raw) : null
+}
+
+/**
+ * Customer-facing replacement money: keep exclusive additional/credit amounts intact
+ * and add VAT once. Inclusive contracts already store the entered gross.
+ */
+function replacementCustomerDelta(
+  quote: {
+    additionalRentalAmount: string
+    creditAmount: string
+    vatOnDelta: string
+    newInvoiceAmount: string
+    needsSupplementalInvoice: boolean
+    needsCreditNote: boolean
+  },
+  flags: { addVat: boolean; amountContainsVat: boolean },
+): { net: string; vat: string; grand: string } {
+  if (quote.needsSupplementalInvoice && !isZeroMoney(quote.additionalRentalAmount)) {
+    if (flags.amountContainsVat) {
+      const priced = applyVatToAmount(quote.additionalRentalAmount, {
+        addVat: true,
+        amountContainsVat: true,
+      })
+      return { net: priced.net, vat: priced.vat, grand: priced.total }
+    }
+    if (flags.addVat) {
+      return {
+        net: quote.additionalRentalAmount,
+        vat: quote.vatOnDelta,
+        grand: quote.newInvoiceAmount,
+      }
+    }
+    return { net: quote.additionalRentalAmount, vat: '0.00', grand: quote.additionalRentalAmount }
+  }
+  if (quote.needsCreditNote && !isZeroMoney(quote.creditAmount)) {
+    if (flags.amountContainsVat) {
+      const priced = applyVatToAmount(quote.creditAmount, {
+        addVat: true,
+        amountContainsVat: true,
+      })
+      return {
+        net: `-${priced.net}`,
+        vat: `-${priced.vat}`,
+        grand: `-${priced.total}`,
+      }
+    }
+    if (flags.addVat) {
+      const vat = percentOfMoney(quote.creditAmount, '5.00')
+      return {
+        net: `-${quote.creditAmount}`,
+        vat: `-${vat}`,
+        grand: `-${addMoney(quote.creditAmount, vat)}`,
+      }
+    }
+    return { net: `-${quote.creditAmount}`, vat: '0.00', grand: `-${quote.creditAmount}` }
+  }
+  return { net: '0.00', vat: '0.00', grand: '0.00' }
+}
+
+/** Push a replacement rental delta onto snapshot totals without rewriting the original rental charge. */
+function bumpContractTotalsForReplacement(
+  details: Record<string, unknown>,
+  delta: { net: string; vat: string; grand: string },
+): Record<string, unknown> {
+  if (isZeroMoney(delta.grand) && isZeroMoney(delta.net) && isZeroMoney(delta.vat)) return details
+  const next = { ...details }
+  const priorGrand = moneyLikeDetail(next.grandTotal)
+  if (priorGrand) next.grandTotal = addMoney(priorGrand, delta.grand)
+  else next.grandTotal = delta.grand
+
+  const priorNet = moneyLikeDetail(next.netAmount)
+  if (priorNet) next.netAmount = addMoney(priorNet, delta.net)
+  else if (!isZeroMoney(delta.net)) next.netAmount = delta.net
+
+  const priorVat = moneyLikeDetail(next.vatAmount)
+  if (priorVat || !isZeroMoney(delta.vat)) {
+    next.vatAmount = addMoney(priorVat ?? '0.00', delta.vat)
+  }
+  return next
+}
+
 /**
  * Price an extension from the staff-entered period unit amount × calendar days
  * (monthly ÷30, weekly ÷7, daily × days) — not ceil(period units).
@@ -2530,31 +2853,56 @@ function netFromInclusiveGross(gross: string): { net: string; vat: string } {
 export async function amendPricing(ctx: AccessContext, id: string, input: AmendPricingBody, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_AMEND_PRICING)
   const contract = await loadAccessibleContract(ctx, id)
-  if (
-    contract.status !== CONTRACT_STATUSES.ACTIVE &&
-    contract.status !== CONTRACT_STATUSES.APPROVED &&
-    contract.status !== CONTRACT_STATUSES.RESERVED
-  ) {
-    throw invalidField('status', 'Pricing can be amended on an approved or active contract.')
-  }
-  const charges = await listCharges(contract.id)
-  const current = [...charges].reverse().find((charge) => !charge.supersededBy && charge.kind !== 'EXTENSION')
-  if (!current) throw conflict('There is no pricing row to amend.')
-  const days = Number(current.quantityDays)
-  const newTotal = multiplyMoney(input.unitAmount, days)
-  const amendment = await insertAmendment({
-    contractId: contract.id,
+  const gate = await beginAmendmentIdempotency({
     organizationId: contract.organizationId,
-    previousChargeId: String(current._id),
-    previousTotal: String(current.totalAmount),
-    newUnitAmount: input.unitAmount,
-    newTotal,
-    currency: String(current.currency),
-    quantityDays: days,
-    reason: input.reason,
-    effectiveAt: input.effectiveAt,
-    createdBy: ctx.userId,
+    contractId: contract.id,
+    operation: 'amend',
+    clientKey: input.idempotencyKey,
+    payload: {
+      unitAmount: input.unitAmount,
+      reason: input.reason,
+      effectiveAt: input.effectiveAt.toISOString(),
+    },
   })
+  let committed = false
+  try {
+    if (gate.replay) return replayAmendmentFinance(ctx, contract, meta, 'amendment')
+    if (input.idempotencyKey) {
+      const existing = await findAmendmentByIdempotency(contract.id, input.idempotencyKey)
+      if (existing) {
+        committed = true
+        await finishAmendmentIdempotency(contract.organizationId, gate.key, contract.id)
+        return replayAmendmentFinance(ctx, contract, meta, 'amendment')
+      }
+    }
+    if (
+      contract.status !== CONTRACT_STATUSES.ACTIVE &&
+      contract.status !== CONTRACT_STATUSES.APPROVED &&
+      contract.status !== CONTRACT_STATUSES.RESERVED
+    ) {
+      throw invalidField('status', 'Pricing can be amended on an approved or active contract.')
+    }
+    const charges = await listCharges(contract.id)
+    const current = [...charges].reverse().find((charge) => !charge.supersededBy && charge.kind !== 'EXTENSION')
+    if (!current) throw conflict('There is no pricing row to amend.')
+    const days = Number(current.quantityDays)
+    const newTotal = multiplyMoney(input.unitAmount, days)
+    const amendment = await insertAmendment({
+      contractId: contract.id,
+      organizationId: contract.organizationId,
+      previousChargeId: String(current._id),
+      previousTotal: String(current.totalAmount),
+      newUnitAmount: input.unitAmount,
+      newTotal,
+      currency: String(current.currency),
+      quantityDays: days,
+      reason: input.reason,
+      effectiveAt: input.effectiveAt,
+      createdBy: ctx.userId,
+      idempotencyKey: input.idempotencyKey,
+    })
+    committed = true
+    await finishAmendmentIdempotency(contract.organizationId, gate.key, contract.id)
   const amendmentId = String(amendment._id)
   const previousChargeId = String(current._id)
   const amendmentCharge = await insertCharge({
@@ -2572,6 +2920,22 @@ export async function amendPricing(ctx: AccessContext, id: string, input: AmendP
     createdBy: ctx.userId,
   })
   await supersedeCharge(previousChargeId, amendmentId)
+  const openAmendmentAssignment = openAssignment(
+    await listAssignmentsForContract(contract.id, contract.organizationId),
+  )
+  if (openAmendmentAssignment) {
+    await updateAssignmentSnapshot({
+      assignmentId: openAmendmentAssignment.id,
+      organizationId: openAmendmentAssignment.organizationId,
+      overwriteRate: true,
+      patch: {
+        dailyRate: input.unitAmount,
+        rateAmount: input.unitAmount,
+        rentalAmount: newTotal,
+        currency: String(current.currency),
+      },
+    })
+  }
   await audit(AUDIT_ACTIONS.CONTRACT_AMEND, contract, ctx.userId, meta, {
     contractNumber: contract.contractNumber,
     amendmentId,
@@ -2596,18 +2960,89 @@ export async function amendPricing(ctx: AccessContext, id: string, input: AmendP
   } catch {
     // Amendment must succeed even if credit / supplemental invoicing fails.
   }
-  return detail(contract)
+  const latestAmended = (await findContractById(contract.id)) ?? contract
+  const { persistContractFinancialSnapshot } = await import('./contract-financial-summary.service.js')
+  const syncedAmended = await persistContractFinancialSnapshot(latestAmended).catch(() => latestAmended)
+  return detail(syncedAmended)
+  } catch (error) {
+    if (!committed) await abortAmendmentIdempotency(contract.organizationId, gate.key)
+    throw error
+  }
 }
 
 export async function replaceVehicle(ctx: AccessContext, id: string, input: ReplaceVehicleBody, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_REPLACE_VEHICLE)
   const contract = await loadAccessibleContract(ctx, id)
-  if (contract.status !== CONTRACT_STATUSES.ACTIVE) {
-    throw invalidField('status', 'Only an active contract can replace a vehicle.')
-  }
-  const already = await findReplacementAt(contract.id, input.occurredAt, input.vehicleId)
-  if (already) return detail(contract)
-  const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
+  const gate = await beginAmendmentIdempotency({
+    organizationId: contract.organizationId,
+    contractId: contract.id,
+    operation: 'replace',
+    clientKey: input.idempotencyKey,
+    payload: {
+      vehicleId: input.vehicleId,
+      occurredAt: input.occurredAt.toISOString(),
+      billingMethod: input.billingMethod ?? 'adjust_amount',
+      additionalAmount: input.additionalAmount ?? '',
+      replacementUnitRate: input.replacementUnitRate ?? '',
+      replacementKind: input.replacementKind ?? 'permanent',
+    },
+  })
+  let committed = false
+  try {
+    if (gate.replay) return replayAmendmentFinance(ctx, contract, meta, 'vehicle_replaced')
+    const existingReplacement =
+      (input.idempotencyKey
+        ? await findReplacementByIdempotency(contract.id, input.idempotencyKey)
+        : null) ?? (await findReplacementAt(contract.id, input.occurredAt, input.vehicleId))
+    if (existingReplacement) {
+      if (contract.currentVehicleId !== String(existingReplacement.replacementVehicleId)) {
+        const nextVehicle = await findVehicleById(String(existingReplacement.replacementVehicleId))
+        if (nextVehicle) {
+          await transitionContract(
+            contract.id,
+            contract.organizationId,
+            CONTRACT_STATUSES.ACTIVE,
+            CONTRACT_STATUSES.ACTIVE,
+            {
+              currentVehicleId: nextVehicle.id,
+              currentPlate: nextVehicle.plateNumber,
+              currentVehicleName: vehicleDisplayName(nextVehicle),
+              currentVin: nextVehicle.vin,
+            },
+          )
+        }
+      }
+      committed = true
+      await finishAmendmentIdempotency(contract.organizationId, gate.key, contract.id)
+      return replayAmendmentFinance(ctx, contract, meta, 'vehicle_replaced')
+    }
+    if (contract.currentVehicleId === input.vehicleId) {
+      const history = await listReplacements(contract.id)
+      const latest = history[history.length - 1]
+      if (latest && String(latest.replacementVehicleId) === input.vehicleId) {
+        committed = true
+        await finishAmendmentIdempotency(contract.organizationId, gate.key, contract.id)
+        return replayAmendmentFinance(ctx, contract, meta, 'vehicle_replaced')
+      }
+    }
+    if (contract.status !== CONTRACT_STATUSES.ACTIVE) {
+      throw invalidField('status', 'Only an active contract can replace a vehicle.')
+    }
+  const loadedRows = await listAssignmentsForContract(contract.id, contract.organizationId)
+  const handover = await findHandover(contract.id)
+  const rows = await persistOriginalAssignmentHandover(
+    contract,
+    loadedRows,
+    handover
+      ? {
+          mileageKm: Number(handover.mileageKm),
+          fuelPercent: Number(handover.fuelPercent),
+          occurredAt: handover.occurredAt instanceof Date ? handover.occurredAt : new Date(String(handover.occurredAt)),
+          condition: handover.condition ? String(handover.condition) : undefined,
+          notes: handover.notes ? String(handover.notes) : undefined,
+        }
+      : null,
+  )
   const open = openAssignment(rows)
   if (!open) throw conflict('The contract has no open vehicle assignment.')
   if (input.occurredAt <= open.startsAt || input.occurredAt >= open.endsAt) {
@@ -2621,8 +3056,15 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
   if (newMileageKm == null) throw invalidField('newMileageKm', 'Enter KM Out for the new vehicle.')
   if (newFuelPercent == null) throw invalidField('newFuelPercent', 'Enter fuel level for the new vehicle.')
 
-  const handover = await findHandover(contract.id)
-  const previousKmOut = open.kmOut ?? (handover ? Number(handover.mileageKm) : undefined)
+  const original = originalContractAssignment(rows)
+  const originalHandover = originalHandoverForContract(contract, {
+    mileageKm: handover ? Number(handover.mileageKm) : undefined,
+    fuelPercent: handover ? Number(handover.fuelPercent) : undefined,
+  })
+  const previousKmOut =
+    open.kmOut ??
+    (original && original.id === open.id ? originalHandover.kmOut : undefined) ??
+    (handover ? Number(handover.mileageKm) : undefined)
   if (previousKmOut != null && input.previousMileageKm < previousKmOut) {
     throw invalidField(
       'previousMileageKm',
@@ -2655,6 +3097,8 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
       kmOut: newMileageKm,
       fuelOut: newFuelPercent,
       handoverAt: input.occurredAt,
+      condition: current.physicalStatus,
+      inspectionNotes: input.notes?.trim() || undefined,
       approvedBy: ctx.userId,
     })
   })
@@ -2683,7 +3127,6 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
       kmIn: input.previousMileageKm,
       fuelIn: input.previousFuelPercent,
       damageNotes: input.previousDamageNotes?.trim() || undefined,
-      inspectionNotes: input.previousOtherNotes?.trim() || input.notes?.trim() || undefined,
       returnAt: input.occurredAt,
       approvedBy: ctx.userId,
     },
@@ -2772,7 +3215,12 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     additionalAmount,
     addVat,
     amountContainsVat,
+    taxRatePercent:
+      typeof details.taxRatePercent === 'string' && details.taxRatePercent.trim()
+        ? details.taxRatePercent
+        : undefined,
   })
+  const customerDelta = replacementCustomerDelta(billingQuote, { addVat, amountContainsVat })
 
   const replacement = await insertReplacement({
     contractId: contract.id,
@@ -2813,8 +3261,45 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     }),
     requestedBy: ctx.userId,
     approvedBy: ctx.userId,
+    idempotencyKey: input.idempotencyKey,
   })
   const replacementId = String(replacement._id)
+  const assignmentAmounts = replacementAssignmentAmounts({
+    billingMethod,
+    previousVehicleAllocation: billingQuote.previousVehicleAllocation,
+    replacementVehicleAllocation: billingQuote.replacementVehicleAllocation,
+    additionalRentalAmount: billingQuote.additionalRentalAmount,
+    originalUnitRate: billingQuote.originalUnitRate,
+    replacementUnitRate: billingQuote.replacementUnitRate,
+  })
+  const periodSnapshot = snapshotFromContractDetails(details, { currency: contract.currency })
+  await updateAssignmentSnapshot({
+    assignmentId: open.id,
+    organizationId: open.organizationId,
+    patch: {
+      dailyRate: open.dailyRate || assignmentAmounts.previous.dailyRate || originalUnitRate,
+      rateAmount: open.rateAmount || assignmentAmounts.previous.rateAmount || originalUnitRate,
+      ratePeriod: open.ratePeriod || periodSnapshot.ratePeriod,
+      rentalPeriod: open.rentalPeriod || periodSnapshot.rentalPeriod,
+      rentalAmount: assignmentAmounts.previous.rentalAmount,
+      currency: open.currency || periodSnapshot.currency,
+      replacementId,
+    },
+  })
+  await updateAssignmentSnapshot({
+    assignmentId: created.id,
+    organizationId: created.organizationId,
+    overwriteRate: true,
+    patch: {
+      dailyRate: assignmentAmounts.next.dailyRate || originalUnitRate,
+      rateAmount: assignmentAmounts.next.rateAmount || originalUnitRate,
+      ratePeriod: periodSnapshot.ratePeriod,
+      rentalPeriod: periodSnapshot.rentalPeriod,
+      rentalAmount: assignmentAmounts.next.rentalAmount,
+      currency: periodSnapshot.currency,
+      replacementId,
+    },
+  })
 
   for (const [index, row] of otherCharges.entries()) {
     const normalized = row.type.toLowerCase()
@@ -2892,22 +3377,46 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
   }
 
   const chargeRows = await listCharges(contract.id)
+  const { chargeAmountsFromStoredCharge } = await import('./contract-financial-summary.js')
+  const { vatFlagsFromDetails } = await import('../pricing/rental-pricing.service.js')
+  const vatFlags = vatFlagsFromDetails(details)
   const chargeTotal = chargeRows
     .filter((row) => !row.supersededBy)
-    .reduce((sum, row) => sum + (Number(row.totalAmount) || 0), 0)
-  const advancePaid = Number(details.advancePaid ?? details.paidTotal ?? 0) || 0
-  const balanceFromDetails = Number(details.balanceDue)
-  let pendingBase = Number.isFinite(balanceFromDetails)
-    ? balanceFromDetails
-    : Math.round((chargeTotal - advancePaid) * 100) / 100
-  if (adjustmentTotal && Number.isFinite(balanceFromDetails)) {
-    pendingBase += Number(adjustmentTotal) || 0
+    .reduce(
+      (sum, row) =>
+        addMoney(
+          sum,
+          chargeAmountsFromStoredCharge(
+            {
+              kind: String(row.kind),
+              unitAmount: row.unitAmount,
+              quantityDays: row.quantityDays,
+              totalAmount: row.totalAmount,
+              taxAmount: row.taxAmount,
+            },
+            vatFlags,
+          ).gross,
+        ),
+      '0.00',
+    )
+  const advancePaidRaw =
+    typeof details.advancePaid === 'string'
+      ? details.advancePaid
+      : typeof details.paidTotal === 'string'
+        ? details.paidTotal
+        : '0.00'
+  const advancePaid = /^-?\d+(\.\d+)?$/.test(advancePaidRaw.replace(/,/g, '').trim())
+    ? normalizeMoney(advancePaidRaw.replace(/,/g, '').trim())
+    : '0.00'
+  const balanceFromDetails = moneyLikeDetail(details.balanceDue)
+  let pendingMoney = balanceFromDetails ?? subtractMoney(chargeTotal, advancePaid, true)
+  if (!isZeroMoney(customerDelta.grand) && balanceFromDetails) {
+    pendingMoney = addMoney(pendingMoney, customerDelta.grand)
   }
-  if (otherChargesTotalMoney && Number.isFinite(balanceFromDetails)) {
-    pendingBase += otherChargesTotal || 0
+  if (otherChargesTotalMoney && balanceFromDetails) {
+    pendingMoney = addMoney(pendingMoney, otherChargesTotalMoney)
   }
-  const pendingAmount = Math.round(pendingBase * 100) / 100
-  const pendingMoney = pendingAmount.toFixed(2)
+  if (compareMoney(pendingMoney, '0.00') < 0) pendingMoney = '0.00'
   const priorAdjustment =
     typeof details.replacementChargeAmount === 'string' && details.replacementChargeAmount.trim()
       ? String(details.replacementChargeAmount)
@@ -2960,16 +3469,10 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     billingMethod === REPLACEMENT_BILLING_METHODS.ADDITIONAL_AMOUNT ||
     billingMethod === REPLACEMENT_BILLING_METHODS.RECALCULATE
   ) {
+    // Revised rental is the exclusive (or inclusive) rental snapshot. Original rental
+    // stays on the first invoice; the extra/credit is a separate VEHICLE_ADJUSTMENT charge.
     nextDetails.amountOverride = billingQuote.revisedContractRental
-    const priorGrandRaw =
-      typeof details.grandTotal === 'string' ? details.grandTotal.replace(/,/g, '').trim() : ''
-    if (adjustmentTotal && /^-?\d+(\.\d+)?$/.test(priorGrandRaw)) {
-      nextDetails.grandTotal = addMoney(priorGrandRaw, adjustmentTotal)
-    } else if (billingMethod === REPLACEMENT_BILLING_METHODS.ADDITIONAL_AMOUNT) {
-      nextDetails.grandTotal = billingQuote.revisedContractRental
-    } else {
-      nextDetails.grandTotal = billingQuote.revisedContractRental
-    }
+    Object.assign(nextDetails, bumpContractTotalsForReplacement(nextDetails, customerDelta))
   }
   if (otherChargesTotalMoney) {
     const priorGrandRaw =
@@ -3043,6 +3546,8 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     currentVin: next.vin,
     details: nextDetails,
   })
+  committed = true
+  await finishAmendmentIdempotency(contract.organizationId, gate.key, contract.id)
   await audit(AUDIT_ACTIONS.CONTRACT_REPLACE, saved ?? contract, ctx.userId, meta, {
     contractNumber: contract.contractNumber,
     previousVehicleId: open.vehicleId,
@@ -3098,7 +3603,10 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
           })
         }
         if (billingQuote.needsCreditNote && !isZeroMoney(billingQuote.creditAmount)) {
-          await issueReplacementCreditNote(ctx, saved, billingQuote.creditAmount, meta, replacementId)
+          const creditGross = customerDelta.grand.startsWith('-')
+            ? customerDelta.grand.slice(1)
+            : billingQuote.creditAmount
+          await issueReplacementCreditNote(ctx, saved, creditGross, meta, replacementId)
         }
       } catch {
         // Replacement must succeed even if invoice sync / supplemental fails.
@@ -3106,7 +3614,14 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     }
   }
 
-  return detail(saved ?? contract)
+  const latestReplaced = saved ? ((await findContractById(saved.id)) ?? saved) : contract
+  const { persistContractFinancialSnapshot } = await import('./contract-financial-summary.service.js')
+  const syncedReplaced = await persistContractFinancialSnapshot(latestReplaced).catch(() => latestReplaced)
+  return detail(syncedReplaced)
+  } catch (error) {
+    if (!committed) await abortAmendmentIdempotency(contract.organizationId, gate.key)
+    throw error
+  }
 }
 
 /** Restore the original vehicle after a temporary replacement. Same contract, new assignment row. */
@@ -3174,10 +3689,16 @@ export async function restoreOriginalVehicle(
         assignmentType: ASSIGNMENT_TYPES.RESTORATION,
         sourceAssignmentId: open.id,
         vehiclePlate: current.plateNumber,
-        kmOut: input.originalMileageKm,
-        fuelOut: input.originalFuelPercent,
-        handoverAt: input.occurredAt,
-        approvedBy: ctx.userId,
+      kmOut: input.originalMileageKm,
+      fuelOut: input.originalFuelPercent,
+      handoverAt: input.occurredAt,
+      condition: current.physicalStatus,
+      approvedBy: ctx.userId,
+        ...snapshotFromContractDetails((contract.details ?? {}) as Record<string, unknown>, {
+          dailyRate: open.dailyRate,
+          rentalAmount: open.rentalAmount,
+          currency: contract.currency,
+        }),
       })
     })
   } catch (error) {
@@ -3406,6 +3927,7 @@ export async function recordHandover(ctx: AccessContext, id: string, input: Hand
       kmOut: input.mileageKm,
       fuelOut: input.fuelPercent,
       inspectionNotes: input.notes,
+      condition: input.condition,
       handoverAt: input.occurredAt,
       approvedBy: ctx.userId,
     },
@@ -3534,7 +4056,6 @@ export async function recordReturn(ctx: AccessContext, id: string, input: Return
       kmIn: input.mileageKm,
       fuelIn: input.fuelPercent,
       damageNotes: input.damageNotes,
-      inspectionNotes: input.notes,
       returnAt: input.occurredAt,
       approvedBy: ctx.userId,
     },
