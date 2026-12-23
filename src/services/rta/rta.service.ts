@@ -8,14 +8,13 @@ import {
   type RtaSnapshotRecord,
 } from '../../repositories/rta/rta-snapshot.repository.js'
 import type { AccessContext } from '../../types/access.js'
-import { notFound } from '../../utils/httpErrors.js'
+import { forbiddenError, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { assertPermission } from '../authorization/authorization.service.js'
 import {
   assertBoundClientId,
   parseOptionalDate,
   resolveIngestOrganization,
-  resolvePublicIngestOrganization,
 } from '../integrations/integration.service.js'
 import type { CreateRtaBody, ListRtaQuery } from '../../validations/rta.validation.js'
 
@@ -45,15 +44,16 @@ export async function saveRtaSnapshot(input: {
   }
   const organizationId =
     input.via === 'public'
-      ? await resolvePublicIngestOrganization('rta', input.body.client_id)
+      ? await resolveIngestOrganization({ integrationOrganizationId: input.body.organizationId })
       : await resolveIngestOrganization({
           integrationOrganizationId: input.integrationOrganizationId,
           access: input.access,
           requestedOrganizationId: input.requestedOrganizationId,
         })
-  if (input.via !== 'public') {
-    await assertBoundClientId(organizationId, 'rta', input.body.client_id)
+  if (organizationId !== input.body.organizationId) {
+    throw forbiddenError('organizationId does not match the authenticated client.')
   }
+  await assertBoundClientId(organizationId, 'rta', input.body.client_id)
   const saved = await insertRtaSnapshot({
     organizationId,
     client_id: input.body.client_id,

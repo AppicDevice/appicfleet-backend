@@ -27,7 +27,7 @@ export const createSalikHandler = asyncHandler(async (req, res) => {
         toll_trips: Array.isArray(raw.toll_trips) ? raw.toll_trips : body.toll_trips,
         parking: Array.isArray(raw.parking) ? raw.parking : body.parking,
       },
-      requestedOrganizationId: query?.organizationId,
+      requestedOrganizationId: body.organizationId ?? query?.organizationId,
     }),
     201,
   )

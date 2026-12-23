@@ -45,6 +45,7 @@ const rtaFineSchema = z
   })
 
 export const createRtaBodySchema = z.object({
+  organizationId: objectIdSchema,
   client_id: clientIdSchema,
   traffic_file_no: z.union([z.string(), z.number()]).transform((value) => String(value).trim()).pipe(z.string().min(1).max(64)),
   total_tickets: z.coerce.number().int().nonnegative(),

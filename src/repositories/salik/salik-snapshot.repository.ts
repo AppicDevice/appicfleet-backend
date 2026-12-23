@@ -78,11 +78,6 @@ export async function findSalikSnapshotById(
   return doc ? toRecord(doc as Lean) : null
 }
 
-export async function findLatestSalikSnapshotByClientId(clientId: string): Promise<SalikSnapshotRecord | null> {
-  const doc = await SalikSnapshot.findOne({ client_id: clientId }).sort({ createdAt: -1, _id: -1 }).lean()
-  return doc ? toRecord(doc as Lean) : null
-}
-
 export async function findLatestSalikSnapshot(organizationId: string): Promise<SalikSnapshotRecord | null> {
   const orgId = toObjectId(organizationId)
   if (!orgId) return null

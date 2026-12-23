@@ -44,6 +44,7 @@ const salikParkingSchema = z
   .catchall(z.unknown())
 
 export const createSalikBodySchema = z.object({
+  organizationId: objectIdSchema,
   account_name: z.string().trim().min(1).max(200),
   client_id: clientIdSchema,
   available_balance: moneyInputSchema,

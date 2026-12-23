@@ -5,6 +5,7 @@ import { createSalikBodySchema } from '../../src/validations/salik.validation.js
 describe('Salik and RTA ingest validation', () => {
   it('accepts the Salik payload and keeps trip field names', () => {
     const parsed = createSalikBodySchema.parse({
+      organizationId: '6afd75bf9fd9a1644030b8c6',
       account_name: 'Mayfair',
       client_id: '22.0',
       available_balance: '83.00',
@@ -33,12 +34,14 @@ describe('Salik and RTA ingest validation', () => {
       ],
       parking_pending_amount: '0',
     })
+    expect(parsed.organizationId).toBe('6afd75bf9fd9a1644030b8c6')
     expect(parsed.client_id).toBe('22.0')
     expect(parsed.toll_trips[0]?.['Toll Gate']).toBe('Business Bay Crossing')
   })
 
   it('accepts the RTA payload including empty licence fields', () => {
     const parsed = createRtaBodySchema.parse({
+      organizationId: '6afd75bf9fd9a1644030b8c6',
       client_id: '112',
       traffic_file_no: '16158828',
       total_tickets: 85,
@@ -65,6 +68,20 @@ describe('Salik and RTA ingest validation', () => {
 
   it('rejects a missing Salik account name', () => {
     const result = createSalikBodySchema.safeParse({
+      organizationId: '6afd75bf9fd9a1644030b8c6',
+      client_id: '22.0',
+      available_balance: '83.00',
+      last_updated: '2026-03-09 13:03:02',
+      toll_trips: [],
+      parking: [],
+      parking_pending_amount: '0',
+    })
+    expect(result.success).toBe(false)
+  })
+
+  it('rejects a Salik payload without organizationId', () => {
+    const result = createSalikBodySchema.safeParse({
+      account_name: 'Mayfair',
       client_id: '22.0',
       available_balance: '83.00',
       last_updated: '2026-03-09 13:03:02',

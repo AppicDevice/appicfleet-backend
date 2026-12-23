@@ -111,7 +111,7 @@ export const openApiDocument = {
     '/borrow-costs/terms': { post: { summary: 'Create borrow cost term', security: [{ bearerAuth: [] }] } },
     '/borrow-costs/allocate': { post: { summary: 'Allocate borrow cost', security: [{ bearerAuth: [] }] } },
     '/salik': {
-      post: { summary: 'Save a Salik snapshot (no auth)' },
+      post: { summary: 'Save a Salik snapshot (no auth; body.organizationId required)' },
       get: { summary: 'List Salik snapshots', security: [{ bearerAuth: [] }, { apiKeyAuth: [] }] },
     },
     '/salik/latest': {
@@ -121,7 +121,7 @@ export const openApiDocument = {
       get: { summary: 'Get a Salik snapshot', security: [{ bearerAuth: [] }, { apiKeyAuth: [] }] },
     },
     '/rta': {
-      post: { summary: 'Save an RTA snapshot (no auth)' },
+      post: { summary: 'Save an RTA snapshot (no auth; body.organizationId required)' },
       get: { summary: 'List RTA snapshots', security: [{ bearerAuth: [] }, { apiKeyAuth: [] }] },
     },
     '/rta/latest': {

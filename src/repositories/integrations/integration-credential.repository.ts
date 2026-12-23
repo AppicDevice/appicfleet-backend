@@ -39,15 +39,6 @@ export async function findCredentialByKeyHash(keyHash: string): Promise<Integrat
   return doc ? toRecord(doc as Lean) : null
 }
 
-export async function findCredentialByClientId(
-  kind: 'salik' | 'rta',
-  clientId: string,
-): Promise<IntegrationCredentialRecord | null> {
-  const field = kind === 'salik' ? 'salikClientId' : 'rtaClientId'
-  const doc = await IntegrationCredential.findOne({ [field]: clientId, status: 'ACTIVE' }).lean()
-  return doc ? toRecord(doc as Lean) : null
-}
-
 export async function findCredentialByOrganization(
   organizationId: string,
 ): Promise<IntegrationCredentialRecord | null> {

@@ -33,7 +33,7 @@ Copy `.env.example` to `.env` before the first run. Apply migrations with `npm r
 
 - `GET /api/v1/health` — liveness (process up)
 - `GET /api/v1/health/ready` — readiness (MongoDB up + migrations applied)
-- `POST /api/v1/salik` and `POST /api/v1/rta` — append Salik / RTA snapshots (no auth). GET routes still require JWT or `X-API-Key`.
+- `POST /api/v1/salik` and `POST /api/v1/rta` — append Salik / RTA snapshots (no auth). Body must include `organizationId`. GET routes still require JWT or `X-API-Key`.
 
 `MONGODB_URI` accepts a local URL (`mongodb://127.0.0.1:27017/appicfleet`) or an Atlas URL (`mongodb+srv://`). `npm run db:seed` creates the administrator (and the Module 3 tenancy data) only when both `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` are set. It does not print the password, and it does not replace an account that already exists.
 

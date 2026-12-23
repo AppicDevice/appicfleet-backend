@@ -26,7 +26,7 @@ export const createRtaHandler = asyncHandler(async (req, res) => {
         ...body,
         fines: Array.isArray(raw.fines) ? raw.fines : body.fines,
       },
-      requestedOrganizationId: query?.organizationId,
+      requestedOrganizationId: body.organizationId ?? query?.organizationId,
     }),
     201,
   )

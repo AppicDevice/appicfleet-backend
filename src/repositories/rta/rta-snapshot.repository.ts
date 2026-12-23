@@ -70,11 +70,6 @@ export async function findRtaSnapshotById(
   return doc ? toRecord(doc as Lean) : null
 }
 
-export async function findLatestRtaSnapshotByClientId(clientId: string): Promise<RtaSnapshotRecord | null> {
-  const doc = await RtaSnapshot.findOne({ client_id: clientId }).sort({ createdAt: -1, _id: -1 }).lean()
-  return doc ? toRecord(doc as Lean) : null
-}
-
 export async function findLatestRtaSnapshot(organizationId: string): Promise<RtaSnapshotRecord | null> {
   const orgId = toObjectId(organizationId)
   if (!orgId) return null

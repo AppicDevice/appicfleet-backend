@@ -5,16 +5,10 @@ import { logger } from '../../lib/logger/index.js'
 import { hashApiKey } from '../../middlewares/integration-auth.middleware.js'
 import {
   bindClientId,
-  findCredentialByClientId,
   findCredentialByOrganization,
   upsertCredentialKey,
 } from '../../repositories/integrations/integration-credential.repository.js'
-import {
-  findOldestActiveOrganizationId,
-  findOrganizationById,
-} from '../../repositories/organizations/organization.repository.js'
-import { findLatestRtaSnapshotByClientId } from '../../repositories/rta/rta-snapshot.repository.js'
-import { findLatestSalikSnapshotByClientId } from '../../repositories/salik/salik-snapshot.repository.js'
+import { findOrganizationById } from '../../repositories/organizations/organization.repository.js'
 import type { AccessContext } from '../../types/access.js'
 import { forbiddenError, invalidField, notFound } from '../../utils/httpErrors.js'
 import { assertPermission } from '../authorization/authorization.service.js'
@@ -42,32 +36,6 @@ export async function resolveIngestOrganization(input: {
   if (!organization) throw notFound('Client was not found.')
   if (organization.status !== ENTITY_STATUSES.ACTIVE) throw forbiddenError('Client is not active.')
   return organizationId
-}
-
-/** Public POST has no token: resolve the tenant from a prior client_id bind or snapshot. */
-export async function resolvePublicIngestOrganization(
-  kind: 'salik' | 'rta',
-  clientId: string,
-): Promise<string> {
-  const credential = await findCredentialByClientId(kind, clientId)
-  if (credential) {
-    return resolveIngestOrganization({ integrationOrganizationId: credential.organizationId })
-  }
-
-  const snapshot =
-    kind === 'salik'
-      ? await findLatestSalikSnapshotByClientId(clientId)
-      : await findLatestRtaSnapshotByClientId(clientId)
-  if (snapshot) {
-    await bindClientId(snapshot.organizationId, kind, clientId)
-    return resolveIngestOrganization({ integrationOrganizationId: snapshot.organizationId })
-  }
-
-  // shortcut: public POST has no tenant token; first unbound client_id lands on the oldest active organization
-  const fallbackId = await findOldestActiveOrganizationId()
-  if (!fallbackId) throw notFound('Client was not found.')
-  await bindClientId(fallbackId, kind, clientId)
-  return resolveIngestOrganization({ integrationOrganizationId: fallbackId })
 }
 
 export async function assertBoundClientId(
