@@ -51,6 +51,9 @@ import { permissionRouter, roleRouter } from './role.routes.js'
 import { configurationRouter } from './configuration.routes.js'
 import { platformRouter } from './platform.routes.js'
 import { userRouter } from './user.routes.js'
+import { integrationRouter } from './integration.routes.js'
+import { rtaRouter } from './rta.routes.js'
+import { salikRouter } from './salik.routes.js'
 import { vehicleRouter } from './vehicle.routes.js'
 
 export const apiRouter = Router()
@@ -89,6 +92,9 @@ v1.use('/ap-payments', apPaymentRouter)
 v1.use('/fines', fineRouter)
 v1.use('/tolls', tollRouter)
 v1.use('/fine-toll-imports', fineTollImportRouter)
+v1.use('/salik', salikRouter)
+v1.use('/rta', rtaRouter)
+v1.use('/integrations', integrationRouter)
 v1.use('/refunds', refundRouter)
 v1.use('/accounting', accountingRouter)
 v1.use('/banking', bankingRouter)

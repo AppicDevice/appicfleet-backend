@@ -39,6 +39,8 @@ export function isLargeJsonUpload(method: string, path: string): boolean {
     if (/\/work-orders\/?$/.test(path)) return true
     // Organization create may include PDF header/footer images (base64) + long T&Cs.
     if (/\/organizations\/?$/.test(path)) return true
+    // Salik / RTA ingest payloads can include long trip and fine arrays.
+    if (/\/salik\/?$/.test(path) || /\/rta\/?$/.test(path)) return true
   }
   if (upper === 'PATCH') {
     if (/\/vendors\/[^/]+\/?$/.test(path)) return true

@@ -14,6 +14,11 @@ export const openApiDocument = {
         scheme: 'bearer',
         bearerFormat: 'JWT',
       },
+      apiKeyAuth: {
+        type: 'apiKey',
+        in: 'header',
+        name: 'X-API-Key',
+      },
     },
   },
   paths: {
@@ -105,5 +110,29 @@ export const openApiDocument = {
     '/ap-payments/{id}/allocate': { post: { summary: 'Allocate AP payment', security: [{ bearerAuth: [] }] } },
     '/borrow-costs/terms': { post: { summary: 'Create borrow cost term', security: [{ bearerAuth: [] }] } },
     '/borrow-costs/allocate': { post: { summary: 'Allocate borrow cost', security: [{ bearerAuth: [] }] } },
+    '/salik': {
+      post: { summary: 'Save a Salik snapshot (no auth)' },
+      get: { summary: 'List Salik snapshots', security: [{ bearerAuth: [] }, { apiKeyAuth: [] }] },
+    },
+    '/salik/latest': {
+      get: { summary: 'Latest Salik snapshot', security: [{ bearerAuth: [] }, { apiKeyAuth: [] }] },
+    },
+    '/salik/{id}': {
+      get: { summary: 'Get a Salik snapshot', security: [{ bearerAuth: [] }, { apiKeyAuth: [] }] },
+    },
+    '/rta': {
+      post: { summary: 'Save an RTA snapshot (no auth)' },
+      get: { summary: 'List RTA snapshots', security: [{ bearerAuth: [] }, { apiKeyAuth: [] }] },
+    },
+    '/rta/latest': {
+      get: { summary: 'Latest RTA snapshot', security: [{ bearerAuth: [] }, { apiKeyAuth: [] }] },
+    },
+    '/rta/{id}': {
+      get: { summary: 'Get an RTA snapshot', security: [{ bearerAuth: [] }, { apiKeyAuth: [] }] },
+    },
+    '/integrations/api-key': {
+      get: { summary: 'Integration API key status', security: [{ bearerAuth: [] }] },
+      post: { summary: 'Issue or rotate the tenant Salik/RTA API key', security: [{ bearerAuth: [] }] },
+    },
   },
 } as const

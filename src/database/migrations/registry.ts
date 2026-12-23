@@ -45,6 +45,7 @@ import { migration044EmployeeOnboardingHrLinks } from './044_employee_onboarding
 import { migration045ContractAmendmentIdempotency } from './045_contract_amendment_idempotency.js'
 import { migration046AssignmentPricingSnapshots } from './046_assignment_pricing_snapshots.js'
 import { migration047OriginalAssignmentHandover } from './047_original_assignment_handover.js'
+import { migration048SalikRtaSnapshots } from './048_salik_rta_snapshots.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -99,4 +100,5 @@ export const migrations: readonly MigrationDefinition[] = [
   migration045ContractAmendmentIdempotency,
   migration046AssignmentPricingSnapshots,
   migration047OriginalAssignmentHandover,
+  migration048SalikRtaSnapshots,
 ]

@@ -104,6 +104,11 @@ function toRecord(doc: PersistableOrganization): OrganizationRecord {
   }
 }
 
+export async function findOldestActiveOrganizationId(): Promise<string | null> {
+  const doc = await Organization.findOne({ status: ENTITY_STATUSES.ACTIVE }).sort({ createdAt: 1, _id: 1 }).select('_id').lean()
+  return doc ? String(doc._id) : null
+}
+
 export async function findOrganizationById(id: string): Promise<OrganizationRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null

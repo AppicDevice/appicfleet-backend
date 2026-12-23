@@ -10,6 +10,7 @@ declare global {
       validated?: ValidatedRequestData
       requestId?: string
       correlationId?: string
+      integrationAuth?: { organizationId: string; via: 'api_key' | 'jwt' }
     }
   }
 }
