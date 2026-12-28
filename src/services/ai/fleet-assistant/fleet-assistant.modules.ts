@@ -43,6 +43,7 @@ import { listTaxCodeDirectory } from '../../tax/tax-code.service.js'
 import { listAttendanceService } from '../../workforce/attendance.service.js'
 import { listLeaveRequestsService } from '../../workforce/leave.service.js'
 import { workforceDashboard } from '../../workforce/summary.service.js'
+import { listAddonDirectory } from '../../addons/addon.service.js'
 import { listBranchDirectory } from '../../branches/branch.service.js'
 import { listLegalEntityDirectory } from '../../legal-entities/legal-entity.service.js'
 import { fleetAssistantModuleGuide } from './fleet-assistant.knowledge.js'
@@ -100,6 +101,7 @@ function listQuery(organizationId: string, args: Record<string, unknown>) {
 
 export const FLEET_ASSISTANT_MODULE_TOOLS = [
   'module_guide',
+  'search_addons',
   'accounting_overview',
   'search_accounts',
   'search_journals',
@@ -180,6 +182,27 @@ export async function runModuleRead(
   switch (name) {
     case 'module_guide':
       return fleetAssistantModuleGuide(textArg(args, 'module'))
+    case 'search_addons':
+      return pageSummary(
+        await listAddonDirectory(ctx, {
+          ...query,
+          category: textArg(args, 'category') as 'extra' | 'protection' | undefined,
+        }),
+        (row) =>
+          pick(row, [
+            'id',
+            'code',
+            'name',
+            'category',
+            'chargeType',
+            'dailyFee',
+            'weeklyFee',
+            'monthlyFee',
+            'vehicleTypes',
+            'showOnContract',
+            'status',
+          ]),
+      )
     case 'accounting_overview': {
       const overview = await getAccountingOverview(ctx, { organizationId })
       const accounts = await listAccountDirectory(ctx, { organizationId, page: 1, limit: 1 })
@@ -534,6 +557,7 @@ export async function moduleSnapshot(ctx: AccessContext, organizationId: string)
     refunds,
     leads,
     investors,
+    addons,
   ] = await Promise.all([
     wrap(() => runModuleRead(ctx, organizationId, 'accounting_overview', {})),
     wrap(() => runModuleRead(ctx, organizationId, 'tax_overview', {})),
@@ -550,6 +574,7 @@ export async function moduleSnapshot(ctx: AccessContext, organizationId: string)
     totalOf(() => listRefundDirectory(ctx, { organizationId, page: 1, limit: 1 })),
     totalOf(() => listLeadDirectory(ctx, { organizationId, page: 1, pageSize: 1 })),
     totalOf(() => listInvestorDirectory(ctx, { organizationId, page: 1, pageSize: 1 })),
+    totalOf(() => listAddonDirectory(ctx, { organizationId, page: 1, limit: 1 })),
   ])
 
   return {
@@ -567,6 +592,7 @@ export async function moduleSnapshot(ctx: AccessContext, organizationId: string)
     charges: { tolls, refunds },
     crm: { leads },
     investors,
+    addons,
   }
 }
 

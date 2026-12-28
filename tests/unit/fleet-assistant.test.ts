@@ -53,6 +53,23 @@ describe('fleet assistant model payload', () => {
       false,
     )
     assert.equal(isFleetAssistantOffTopic([{ role: 'user', content: 'hello' }]), false)
+    assert.equal(
+      isFleetAssistantOffTopic([{ role: 'user', content: 'okay how i can add add-ons?' }]),
+      false,
+    )
+    assert.equal(
+      isFleetAssistantOffTopic([{ role: 'user', content: 'how do I add a purchase order?' }]),
+      false,
+    )
+    assert.equal(
+      isFleetAssistantOffTopic([{ role: 'user', content: 'how to add a shift?' }]),
+      false,
+    )
+    assert.equal(
+      isFleetAssistantOffTopic([{ role: 'user', content: 'where is the audit log?' }]),
+      false,
+    )
+    assert.equal(isReadTool('search_addons'), true)
   })
 
   it('rejects unknown tools and falls back to a plain reply', () => {

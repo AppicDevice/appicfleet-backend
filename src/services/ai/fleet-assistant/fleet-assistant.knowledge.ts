@@ -4,6 +4,7 @@ export type FleetAssistantModuleId =
   | 'bookings'
   | 'crm'
   | 'contracts'
+  | 'addons'
   | 'finance'
   | 'charges'
   | 'procurement'
@@ -34,7 +35,7 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
     id: 'vehicles',
     name: 'Vehicles',
     purpose: 'Fleet register for identity, status, compliance, rates, documents, and availability.',
-    screens: ['Vehicles'],
+    screens: ['Vehicles', 'Vehicle Calendar', 'Vehicle Service'],
     statuses: ['available', 'reserved', 'rented', 'maintenance', 'inspection', 'out_of_service', 'inactive'],
     howTo: [
       'Expired registration, insurance, or inspection is renewed on the vehicle record.',
@@ -74,6 +75,21 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
     howTo: [
       'Overdue contracts are active rentals past the return time. Complete the return or extend the contract.',
       'Fines and tolls attach to the contract that covered the vehicle at the event time, not the current renter.',
+      'Contract extras and protection plans come from Settings → Add-ons. Only items marked Show on contracts appear on the contract form.',
+    ],
+  },
+  {
+    id: 'addons',
+    name: 'Add-ons',
+    purpose: 'Catalog of extras and protection plans that can be billed on rental contracts.',
+    screens: ['Settings', 'Add-ons'],
+    statuses: ['active', 'inactive'],
+    howTo: [
+      'Open Settings → Add-ons, then click Add add-on.',
+      'Enter the name, category (extra or protection), charge type, daily/weekly/monthly fees, and at least one vehicle type, then save.',
+      'The add-on code is generated automatically from the name. Do not ask the user to type a code.',
+      'Turn on Show on contracts so the item appears in the contract Add-ons and protection section.',
+      'Default catalog items such as Deliver, Baby seats, Insurance, and CDW are created on first visit.',
     ],
   },
   {
@@ -103,10 +119,10 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
     id: 'procurement',
     name: 'Procurement and service',
     purpose: 'Vendors, LPOs, vendor bills, expenses, work orders, service reminders, and AP payments.',
-    screens: ['Vendors', 'LPOs', 'Vendor bills', 'Expenses', 'Work orders', 'Service reminders'],
+    screens: ['Suppliers', 'Purchase Orders', 'Vendor Bills', 'Expenses', 'Service', 'Service Reminders'],
     statuses: ['draft', 'pending_approval', 'approved', 'posted', 'in_progress', 'completed'],
     howTo: [
-      'Approve an LPO before receiving. Match vendor bills to the LPO before posting.',
+      'Purchase orders are LPOs. Approve an LPO before receiving. Match vendor bills to the LPO before posting.',
       'A work order in progress keeps the vehicle in service until the order is completed.',
     ],
   },
@@ -162,7 +178,7 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
     id: 'hr',
     name: 'HR',
     purpose: 'Employees, departments, positions, documents, commission, recoveries, encashment, and settlements.',
-    screens: ['HR', 'Employees', 'Departments', 'Positions', 'Document expiry', 'Commission', 'Recoveries', 'Settlements'],
+    screens: ['HR', 'Employees', 'Departments', 'Positions', 'Document expiry', 'Commission', 'Recoveries', 'Leave encashment', 'Advances and loans', 'Final settlement', 'Payroll input locks'],
     statuses: ['active', 'on_leave', 'suspended', 'terminated', 'resigned', 'retired'],
     howTo: [
       'Users are login accounts. Employees are HR records and may exist without a login.',
@@ -192,7 +208,7 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
     id: 'recruitment',
     name: 'Recruitment',
     purpose: 'Requisitions, candidates, applications, interviews, offers, and onboarding.',
-    screens: ['Requisitions', 'Candidates', 'Applications', 'Offers', 'Onboarding'],
+    screens: ['Requisitions', 'Job postings', 'Candidates', 'Applications', 'Interviews', 'Offers', 'Onboarding'],
     statuses: ['draft', 'pending_approval', 'open', 'published', 'accepted', 'hired'],
     howTo: ['A candidate becomes an employee only after an accepted offer is hired. Then onboarding starts.'],
   },
@@ -200,17 +216,33 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
     id: 'performance',
     name: 'Performance',
     purpose: 'Review cycles, goals, reviews, PIPs, and development plans.',
-    screens: ['Performance', 'Cycles', 'Reviews', 'Goals', 'PIPs'],
+    screens: ['Performance', 'Cycles', 'Reviews', 'Goals', 'PIPs', 'Development', 'Analytics'],
     statuses: ['draft', 'open', 'self_review', 'manager_review', 'completed', 'approved'],
     howTo: ['Open a cycle, collect self and manager reviews, then finalize ratings and development plans.'],
   },
   {
     id: 'organization',
     name: 'Organization setup',
-    purpose: 'Legal entities, branches, users, roles, and business configuration.',
-    screens: ['Legal entities', 'Branches', 'Users', 'Roles & permissions'],
+    purpose: 'Legal entities, branches, users, roles, add-ons, and business configuration.',
+    screens: [
+      'Organizations',
+      'Legal entities',
+      'Branches',
+      'Users',
+      'Roles & permissions',
+      'Add-ons',
+      'Business configuration',
+      'Dynamic forms',
+      'Approval workflows',
+      'Audit log',
+      'Security',
+    ],
     statuses: ['active', 'inactive'],
-    howTo: ['Every operational record belongs to an organization and usually a legal entity and branch.'],
+    howTo: [
+      'Every operational record belongs to an organization and usually a legal entity and branch.',
+      'Create extras and protection plans in Settings → Add-ons. The code is generated automatically.',
+      'Users, roles, workflows, and audit history are managed under Settings.',
+    ],
   },
   {
     id: 'salik_rta',
@@ -234,18 +266,19 @@ const MODULE_HINTS: Array<{ id: FleetAssistantModuleId; pattern: RegExp }> = [
   { id: 'workforce', pattern: /\b(attendance|leave|workforce|shift|holiday|overtime|clock)\b/i },
   { id: 'recruitment', pattern: /\b(recruit|candidate|requisition|interview|offer|onboarding)\b/i },
   { id: 'performance', pattern: /\b(performance|review cycle|pip|goal|appraisal)\b/i },
-  { id: 'procurement', pattern: /\b(vendor|lpo|expense|work order|procurement|service reminder|vendor bill)\b/i },
+  { id: 'procurement', pattern: /\b(vendor|vendors|supplier|suppliers|lpo|lpos|purchase orders?|expense|work orders?|procurement|service reminders?|vendor bills?)\b/i },
   { id: 'finance', pattern: /\b(payment|payments|receipt|deposit|credit note|debit note|adjustment|receivable)\b/i },
   { id: 'charges', pattern: /\b(fine|fines|toll|tolls|refund|dispute|recovery)\b/i },
   { id: 'salik_rta', pattern: /\b(salik|rta)\b/i },
   { id: 'crm', pattern: /\b(crm|lead|leads|quote|quotes)\b/i },
   { id: 'reporting', pattern: /\b(report|reports|dashboard|utilization|kpi)\b/i },
   { id: 'investors', pattern: /\b(investor|investors)\b/i },
+  { id: 'addons', pattern: /\b(add-?ons?|extras?|protection(?: plans?)?|cdw|waiver|baby seats?)\b|إضافة|إضافات|اضافات/i },
   { id: 'contracts', pattern: /\b(contract|contracts|overdue|rental)\b/i },
   { id: 'vehicles', pattern: /\b(vehicle|vehicles|plate|fleet|compliance)\b/i },
   { id: 'customers', pattern: /\b(customer|customers)\b/i },
   { id: 'bookings', pattern: /\b(booking|bookings)\b/i },
-  { id: 'organization', pattern: /\b(branch|branches|legal entit|organization|user|role)\b/i },
+  { id: 'organization', pattern: /\b(branch|branches|legal entit(?:y|ies)|organizations?|users?|roles?|permissions?|settings|audit|workflow|forms?|security)\b/i },
 ]
 
 export function fleetAssistantModuleGuide(moduleId?: string) {
@@ -326,6 +359,9 @@ export function relatedToolsForQuestion(text: string): string[] {
         break
       case 'investors':
         tools.add('search_investors')
+        break
+      case 'addons':
+        tools.add('search_addons')
         break
       default:
         break
