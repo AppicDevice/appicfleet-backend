@@ -3,7 +3,6 @@ import { ADDON_CATEGORIES, ADDON_CHARGE_TYPES, ADDON_LIABILITY_KINDS } from '../
 import {
   AT_LEAST_ONE_FIELD_MESSAGE,
   atLeastOneField,
-  businessCodeSchema,
   entityStatusSchema,
   idParamsSchema,
   objectIdSchema,
@@ -20,7 +19,6 @@ const vehicleTypesSchema = z.array(vehicleTypeNameSchema).max(40)
 
 export const createAddonBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
-  code: businessCodeSchema,
   name: nameSchema,
   nameAr: optionalText(120),
   category: categoryInput,

@@ -119,6 +119,13 @@ export async function countAddonsInOrganization(organizationId: string): Promise
   return ContractAddon.countDocuments({ organizationId: orgId })
 }
 
+export async function listAddonCodes(organizationId: string): Promise<string[]> {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return []
+  const docs = await ContractAddon.find({ organizationId: orgId }).select({ code: 1 }).lean()
+  return docs.map((doc) => String(doc.code))
+}
+
 export async function listAddons(input: {
   organizationId: string
   skip: number

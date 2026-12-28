@@ -13,6 +13,7 @@ import {
   createAddon,
   findAddonById,
   insertAddonSeeds,
+  listAddonCodes,
   listAddons,
   updateAddon,
   type AddonRecord,
@@ -122,6 +123,35 @@ function normalizeChargeType(value: string | undefined): AddonChargeType | undef
   return undefined
 }
 
+function addonCodeBase(name: string, nameAr?: string): string {
+  const slug = (value: string) =>
+    value
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 32)
+
+  const fromName = slug(name)
+  if (fromName.length >= 2) return fromName
+  const fromArabic = nameAr ? slug(nameAr) : ''
+  if (fromArabic.length >= 2) return fromArabic
+  return 'ADDON'
+}
+
+async function nextAddonCode(organizationId: string, name: string, nameAr?: string): Promise<string> {
+  const base = addonCodeBase(name, nameAr)
+  const taken = new Set((await listAddonCodes(organizationId)).map((code) => code.toUpperCase()))
+  if (!taken.has(base)) return base
+  for (let index = 2; index < 1000; index += 1) {
+    const suffix = `_${index}`
+    const candidate = `${base.slice(0, Math.max(1, 32 - suffix.length))}${suffix}`
+    if (!taken.has(candidate)) return candidate
+  }
+  throw invalidField('name', 'Could not generate a unique add-on code.')
+}
+
 function normalizeLiabilityKind(value: string | undefined): AddonLiabilityKind | undefined {
   if (!value) return undefined
   const upper = value.toUpperCase()
@@ -201,34 +231,41 @@ export async function addAddon(
     throw invalidField('liabilityKind', 'Protection waiver fees are not refundable deposits.')
   }
 
-  try {
-    const created = await createAddon({
-      organizationId,
-      code: input.code,
-      name: input.name,
-      nameAr: input.nameAr,
-      category,
-      chargeType,
-      liabilityKind,
-      includesProtection:
-        category === ADDON_CATEGORIES.EXTRA ? Boolean(input.includesProtection) : false,
-      dailyFee: input.dailyFee ?? input.defaultFee,
-      weeklyFee: input.weeklyFee,
-      monthlyFee: input.monthlyFee,
-      defaultFee: input.dailyFee ?? input.defaultFee,
-      vehicleTypes: input.vehicleTypes,
-      showOnContract: input.showOnContract ?? true,
-      sortOrder: input.sortOrder ?? 200,
-      isSystem: false,
-      status: input.status ? toEntityStatus(input.status) : ENTITY_STATUSES.ACTIVE,
-    })
-    return toResource(created)
-  } catch (error) {
-    if ((error as { code?: string }).code === 'CONFLICT' || (error as { code?: number }).code === 11000) {
-      throw invalidField('code', 'An add-on with this code already exists.')
-    }
-    throw error
+  const payload = {
+    organizationId,
+    name: input.name,
+    nameAr: input.nameAr,
+    category,
+    chargeType,
+    liabilityKind,
+    includesProtection:
+      category === ADDON_CATEGORIES.EXTRA ? Boolean(input.includesProtection) : false,
+    dailyFee: input.dailyFee ?? input.defaultFee,
+    weeklyFee: input.weeklyFee,
+    monthlyFee: input.monthlyFee,
+    defaultFee: input.dailyFee ?? input.defaultFee,
+    vehicleTypes: input.vehicleTypes,
+    showOnContract: input.showOnContract ?? true,
+    sortOrder: input.sortOrder ?? 200,
+    isSystem: false,
+    status: input.status ? toEntityStatus(input.status) : ENTITY_STATUSES.ACTIVE,
   }
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const code = await nextAddonCode(organizationId, input.name, input.nameAr)
+    try {
+      return toResource(await createAddon({ ...payload, code }))
+    } catch (error) {
+      const duplicate =
+        (error as { code?: string }).code === 'CONFLICT' || (error as { code?: number }).code === 11000
+      if (!duplicate || attempt === 4) {
+        if (duplicate) throw invalidField('name', 'Could not generate a unique add-on code.')
+        throw error
+      }
+    }
+  }
+
+  throw invalidField('name', 'Could not generate a unique add-on code.')
 }
 
 export async function changeAddon(
