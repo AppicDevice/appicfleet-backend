@@ -877,6 +877,12 @@ export async function getContractRegisterStats(ctx: AccessContext, query: Contra
     inactiveUpcoming: draftSchedule.upcoming,
     b2c: (byType[CONTRACT_TYPES.B2C] ?? 0) + (byType[CONTRACT_TYPES.DRAFT_B2C] ?? 0),
     b2b: (byType[CONTRACT_TYPES.B2B] ?? 0) + (byType[CONTRACT_TYPES.DRAFT_B2B] ?? 0),
+    byStatus: Object.fromEntries(
+      Object.values(CONTRACT_STATUSES).map((status) => [
+        status.toLowerCase(),
+        byStatus[status] ?? 0,
+      ]),
+    ),
   }
 }
 

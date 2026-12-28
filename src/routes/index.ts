@@ -55,6 +55,7 @@ import { integrationRouter } from './integration.routes.js'
 import { rtaRouter } from './rta.routes.js'
 import { salikRouter } from './salik.routes.js'
 import { vehicleRouter } from './vehicle.routes.js'
+import { fleetAssistantRouter } from './fleet-assistant.routes.js'
 
 export const apiRouter = Router()
 
@@ -95,6 +96,7 @@ v1.use('/fine-toll-imports', fineTollImportRouter)
 v1.use('/salik', salikRouter)
 v1.use('/rta', rtaRouter)
 v1.use('/integrations', integrationRouter)
+v1.use('/assistant', fleetAssistantRouter)
 v1.use('/refunds', refundRouter)
 v1.use('/accounting', accountingRouter)
 v1.use('/banking', bankingRouter)
