@@ -4,7 +4,6 @@ import { ENTITY_STATUSES } from '../../constants/roles.js'
 import { logger } from '../../lib/logger/index.js'
 import { hashApiKey } from '../../middlewares/integration-auth.middleware.js'
 import {
-  bindClientId,
   findCredentialByOrganization,
   upsertCredentialKey,
 } from '../../repositories/integrations/integration-credential.repository.js'
@@ -38,21 +37,6 @@ export async function resolveIngestOrganization(input: {
   return organizationId
 }
 
-export async function assertBoundClientId(
-  organizationId: string,
-  kind: 'salik' | 'rta',
-  clientId: string,
-): Promise<void> {
-  const credential = await findCredentialByOrganization(organizationId)
-  const bound = kind === 'salik' ? credential?.salikClientId : credential?.rtaClientId
-  if (bound && bound !== clientId) {
-    throw forbiddenError('client_id does not match the authenticated client.')
-  }
-  if (!bound) {
-    await bindClientId(organizationId, kind, clientId)
-  }
-}
-
 export async function issueIntegrationApiKey(ctx: AccessContext, requestedOrganizationId?: string) {
   assertPermission(ctx, PERMISSIONS.ORGANIZATIONS_MANAGE)
   const organizationId = await resolveIngestOrganization({
@@ -75,8 +59,6 @@ export async function issueIntegrationApiKey(ctx: AccessContext, requestedOrgani
     organizationId,
     apiKey,
     keyPrefix: record.keyPrefix,
-    salikClientId: record.salikClientId ?? null,
-    rtaClientId: record.rtaClientId ?? null,
   }
 }
 
@@ -91,8 +73,6 @@ export async function getIntegrationCredentialStatus(ctx: AccessContext, request
     organizationId,
     hasApiKey: Boolean(record?.keyHash),
     keyPrefix: record?.keyPrefix ?? null,
-    salikClientId: record?.salikClientId ?? null,
-    rtaClientId: record?.rtaClientId ?? null,
   }
 }
 

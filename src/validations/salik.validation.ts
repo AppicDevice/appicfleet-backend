@@ -2,11 +2,6 @@ import { z } from 'zod'
 import { moneySchema } from './vehicle.validation.js'
 import { objectIdSchema, paginationQuerySchema } from './common.validation.js'
 
-const clientIdSchema = z
-  .union([z.string(), z.number()])
-  .transform((value) => String(value).trim())
-  .pipe(z.string().min(1).max(64))
-
 const moneyInputSchema = z.union([z.string(), z.number()]).transform((value) => String(value).trim()).pipe(moneySchema)
 
 const lastUpdatedSchema = z
@@ -46,7 +41,6 @@ const salikParkingSchema = z
 export const createSalikBodySchema = z.object({
   organizationId: objectIdSchema,
   account_name: z.string().trim().min(1).max(200),
-  client_id: clientIdSchema,
   available_balance: moneyInputSchema,
   last_updated: lastUpdatedSchema,
   toll_trips: z.array(salikTripSchema),

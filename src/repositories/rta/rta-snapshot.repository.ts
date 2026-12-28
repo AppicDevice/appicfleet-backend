@@ -6,7 +6,6 @@ import { toObjectId } from '../object-id.js'
 export type RtaSnapshotRecord = {
   id: string
   organizationId: string
-  client_id: string
   traffic_file_no: string
   total_tickets: number
   total_amount: string
@@ -18,7 +17,6 @@ export type RtaSnapshotRecord = {
 type Lean = {
   _id: { toString(): string }
   organizationId: { toString(): string }
-  client_id: string
   traffic_file_no: string
   total_tickets: number
   total_amount: string
@@ -31,7 +29,6 @@ function toRecord(doc: Lean): RtaSnapshotRecord {
   return {
     id: doc._id.toString(),
     organizationId: doc.organizationId.toString(),
-    client_id: doc.client_id,
     traffic_file_no: doc.traffic_file_no,
     total_tickets: doc.total_tickets,
     total_amount: doc.total_amount,
@@ -43,7 +40,6 @@ function toRecord(doc: Lean): RtaSnapshotRecord {
 
 export async function insertRtaSnapshot(input: {
   organizationId: string
-  client_id: string
   traffic_file_no: string
   total_tickets: number
   total_amount: string

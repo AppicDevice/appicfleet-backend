@@ -7,8 +7,6 @@ export type IntegrationCredentialRecord = {
   organizationId: string
   keyHash?: string
   keyPrefix?: string
-  salikClientId?: string
-  rtaClientId?: string
   status: 'ACTIVE' | 'INACTIVE'
 }
 
@@ -17,8 +15,6 @@ type Lean = {
   organizationId: { toString(): string }
   keyHash?: string | null
   keyPrefix?: string | null
-  salikClientId?: string | null
-  rtaClientId?: string | null
   status: 'ACTIVE' | 'INACTIVE'
 }
 
@@ -28,8 +24,6 @@ function toRecord(doc: Lean): IntegrationCredentialRecord {
     organizationId: doc.organizationId.toString(),
     keyHash: doc.keyHash ?? undefined,
     keyPrefix: doc.keyPrefix ?? undefined,
-    salikClientId: doc.salikClientId ?? undefined,
-    rtaClientId: doc.rtaClientId ?? undefined,
     status: doc.status,
   }
 }
@@ -67,24 +61,5 @@ export async function upsertCredentialKey(input: {
     return toRecord(doc as Lean)
   } catch (error) {
     rethrowDatabaseError(error, 'An integration credential already exists.')
-  }
-}
-
-export async function bindClientId(
-  organizationId: string,
-  kind: 'salik' | 'rta',
-  clientId: string,
-): Promise<void> {
-  const orgId = toObjectId(organizationId)
-  if (!orgId) throw new Error('organizationId is required')
-  const field = kind === 'salik' ? 'salikClientId' : 'rtaClientId'
-  try {
-    await IntegrationCredential.findOneAndUpdate(
-      { organizationId: orgId },
-      { $set: { [field]: clientId, status: 'ACTIVE' }, $setOnInsert: { organizationId: orgId } },
-      { upsert: true, setDefaultsOnInsert: true },
-    )
-  } catch (error) {
-    rethrowDatabaseError(error, 'This client_id is already bound to another organization.')
   }
 }

@@ -6,7 +6,6 @@ import { toObjectId } from '../object-id.js'
 export type SalikSnapshotRecord = {
   id: string
   organizationId: string
-  client_id: string
   account_name: string
   available_balance: string
   last_updated: string
@@ -20,7 +19,6 @@ export type SalikSnapshotRecord = {
 type Lean = {
   _id: { toString(): string }
   organizationId: { toString(): string }
-  client_id: string
   account_name: string
   available_balance: string
   last_updated: string
@@ -35,7 +33,6 @@ function toRecord(doc: Lean): SalikSnapshotRecord {
   return {
     id: doc._id.toString(),
     organizationId: doc.organizationId.toString(),
-    client_id: doc.client_id,
     account_name: doc.account_name,
     available_balance: doc.available_balance,
     last_updated: doc.last_updated,
@@ -49,7 +46,6 @@ function toRecord(doc: Lean): SalikSnapshotRecord {
 
 export async function insertSalikSnapshot(input: {
   organizationId: string
-  client_id: string
   account_name: string
   available_balance: string
   last_updated: string

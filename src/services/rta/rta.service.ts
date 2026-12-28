@@ -11,17 +11,13 @@ import type { AccessContext } from '../../types/access.js'
 import { forbiddenError, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { assertPermission } from '../authorization/authorization.service.js'
-import {
-  assertBoundClientId,
-  parseOptionalDate,
-  resolveIngestOrganization,
-} from '../integrations/integration.service.js'
+import { parseOptionalDate, resolveIngestOrganization } from '../integrations/integration.service.js'
 import type { CreateRtaBody, ListRtaQuery } from '../../validations/rta.validation.js'
 
 function toPublic(record: RtaSnapshotRecord) {
   return {
     id: record.id,
-    client_id: record.client_id,
+    organizationId: record.organizationId,
     traffic_file_no: record.traffic_file_no,
     total_tickets: record.total_tickets,
     total_amount: record.total_amount,
@@ -53,10 +49,8 @@ export async function saveRtaSnapshot(input: {
   if (organizationId !== input.body.organizationId) {
     throw forbiddenError('organizationId does not match the authenticated client.')
   }
-  await assertBoundClientId(organizationId, 'rta', input.body.client_id)
   const saved = await insertRtaSnapshot({
     organizationId,
-    client_id: input.body.client_id,
     traffic_file_no: input.body.traffic_file_no,
     total_tickets: input.body.total_tickets,
     total_amount: input.body.total_amount,
@@ -68,7 +62,7 @@ export async function saveRtaSnapshot(input: {
     organizationId,
     snapshotId: saved.id,
   })
-  return { id: saved.id, client_id: saved.client_id }
+  return { id: saved.id, organizationId: saved.organizationId }
 }
 
 async function organizationForRead(input: {

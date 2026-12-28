@@ -11,17 +11,13 @@ import type { AccessContext } from '../../types/access.js'
 import { forbiddenError, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { assertPermission } from '../authorization/authorization.service.js'
-import {
-  assertBoundClientId,
-  parseOptionalDate,
-  resolveIngestOrganization,
-} from '../integrations/integration.service.js'
+import { parseOptionalDate, resolveIngestOrganization } from '../integrations/integration.service.js'
 import type { CreateSalikBody, ListSalikQuery } from '../../validations/salik.validation.js'
 
 function toPublic(record: SalikSnapshotRecord) {
   return {
     id: record.id,
-    client_id: record.client_id,
+    organizationId: record.organizationId,
     account_name: record.account_name,
     available_balance: record.available_balance,
     last_updated: record.last_updated,
@@ -55,10 +51,8 @@ export async function saveSalikSnapshot(input: {
   if (organizationId !== input.body.organizationId) {
     throw forbiddenError('organizationId does not match the authenticated client.')
   }
-  await assertBoundClientId(organizationId, 'salik', input.body.client_id)
   const saved = await insertSalikSnapshot({
     organizationId,
-    client_id: input.body.client_id,
     account_name: input.body.account_name,
     available_balance: input.body.available_balance,
     last_updated: input.body.last_updated,
@@ -72,7 +66,7 @@ export async function saveSalikSnapshot(input: {
     organizationId,
     snapshotId: saved.id,
   })
-  return { id: saved.id, client_id: saved.client_id }
+  return { id: saved.id, organizationId: saved.organizationId }
 }
 
 async function organizationForRead(input: {

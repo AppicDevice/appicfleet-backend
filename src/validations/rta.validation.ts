@@ -2,11 +2,6 @@ import { z } from 'zod'
 import { moneySchema } from './vehicle.validation.js'
 import { objectIdSchema, paginationQuerySchema } from './common.validation.js'
 
-const clientIdSchema = z
-  .union([z.string(), z.number()])
-  .transform((value) => String(value).trim())
-  .pipe(z.string().min(1).max(64))
-
 const moneyInputSchema = z.union([z.string(), z.number()]).transform((value) => String(value).trim()).pipe(moneySchema)
 
 const optionalFineText = z.union([z.string(), z.number()]).optional()
@@ -46,7 +41,6 @@ const rtaFineSchema = z
 
 export const createRtaBodySchema = z.object({
   organizationId: objectIdSchema,
-  client_id: clientIdSchema,
   traffic_file_no: z.union([z.string(), z.number()]).transform((value) => String(value).trim()).pipe(z.string().min(1).max(64)),
   total_tickets: z.coerce.number().int().nonnegative(),
   total_amount: moneyInputSchema,
