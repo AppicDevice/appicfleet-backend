@@ -22,6 +22,23 @@ export type BookingPricing = {
   quantityDays: number
   totalAmount: string
   rateType: string
+  extrasTotal?: string
+  taxableAmount?: string
+  vatRatePercent?: string
+  vatAmount?: string
+  netAmount?: string
+  grandTotal?: string
+}
+
+export type BookingAddonLine = {
+  code: string
+  name: string
+  category: string
+  chargeType: string
+  qty: number
+  fee: string
+  amount: string
+  oneTime: boolean
 }
 
 export type BookingRecord = {
@@ -44,6 +61,11 @@ export type BookingRecord = {
   campaignReference?: string
   externalReference?: string
   notes?: string
+  emirate?: string
+  addVat?: boolean
+  amountContainsVat?: boolean
+  paid?: boolean
+  addons?: BookingAddonLine[]
   pricing?: BookingPricing
   holdExpiresAt?: Date
   assignmentId?: string
@@ -73,6 +95,11 @@ type Persistable = {
   campaignReference?: string
   externalReference?: string
   notes?: string
+  emirate?: string
+  addVat?: boolean
+  amountContainsVat?: boolean
+  paid?: boolean
+  addons?: BookingAddonLine[]
   pricing?: BookingPricing
   holdExpiresAt?: Date
   assignmentId?: { toString(): string }
@@ -103,6 +130,11 @@ function toRecord(doc: Persistable): BookingRecord {
     campaignReference: doc.campaignReference,
     externalReference: doc.externalReference,
     notes: doc.notes,
+    emirate: doc.emirate,
+    addVat: doc.addVat,
+    amountContainsVat: doc.amountContainsVat,
+    paid: doc.paid === true,
+    addons: doc.addons?.map((row) => ({ ...row })),
     pricing: doc.pricing ? { ...doc.pricing } : undefined,
     holdExpiresAt: doc.holdExpiresAt,
     assignmentId: doc.assignmentId?.toString(),
@@ -152,6 +184,11 @@ export type NewBooking = {
   campaignReference?: string
   externalReference?: string
   notes?: string
+  emirate?: string
+  addVat?: boolean
+  amountContainsVat?: boolean
+  paid?: boolean
+  addons?: BookingAddonLine[]
   pricing?: BookingPricing
   holdExpiresAt?: Date
   assignmentId?: string
@@ -207,6 +244,11 @@ export type BookingPatch = {
   startsAt?: Date
   endsAt?: Date
   notes?: string | null
+  emirate?: string | null
+  addVat?: boolean
+  amountContainsVat?: boolean
+  paid?: boolean
+  addons?: BookingAddonLine[] | null
   sourceChannel?: string | null
   campaignReference?: string | null
   externalReference?: string | null
@@ -229,6 +271,11 @@ function toSet(patch: BookingPatch): Record<string, unknown> {
   if (patch.startsAt) set.startsAt = patch.startsAt
   if (patch.endsAt) set.endsAt = patch.endsAt
   if (patch.notes !== undefined) set.notes = patch.notes
+  if (patch.emirate !== undefined) set.emirate = patch.emirate
+  if (patch.addVat !== undefined) set.addVat = patch.addVat
+  if (patch.amountContainsVat !== undefined) set.amountContainsVat = patch.amountContainsVat
+  if (patch.paid !== undefined) set.paid = patch.paid
+  if (patch.addons) set.addons = patch.addons
   if (patch.sourceChannel !== undefined) set.sourceChannel = patch.sourceChannel
   if (patch.campaignReference !== undefined) set.campaignReference = patch.campaignReference
   if (patch.externalReference !== undefined) set.externalReference = patch.externalReference
@@ -246,6 +293,8 @@ function toUnset(patch: BookingPatch): Record<string, 1> {
   if (patch.vehiclePlate === null) unset.vehiclePlate = 1
   if (patch.assignmentId === null) unset.assignmentId = 1
   if (patch.pricing === null) unset.pricing = 1
+  if (patch.addons === null) unset.addons = 1
+  if (patch.emirate === null) unset.emirate = 1
   return unset
 }
 
@@ -277,6 +326,14 @@ export async function updateDraftBooking(
   patch: BookingPatch,
 ): Promise<BookingRecord | null> {
   return transitionBooking(id, organizationId, BOOKING_STATUSES.DRAFT, BOOKING_STATUSES.DRAFT, patch)
+}
+
+export async function updateConfirmedBookingPaid(
+  id: string,
+  organizationId: string,
+  paid: boolean,
+): Promise<BookingRecord | null> {
+  return transitionBooking(id, organizationId, BOOKING_STATUSES.CONFIRMED, BOOKING_STATUSES.CONFIRMED, { paid })
 }
 
 export type ListBookingsInput = {
@@ -460,7 +517,8 @@ export async function findCandidateVehicles(input: {
   if (!organizationId) return []
   const filter: FilterQuery<unknown> = {
     organizationId,
-    status: { $nin: ['INACTIVE', 'OUT_OF_SERVICE', 'MAINTENANCE', 'INSPECTION'] },
+    status: { $in: ['AVAILABLE', 'RESERVED'] },
+    deletedAt: null,
   }
   if (input.branchId) filter.branchId = toObjectId(input.branchId)
   else if (input.branchIds) filter.branchId = { $in: toObjectIds(input.branchIds) }
@@ -493,8 +551,8 @@ export async function findOverlappingAssignmentVehicleIds(
   startsAt: Date,
   endsAt: Date,
 ): Promise<Set<string>> {
-  const { findUnavailableVehicleIds } = await import('../../services/vehicles/vehicle-availability.service.js')
-  return new Set(await findUnavailableVehicleIds(organizationId, startsAt, endsAt, vehicleIds))
+  const { findBusyVehicleIdsAmong } = await import('../vehicles/vehicle-assignment.repository.js')
+  return findBusyVehicleIdsAmong(organizationId, vehicleIds, startsAt, endsAt)
 }
 
 export type ClaimResult =

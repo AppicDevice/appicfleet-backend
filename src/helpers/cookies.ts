@@ -3,6 +3,9 @@ import { env } from '../config/env.js'
 
 export const REFRESH_COOKIE_NAME = 'fleet_refresh'
 
+/** Chrome caps cookie lifetime at 400 days. Each refresh renews the cookie. */
+const REFRESH_COOKIE_MAX_AGE_MS = 400 * 24 * 60 * 60 * 1000
+
 function cookieOptions(): CookieOptions {
   return {
     httpOnly: true,
@@ -12,10 +15,10 @@ function cookieOptions(): CookieOptions {
   }
 }
 
-export function setRefreshCookie(res: Response, token: string, expiresAt: Date): void {
+export function setRefreshCookie(res: Response, token: string, _expiresAt: Date): void {
   res.cookie(REFRESH_COOKIE_NAME, token, {
     ...cookieOptions(),
-    expires: expiresAt,
+    maxAge: REFRESH_COOKIE_MAX_AGE_MS,
   })
 }
 

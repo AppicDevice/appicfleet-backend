@@ -62,8 +62,6 @@ export async function rotateRefreshToken(input: {
     return 'reused'
   }
 
-  if (current.expiresAt.getTime() <= Date.now()) return 'expired'
-
   const revoked = await RefreshToken.updateOne(
     { _id: currentId, revokedAt: null },
     { $set: { revokedAt: new Date(), replacedById: nextId } },
@@ -113,7 +111,7 @@ export async function listRefreshSessions(userId: string) {
     createdAt: doc.createdAt ? doc.createdAt.toISOString() : new Date().toISOString(),
     expiresAt: doc.expiresAt.toISOString(),
     revokedAt: doc.revokedAt ? doc.revokedAt.toISOString() : null,
-    active: !doc.revokedAt && doc.expiresAt.getTime() > Date.now(),
+    active: !doc.revokedAt,
   }))
 }
 

@@ -7,7 +7,6 @@ import jwt from 'jsonwebtoken'
 import {
   signAccessToken,
   signRefreshToken,
-  TokenError,
   verifyRefreshToken,
 } from '../../lib/jwt/index.js'
 import {
@@ -270,10 +269,7 @@ export async function refresh(refreshToken: string): Promise<IssuedSession> {
   let claims: { sub: string; jti: string }
   try {
     claims = verifyRefreshToken(refreshToken)
-  } catch (error) {
-    if (error instanceof TokenError && error.reason === 'expired') {
-      throw new AppError('Refresh token has expired.', 401, ERROR_CODES.TOKEN_EXPIRED)
-    }
+  } catch {
     throw new AppError('Refresh token is invalid.', 401, ERROR_CODES.TOKEN_INVALID)
   }
 
@@ -302,9 +298,6 @@ export async function refresh(refreshToken: string): Promise<IssuedSession> {
     expiresAt: nextRefresh.expiresAt,
   })
 
-  if (rotated === 'expired') {
-    throw new AppError('Refresh token has expired.', 401, ERROR_CODES.TOKEN_EXPIRED)
-  }
   if (rotated !== 'rotated') {
     throw new AppError('Refresh token is no longer valid.', 401, ERROR_CODES.TOKEN_INVALID)
   }

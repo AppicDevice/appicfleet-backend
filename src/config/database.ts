@@ -1,5 +1,6 @@
 import mongoose from 'mongoose'
 import { ensureIndexes } from '../database/indexes/ensure.js'
+import { ensureVehicleLookupIndexesSafe } from '../database/indexes/vehicle-indexes.js'
 import { getMigrationStatus } from '../database/migrations/runner.js'
 import { logger } from '../lib/logger/index.js'
 import { env } from './env.js'
@@ -31,6 +32,7 @@ export async function connectDatabase(options: ConnectOptions = {}): Promise<voi
   if (syncIndexes) {
     await ensureIndexes()
   }
+  await ensureVehicleLookupIndexesSafe()
 
   if (runPendingMigrationCheck) {
     try {

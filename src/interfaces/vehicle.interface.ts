@@ -92,9 +92,9 @@ export interface IVehicle {
   organizationId: Types.ObjectId
   legalEntityId: Types.ObjectId
   branchId: Types.ObjectId
-  /** Uppercase, unique within the organization. */
+  /** Uppercase plate / licence number. */
   plateNumber: string
-  /** Omitted (never null/empty) when unknown; unique within the organization when present. */
+  /** Omitted (never null/empty) when unknown. */
   vin?: string
   make: string
   model: string

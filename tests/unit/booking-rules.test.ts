@@ -29,6 +29,7 @@ const interval = (from: string, to: string) => ({ starts: at(from), ends: at(to)
 describe('booking transitions', () => {
   it('allows the booking lifecycle', () => {
     assert.equal(canTransition(BOOKING_STATUSES.DRAFT, BOOKING_STATUSES.HOLD), true)
+    assert.equal(canTransition(BOOKING_STATUSES.DRAFT, BOOKING_STATUSES.CONFIRMED), true)
     assert.equal(canTransition(BOOKING_STATUSES.HOLD, BOOKING_STATUSES.CONFIRMED), true)
     assert.equal(canTransition(BOOKING_STATUSES.HOLD, BOOKING_STATUSES.EXPIRED), true)
     assert.equal(canTransition(BOOKING_STATUSES.HOLD, BOOKING_STATUSES.CANCELLED), true)
@@ -37,7 +38,7 @@ describe('booking transitions', () => {
   })
 
   it('rejects invalid transitions', () => {
-    assert.equal(canTransition(BOOKING_STATUSES.DRAFT, BOOKING_STATUSES.CONFIRMED), false)
+    assert.equal(canTransition(BOOKING_STATUSES.DRAFT, BOOKING_STATUSES.CONVERTED), false)
     assert.equal(canTransition(BOOKING_STATUSES.CANCELLED, BOOKING_STATUSES.CONFIRMED), false)
     assert.equal(canTransition(BOOKING_STATUSES.EXPIRED, BOOKING_STATUSES.CONFIRMED), false)
     assert.equal(canTransition(BOOKING_STATUSES.RELEASED, BOOKING_STATUSES.CONFIRMED), false)

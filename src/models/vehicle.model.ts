@@ -98,7 +98,7 @@ const vehicleSchema = new Schema<IVehicle>(
     legalEntityId: { type: Schema.Types.ObjectId, ref: 'LegalEntity', required: true },
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     plateNumber: { type: String, required: true, uppercase: true, trim: true, maxlength: 20 },
-    // No default: the field is omitted when unknown so the partial unique index ignores it.
+    // No default: omit the field when the VIN is unknown.
     vin: { type: String, uppercase: true, trim: true, maxlength: 32 },
     make: { type: String, required: true, trim: true, maxlength: 60 },
     model: { type: String, required: true, trim: true, maxlength: 60 },
@@ -156,17 +156,8 @@ const vehicleSchema = new Schema<IVehicle>(
   { timestamps: true, collection: 'vehicles' },
 )
 
-vehicleSchema.index(
-  { organizationId: 1, plateNumber: 1 },
-  { unique: true, partialFilterExpression: { deletedAt: null } },
-)
-vehicleSchema.index(
-  { organizationId: 1, vin: 1 },
-  {
-    unique: true,
-    partialFilterExpression: { vin: { $type: 'string' }, deletedAt: null },
-  },
-)
+vehicleSchema.index({ organizationId: 1, plateNumber: 1 })
+vehicleSchema.index({ organizationId: 1, vin: 1 })
 vehicleSchema.index({ organizationId: 1, branchId: 1, status: 1 })
 vehicleSchema.index({ organizationId: 1, status: 1 })
 vehicleSchema.index({ organizationId: 1, complianceState: 1 })

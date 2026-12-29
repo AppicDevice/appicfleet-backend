@@ -7,7 +7,7 @@ import {
 } from '../../constants/bookings.js'
 import { CUSTOMER_STATUSES } from '../../constants/customers.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
-import { toPublicEnum } from '../../constants/vehicles.js'
+import { toPublicEnum, VEHICLE_STATUSES } from '../../constants/vehicles.js'
 import { findBranchById } from '../../repositories/branches/branch.repository.js'
 import {
   allocateBookingNumber,
@@ -26,15 +26,21 @@ import {
   listStatusEvents,
   releaseClaim,
   transitionBooking,
+  updateConfirmedBookingPaid,
   updateDraftBooking,
   type BookingRecord,
 } from '../../repositories/bookings/booking.repository.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
 import {
+  findActiveAssignmentsOverlapping,
   insertVehicleAssignment,
   releaseVehicleAssignment,
 } from '../../repositories/vehicles/vehicle-assignment.repository.js'
-import { findVehicleById, type VehicleRecord } from '../../repositories/vehicles/vehicle.repository.js'
+import {
+  findVehicleById,
+  transitionVehicleStatus,
+  type VehicleRecord,
+} from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
@@ -57,12 +63,53 @@ import { loadAccessibleVehicle } from '../vehicles/vehicle-access.js'
 import { withVehicleLock } from '../vehicles/vehicle-lock.service.js'
 import { canAccessBooking, isOrganizationWide, loadAccessibleBooking, resolveBookingOrganization } from './booking-access.js'
 import { toBookingResource, toStatusEventResource, type BookingResource } from './booking.mapper.js'
-import { quoteBooking } from './booking-pricing.js'
+import { quoteBooking, quoteBookingReservation } from './booking-pricing.js'
 import { canTransition, holdIsOpen, isValidInterval } from './booking-rules.js'
 import { logger } from '../../lib/logger/index.js'
 
 function holdUntil(now: Date, minutes: number | undefined): Date {
   return new Date(now.getTime() + (minutes ?? HOLD_DEFAULT_MINUTES) * 60_000)
+}
+
+function assertFuturePickup(startsAt: Date) {
+  if (startsAt.getTime() <= Date.now()) {
+    throw invalidField('startsAt', 'Pickup must be today or a future date, and the pickup time must still be ahead.')
+  }
+}
+
+/**
+ * A booking holds only its own window. The vehicle is Reserved while a hold covers now,
+ * and Available again on every other day so a later booking can use those dates.
+ */
+async function refreshVehicleHoldStatus(vehicleId: string | undefined, organizationId: string) {
+  if (!vehicleId) return
+  const vehicle = await findVehicleById(vehicleId)
+  if (!vehicle || vehicle.organizationId !== organizationId) return
+  if (vehicle.status !== VEHICLE_STATUSES.AVAILABLE && vehicle.status !== VEHICLE_STATUSES.RESERVED) return
+  const now = new Date()
+  const covering = await findActiveAssignmentsOverlapping(
+    vehicle.id,
+    organizationId,
+    now,
+    new Date(now.getTime() + 1),
+  )
+  if (covering.length > 0 && vehicle.status === VEHICLE_STATUSES.AVAILABLE) {
+    await transitionVehicleStatus(
+      vehicle.id,
+      organizationId,
+      VEHICLE_STATUSES.AVAILABLE,
+      VEHICLE_STATUSES.RESERVED,
+    )
+    return
+  }
+  if (covering.length === 0 && vehicle.status === VEHICLE_STATUSES.RESERVED) {
+    await transitionVehicleStatus(
+      vehicle.id,
+      organizationId,
+      VEHICLE_STATUSES.RESERVED,
+      VEHICLE_STATUSES.AVAILABLE,
+    )
+  }
 }
 
 async function requireCustomer(ctx: AccessContext, customerId: string, organizationId: string) {
@@ -130,10 +177,16 @@ async function reserveWindow(
   if (!current || current.organizationId !== vehicle.organizationId) {
     throw notFound('Vehicle was not found.')
   }
+  if (current.status !== VEHICLE_STATUSES.AVAILABLE && current.status !== VEHICLE_STATUSES.RESERVED) {
+    throw conflict('That vehicle is no longer available for this period. Choose another vehicle or time.')
+  }
   await assertVehicleAssignable(
     current,
     { startsAt, endsAt },
-    { message: 'That vehicle is no longer available for this period. Choose another vehicle or time.' },
+    {
+      assignmentOnly: true,
+      message: 'That vehicle is no longer available for this period. Choose another vehicle or time.',
+    },
   )
   return insertVehicleAssignment({
     vehicleId: current.id,
@@ -201,21 +254,29 @@ export async function createDraft(
   if (!isValidInterval(input.startsAt, input.endsAt)) {
     throw invalidField('endsAt', 'Return must be after pickup')
   }
+  assertFuturePickup(input.startsAt)
+  if (!input.emirate?.trim()) throw invalidField('emirate', 'Choose the emirate.')
   const customer = await requireCustomer(ctx, input.customerId, organizationId)
-  const vehicle = input.vehicleId ? await requireVehicle(ctx, input.vehicleId, organizationId) : undefined
-  const branchId = vehicle?.branchId ?? customer.branchId
+  const vehicle = await requireVehicle(ctx, input.vehicleId, organizationId)
+  const branchId = vehicle.branchId
   assertBranchAccess(ctx, branchId, organizationId)
   const returnBranch = await requireBranch(ctx, input.returnBranchId ?? branchId, organizationId)
-  const legalEntityId = vehicle?.legalEntityId ?? customer.legalEntityId
+  const legalEntityId = vehicle.legalEntityId
   const bookingNumber = await allocateBookingNumber(organizationId)
-  const pricing = vehicle
-    ? await quoteBooking({
-        vehicleId: vehicle.id,
-        organizationId,
-        startsAt: input.startsAt,
-        endsAt: input.endsAt,
-      })
-    : undefined
+  const quoted = await quoteBookingReservation({
+    vehicleId: vehicle.id,
+    organizationId,
+    vehicleCategory: vehicle.category,
+    startsAt: input.startsAt,
+    endsAt: input.endsAt,
+    addons: input.addons,
+    addVat: input.addVat,
+    amountContainsVat: input.amountContainsVat,
+  })
+  await assertCreditAllowsCommitment(
+    customer,
+    quoted.pricing?.grandTotal ?? quoted.pricing?.totalAmount ?? '0.00',
+  )
   const booking = await insertBooking({
     organizationId,
     legalEntityId,
@@ -223,10 +284,10 @@ export async function createDraft(
     returnBranchId: returnBranch.id,
     bookingNumber,
     customerId: customer.id,
-    vehicleId: vehicle?.id,
-    vehicleCategory: vehicle?.category,
+    vehicleId: vehicle.id,
+    vehicleCategory: vehicle.category,
     customerDisplayName: customer.displayName,
-    vehiclePlate: vehicle?.plateNumber,
+    vehiclePlate: vehicle.plateNumber,
     startsAt: input.startsAt,
     endsAt: input.endsAt,
     status: BOOKING_STATUSES.DRAFT,
@@ -235,7 +296,12 @@ export async function createDraft(
     campaignReference: input.campaignReference,
     externalReference: input.externalReference,
     notes: input.notes,
-    pricing,
+    emirate: input.emirate.trim(),
+    addVat: input.addVat !== false,
+    amountContainsVat: input.amountContainsVat === true,
+    paid: input.paid === true,
+    addons: quoted.addons,
+    pricing: quoted.pricing,
     createdBy: ctx.userId,
   })
   await writeHistory(booking, undefined, BOOKING_STATUSES.DRAFT, 'created', ctx.userId)
@@ -249,7 +315,55 @@ export async function createDraft(
     metadata: { bookingNumber, source: booking.source },
     meta,
   })
-  return toBookingResource(booking)
+  const reserved = await reserveConfirmedBooking(ctx, booking, vehicle, meta)
+  return toBookingResource(reserved)
+}
+
+async function reserveConfirmedBooking(
+  ctx: AccessContext,
+  booking: BookingRecord,
+  vehicle: VehicleRecord,
+  meta: RequestMeta,
+): Promise<BookingRecord> {
+  assertMove(booking.status, BOOKING_STATUSES.CONFIRMED)
+  const confirmed = await withVehicleLock(vehicle.id, async () => {
+    const current = await findBookingInOrg(booking.id, booking.organizationId)
+    if (!current || current.status !== BOOKING_STATUSES.DRAFT) {
+      throw conflict('Booking changed in the meantime. Reload and retry.')
+    }
+    const assignment = await reserveWindow(
+      vehicle,
+      current.startsAt,
+      current.endsAt,
+      `Booking ${current.bookingNumber}`,
+      ctx.userId,
+    )
+    const updated = await transitionBooking(
+      current.id,
+      current.organizationId,
+      BOOKING_STATUSES.DRAFT,
+      BOOKING_STATUSES.CONFIRMED,
+      { assignmentId: assignment.id },
+    )
+    if (!updated) {
+      await releaseVehicleAssignment(vehicle.id, vehicle.organizationId, assignment.id)
+      throw conflict('Booking changed in the meantime. Reload and retry.')
+    }
+    await refreshVehicleHoldStatus(vehicle.id, vehicle.organizationId)
+    return updated
+  })
+  await writeHistory(confirmed, BOOKING_STATUSES.DRAFT, BOOKING_STATUSES.CONFIRMED, 'reserved', ctx.userId)
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.BOOKING_CONFIRM,
+    entityType: AUDIT_ENTITY_TYPES.BOOKING,
+    entityId: confirmed.id,
+    actorUserId: ctx.userId,
+    organizationId: confirmed.organizationId,
+    branchId: confirmed.branchId,
+    metadata: { bookingNumber: confirmed.bookingNumber, reservedOnCreate: true },
+    meta,
+  })
+  return confirmed
 }
 
 export async function updateDraft(
@@ -260,6 +374,24 @@ export async function updateDraft(
 ): Promise<BookingResource> {
   assertPermission(ctx, PERMISSIONS.BOOKING_UPDATE)
   const booking = await loadAccessibleBooking(ctx, id)
+  if (booking.status === BOOKING_STATUSES.CONFIRMED && input.paid !== undefined) {
+    const otherFields = Object.entries(input).filter(([key, value]) => key !== 'paid' && value !== undefined)
+    if (otherFields.length === 0) {
+      const updated = await updateConfirmedBookingPaid(booking.id, booking.organizationId, input.paid)
+      if (!updated) throw conflict('Booking changed in the meantime. Reload and retry.')
+      await recordAuditEvent({
+        action: AUDIT_ACTIONS.BOOKING_UPDATE,
+        entityType: AUDIT_ENTITY_TYPES.BOOKING,
+        entityId: booking.id,
+        actorUserId: ctx.userId,
+        organizationId: booking.organizationId,
+        branchId: booking.branchId,
+        metadata: { bookingNumber: booking.bookingNumber, paid: input.paid },
+        meta,
+      })
+      return toBookingResource(updated)
+    }
+  }
   if (booking.status !== BOOKING_STATUSES.DRAFT) {
     throw invalidField('status', 'Only a draft booking can be edited')
   }
@@ -269,6 +401,7 @@ export async function updateDraft(
   const startsAt = input.startsAt ?? booking.startsAt
   const endsAt = input.endsAt ?? booking.endsAt
   if (!isValidInterval(startsAt, endsAt)) throw invalidField('endsAt', 'Return must be after pickup')
+  assertFuturePickup(startsAt)
 
   const customer = input.customerId
     ? await requireCustomer(ctx, input.customerId, booking.organizationId)
@@ -284,14 +417,21 @@ export async function updateDraft(
     input.returnBranchId ?? (vehicle ? vehicle.branchId : booking.returnBranchId),
     booking.organizationId,
   )
-  const pricing = vehicle
-    ? await quoteBooking({
+  const quoted = vehicle
+    ? await quoteBookingReservation({
         vehicleId: vehicle.id,
         organizationId: booking.organizationId,
+        vehicleCategory: vehicle.category,
         startsAt,
         endsAt,
+        addons:
+          input.addons === undefined
+            ? booking.addons?.map((row) => ({ code: row.code, qty: row.qty }))
+            : (input.addons ?? []),
+        addVat: input.addVat ?? booking.addVat,
+        amountContainsVat: input.amountContainsVat ?? booking.amountContainsVat,
       })
-    : undefined
+    : { pricing: undefined, addons: [] }
   const updated = await updateDraftBooking(booking.id, booking.organizationId, {
     customerId: customer.id,
     customerDisplayName: customer.displayName,
@@ -304,10 +444,15 @@ export async function updateDraft(
     startsAt,
     endsAt,
     notes: input.notes === undefined ? undefined : input.notes,
+    emirate: input.emirate === undefined ? undefined : input.emirate,
+    addVat: input.addVat,
+    amountContainsVat: input.amountContainsVat,
+    paid: input.paid,
+    addons: quoted.addons,
     sourceChannel: input.sourceChannel === undefined ? undefined : input.sourceChannel,
     campaignReference: input.campaignReference === undefined ? undefined : input.campaignReference,
     externalReference: input.externalReference === undefined ? undefined : input.externalReference,
-    pricing: pricing ?? null,
+    pricing: quoted.pricing ?? null,
   })
   if (!updated) throw conflict('Booking changed in the meantime. Reload and retry.')
   await recordAuditEvent({
@@ -338,11 +483,15 @@ async function openHold(
     if (!current || current.status !== BOOKING_STATUSES.DRAFT) {
       throw conflict('Booking changed in the meantime. Reload and retry.')
     }
-    const pricing = await quoteBooking({
+    const quoted = await quoteBookingReservation({
       vehicleId: vehicle.id,
       organizationId: booking.organizationId,
+      vehicleCategory: vehicle.category,
       startsAt: current.startsAt,
       endsAt: current.endsAt,
+      addons: current.addons?.map((row) => ({ code: row.code, qty: row.qty })),
+      addVat: current.addVat,
+      amountContainsVat: current.amountContainsVat,
     })
     const assignment = await reserveWindow(
       vehicle,
@@ -356,12 +505,18 @@ async function openHold(
       current.organizationId,
       BOOKING_STATUSES.DRAFT,
       BOOKING_STATUSES.HOLD,
-      { assignmentId: assignment.id, holdExpiresAt: expiresAt, pricing: pricing ?? null },
+      {
+        assignmentId: assignment.id,
+        holdExpiresAt: expiresAt,
+        pricing: quoted.pricing ?? null,
+        addons: quoted.addons,
+      },
     )
     if (!updated) {
       await releaseVehicleAssignment(vehicle.id, vehicle.organizationId, assignment.id)
       throw conflict('Booking changed in the meantime. Reload and retry.')
     }
+    await refreshVehicleHoldStatus(vehicle.id, vehicle.organizationId)
     return updated
   })
   await writeHistory(held, BOOKING_STATUSES.DRAFT, BOOKING_STATUSES.HOLD, 'hold', ctx.userId)
@@ -400,6 +555,7 @@ async function expireHoldLocked(
   if (current.holdExpiresAt && current.holdExpiresAt.getTime() > Date.now()) return null
   if (current.vehicleId && current.assignmentId) {
     await releaseVehicleAssignment(current.vehicleId, current.organizationId, current.assignmentId)
+    await refreshVehicleHoldStatus(current.vehicleId, current.organizationId)
   }
   const expired = await transitionBooking(
     current.id,
@@ -460,6 +616,7 @@ export async function confirmBooking(
       vehicle,
       { startsAt: current.startsAt, endsAt: current.endsAt },
       {
+        assignmentOnly: true,
         excludeAssignmentIds: current.assignmentId ? [current.assignmentId] : [],
         message:
           'That vehicle is no longer available for this period. Place a new hold on another vehicle or time.',
@@ -472,7 +629,10 @@ export async function confirmBooking(
     }
     if (customer) {
       // D031 — confirm revalidates blacklist + credit (exposure includes commitments).
-      await assertCreditAllowsCommitment(customer, current.pricing?.totalAmount ?? '0.00')
+      await assertCreditAllowsCommitment(
+        customer,
+        current.pricing?.grandTotal ?? current.pricing?.totalAmount ?? '0.00',
+      )
     }
 
     const updated = await transitionBooking(
@@ -482,6 +642,7 @@ export async function confirmBooking(
       BOOKING_STATUSES.CONFIRMED,
     )
     if (!updated) throw conflict('Booking changed in the meantime. Reload and retry.')
+    await refreshVehicleHoldStatus(vehicle.id, vehicle.organizationId)
     return { booking: updated, changed: true }
   })
 
@@ -524,6 +685,7 @@ export async function cancelBooking(
     if (current.status === BOOKING_STATUSES.CANCELLED) return { booking: current }
     assertMove(current.status, BOOKING_STATUSES.CANCELLED)
     await releaseWindow(current)
+    await refreshVehicleHoldStatus(current.vehicleId, current.organizationId)
     const updated = await transitionBooking(
       current.id,
       current.organizationId,
@@ -572,6 +734,7 @@ export async function releaseHold(
     if (current.status === BOOKING_STATUSES.RELEASED) return current
     assertMove(current.status, BOOKING_STATUSES.RELEASED)
     await releaseWindow(current)
+    await refreshVehicleHoldStatus(current.vehicleId, current.organizationId)
     const updated = await transitionBooking(
       current.id,
       current.organizationId,
@@ -640,38 +803,43 @@ export async function searchAvailability(ctx: AccessContext, query: Availability
     legalEntityIds,
     category: query.category,
     ownershipType: query.ownershipType,
-    limit: 100,
+    limit: 500,
   })
+  for (const candidate of candidates) {
+    if (candidate.status === VEHICLE_STATUSES.RESERVED) {
+      await refreshVehicleHoldStatus(candidate.id, candidate.organizationId)
+    }
+  }
   const blocked = await findOverlappingAssignmentVehicleIds(
     organizationId,
     candidates.map((vehicle) => vehicle.id),
     query.startsAt,
     query.endsAt,
   )
-  const { evaluateVehicleAvailability } = await import('../vehicles/vehicle-availability.service.js')
-  const rentable = []
-  for (const candidate of candidates) {
-    if (blocked.has(candidate.id)) continue
-    const vehicle = await findVehicleById(candidate.id)
-    if (!vehicle) continue
-    const decision = await evaluateVehicleAvailability(vehicle, {
-      startsAt: query.startsAt,
-      endsAt: query.endsAt,
-    })
-    if (decision.available) rentable.push(candidate)
-  }
-  const items = rentable
-    .map((vehicle) => ({
-      id: vehicle.id,
-      plateNumber: vehicle.plateNumber,
-      make: vehicle.make,
-      model: vehicle.model,
-      year: vehicle.year,
-      category: toPublicEnum(vehicle.category),
-      status: toPublicEnum(vehicle.status),
-      ownershipType: toPublicEnum(vehicle.ownershipType),
-      branchId: vehicle.branchId,
-    }))
+  const rentable = candidates.filter((candidate) => !blocked.has(candidate.id))
+  const items = await Promise.all(
+    rentable.map(async (vehicle) => {
+      const quote = await quoteBooking({
+        vehicleId: vehicle.id,
+        organizationId,
+        startsAt: query.startsAt,
+        endsAt: query.endsAt,
+      })
+      return {
+        id: vehicle.id,
+        plateNumber: vehicle.plateNumber,
+        make: vehicle.make,
+        model: vehicle.model,
+        year: vehicle.year,
+        category: vehicle.category,
+        status: toPublicEnum(vehicle.status),
+        ownershipType: toPublicEnum(vehicle.ownershipType),
+        branchId: vehicle.branchId,
+        dailyRate: quote?.unitAmount,
+        currency: quote?.currency,
+      }
+    }),
+  )
   return { items, startsAt: query.startsAt.toISOString(), endsAt: query.endsAt.toISOString() }
 }
 
@@ -797,6 +965,7 @@ export async function intakeBooking(
       if (result.slot) slots.push(result.slot)
     }
 
+    assertFuturePickup(input.startsAt)
     const customer = await requireCustomer(ctx, input.customerId, organizationId)
     const vehicle = await requireVehicle(ctx, input.vehicleId, organizationId)
     assertBranchAccess(ctx, vehicle.branchId, organizationId)
@@ -817,7 +986,7 @@ export async function intakeBooking(
         ctx.userId,
       )
       try {
-        return await insertBooking({
+        const created = await insertBooking({
           organizationId,
           legalEntityId: vehicle.legalEntityId,
           branchId: vehicle.branchId,
@@ -841,6 +1010,8 @@ export async function intakeBooking(
           assignmentId: assignment.id,
           createdBy: ctx.userId,
         })
+        await refreshVehicleHoldStatus(vehicle.id, vehicle.organizationId)
+        return created
       } catch (error) {
         await releaseVehicleAssignment(vehicle.id, vehicle.organizationId, assignment.id)
         throw error

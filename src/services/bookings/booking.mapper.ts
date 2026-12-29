@@ -21,12 +21,32 @@ export type BookingResource = {
   campaignReference?: string
   externalReference?: string
   notes?: string
+  emirate?: string
+  addVat?: boolean
+  amountContainsVat?: boolean
+  paid?: boolean
+  addons?: Array<{
+    code: string
+    name: string
+    category: string
+    chargeType: string
+    qty: number
+    fee: string
+    amount: string
+    oneTime: boolean
+  }>
   pricing?: {
     currency: string
     unitAmount: string
     quantityDays: number
     totalAmount: string
     rateType: string
+    extrasTotal?: string
+    taxableAmount?: string
+    vatRatePercent?: string
+    vatAmount?: string
+    netAmount?: string
+    grandTotal?: string
   }
   holdExpiresAt?: string
   /** Present once a future contract conversion has been recorded. No contract is created here. */
@@ -57,6 +77,15 @@ export function toBookingResource(booking: BookingRecord): BookingResource {
     campaignReference: booking.campaignReference,
     externalReference: booking.externalReference,
     notes: booking.notes,
+    emirate: booking.emirate,
+    addVat: booking.addVat,
+    amountContainsVat: booking.amountContainsVat,
+    paid: booking.paid === true,
+    addons: booking.addons?.map((row) => ({
+      ...row,
+      category: toPublicEnum(row.category),
+      chargeType: toPublicEnum(row.chargeType),
+    })),
     pricing: booking.pricing ? { ...booking.pricing, rateType: toPublicEnum(booking.pricing.rateType) } : undefined,
     holdExpiresAt: booking.holdExpiresAt?.toISOString(),
     conversionKey: booking.conversionKey,

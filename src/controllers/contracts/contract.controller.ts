@@ -248,7 +248,7 @@ export const downloadAgreementHistoryHandler = asyncHandler(async (req, res) => 
 export const convertFromBookingHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
   const contract = await convertBookingToContract(requireAccess(req), params.id, getRequestMeta(req))
-  sendSuccess(res, 'Booking converted to a contract.', contract, contract.bookingId ? 200 : 201)
+  sendSuccess(res, 'Booking converted to an active contract.', contract, contract.bookingId ? 200 : 201)
 })
 
 export const signatureCallbackHandler = asyncHandler(async (req, res) => {

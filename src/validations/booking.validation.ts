@@ -43,7 +43,7 @@ export const createBookingBodySchema = z
   .object({
     organizationId: objectIdSchema.optional(),
     customerId: objectIdSchema,
-    vehicleId: objectIdSchema.optional(),
+    vehicleId: objectIdSchema,
     returnBranchId: objectIdSchema.optional(),
     ...windowFields,
     source: sourceInput.optional(),
@@ -51,6 +51,19 @@ export const createBookingBodySchema = z
     campaignReference: optionalText(80),
     externalReference: optionalText(120),
     notes: optionalText(2000),
+    emirate: z.string().trim().min(1, 'Choose the emirate').max(40),
+    addVat: z.boolean().optional(),
+    amountContainsVat: z.boolean().optional(),
+    paid: z.boolean().optional(),
+    addons: z
+      .array(
+        z.object({
+          code: z.string().trim().min(1).max(40),
+          qty: z.number().int().min(1).max(20).optional(),
+        }),
+      )
+      .max(40)
+      .optional(),
   })
   .superRefine(windowRefine)
 
@@ -65,6 +78,20 @@ export const updateBookingBodySchema = z
     campaignReference: z.string().trim().max(80).nullable().optional(),
     externalReference: z.string().trim().max(120).nullable().optional(),
     notes: z.string().trim().max(2000).nullable().optional(),
+    emirate: z.string().trim().max(40).nullable().optional(),
+    addVat: z.boolean().optional(),
+    amountContainsVat: z.boolean().optional(),
+    paid: z.boolean().optional(),
+    addons: z
+      .array(
+        z.object({
+          code: z.string().trim().min(1).max(40),
+          qty: z.number().int().min(1).max(20).optional(),
+        }),
+      )
+      .max(40)
+      .nullable()
+      .optional(),
   })
   .refine(atLeastOneField, AT_LEAST_ONE_FIELD_MESSAGE)
   .superRefine((value, ctx) => {

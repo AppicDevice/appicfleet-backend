@@ -32,6 +32,7 @@ import {
   insertVehicleStatusEvent,
   listVehicleStatusEvents,
 } from '../../repositories/vehicles/vehicle-status-event.repository.js'
+import { findActiveAssignmentsOverlapping } from '../../repositories/vehicles/vehicle-assignment.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
@@ -43,6 +44,7 @@ import type {
   VehicleStatsQuery,
   VehicleStatusHistoryQuery,
 } from '../../validations/vehicle.validation.js'
+import { logger } from '../../lib/logger/index.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertBranchAccess, assertPermission } from '../authorization/authorization.service.js'
 import { evaluateCompliance } from './compliance.js'
@@ -236,12 +238,15 @@ export async function addVehicle(
     inspectionExpiresOn: input.compliance?.inspectionExpiresOn,
   }
 
+  const plateNumber = input.plateNumber.trim().toUpperCase()
+  const vin = input.vin?.trim() ? input.vin.trim().toUpperCase() : undefined
+
   const vehicle = await createVehicle({
     organizationId,
     legalEntityId: legalEntity.id,
     branchId: branch.id,
-    plateNumber: input.plateNumber,
-    vin: input.vin,
+    plateNumber,
+    vin,
     make: input.make,
     model: input.model,
     year: input.year,
@@ -267,16 +272,24 @@ export async function addVehicle(
     createdBy: ctx.userId,
   })
 
-  await upsertVehicleMakeForUser({
-    organizationId,
-    userId: ctx.userId,
-    name: vehicle.make,
-  })
-  await upsertVehicleTypeForUser({
-    organizationId,
-    userId: ctx.userId,
-    name: vehicle.category,
-  })
+  try {
+    await upsertVehicleMakeForUser({
+      organizationId,
+      userId: ctx.userId,
+      name: vehicle.make,
+    })
+    await upsertVehicleTypeForUser({
+      organizationId,
+      userId: ctx.userId,
+      name: vehicle.category,
+    })
+  } catch (error) {
+    logger.warn('Vehicle catalog could not be updated after create', {
+      module: 'vehicles',
+      vehicleId: vehicle.id,
+      name: error instanceof Error ? error.name : 'Error',
+    })
+  }
 
   await recordAuditEvent({
     action: AUDIT_ACTIONS.VEHICLE_CREATE,
@@ -534,6 +547,15 @@ export async function deleteVehicle(
 
   if (vehicle.status === VEHICLE_STATUSES.RENTED || vehicle.status === VEHICLE_STATUSES.RESERVED) {
     throw conflict('Cannot delete a vehicle that is rented or reserved. Release it first.')
+  }
+  const openHolds = await findActiveAssignmentsOverlapping(
+    vehicle.id,
+    vehicle.organizationId,
+    new Date(0),
+    new Date('9999-12-31T00:00:00.000Z'),
+  )
+  if (openHolds.length > 0) {
+    throw conflict('Cannot delete a vehicle that has an open booking or rental. Release it first.')
   }
 
   const deleted = await softDeleteVehicle(vehicle.id, vehicle.organizationId, ctx.userId)

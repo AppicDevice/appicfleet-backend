@@ -56,7 +56,7 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
     purpose: 'Reservations and holds that later convert into rental contracts.',
     screens: ['Bookings', 'Booking calendar'],
     statuses: ['draft', 'hold', 'confirmed', 'cancelled', 'converted'],
-    howTo: ['Confirm a booking, then convert it to a contract when the vehicle is handed over.'],
+    howTo: ['A confirmed booking holds the vehicle only for that pickup and return window. Other dates stay available for another booking. Convert it to a contract on or after pickup.'],
   },
   {
     id: 'crm',

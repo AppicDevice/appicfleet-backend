@@ -47,6 +47,7 @@ import { migration046AssignmentPricingSnapshots } from './046_assignment_pricing
 import { migration047OriginalAssignmentHandover } from './047_original_assignment_handover.js'
 import { migration048SalikRtaSnapshots } from './048_salik_rta_snapshots.js'
 import { migration049DropSalikRtaClientId } from './049_drop_salik_rta_client_id.js'
+import { migration050VehiclePlateVinNonunique } from './050_vehicle_plate_vin_nonunique.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -103,4 +104,5 @@ export const migrations: readonly MigrationDefinition[] = [
   migration047OriginalAssignmentHandover,
   migration048SalikRtaSnapshots,
   migration049DropSalikRtaClientId,
+  migration050VehiclePlateVinNonunique,
 ]

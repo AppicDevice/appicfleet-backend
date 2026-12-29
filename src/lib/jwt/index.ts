@@ -23,14 +23,14 @@ export type RefreshTokenClaims = {
   jti: string
 }
 
-function sign(payload: object, secret: string, expiresInSeconds: number): string {
-  const options: SignOptions = { expiresIn: expiresInSeconds }
+function sign(payload: object, secret: string, expiresInSeconds?: number): string {
+  const options: SignOptions = expiresInSeconds ? { expiresIn: expiresInSeconds } : {}
   return jwt.sign(payload, secret, options)
 }
 
-function verify(token: string, secret: string): JwtPayload {
+function verify(token: string, secret: string, ignoreExpiration = false): JwtPayload {
   try {
-    const decoded = jwt.verify(token, secret)
+    const decoded = jwt.verify(token, secret, { ignoreExpiration })
     if (typeof decoded === 'string') throw new TokenError('invalid')
     return decoded
   } catch (error) {
@@ -54,14 +54,17 @@ export function verifyAccessToken(token: string): AccessTokenClaims {
   return { sub: decoded.sub, role: decoded.role as Role }
 }
 
+/** Refresh sessions last until logout. The stored date is a placeholder, not a timeout. */
+export const REFRESH_SESSION_UNTIL = new Date('9999-12-31T23:59:59.000Z')
+
 export function signRefreshToken(userId: string, jti: string): { token: string; expiresAt: Date } {
-  const expiresIn = parseDurationSeconds(env.jwtRefreshExpiresIn)
-  const token = sign({ sub: userId, jti }, env.jwtRefreshSecret, expiresIn)
-  return { token, expiresAt: new Date(Date.now() + expiresIn * 1000) }
+  const token = sign({ sub: userId, jti }, env.jwtRefreshSecret)
+  return { token, expiresAt: REFRESH_SESSION_UNTIL }
 }
 
 export function verifyRefreshToken(token: string): RefreshTokenClaims {
-  const decoded = verify(token, env.jwtRefreshSecret)
+  // Older refresh tokens were issued with a 7-day expiry. Signature and revocation still apply.
+  const decoded = verify(token, env.jwtRefreshSecret, true)
   if (typeof decoded.sub !== 'string' || typeof decoded.jti !== 'string') {
     throw new TokenError('invalid')
   }

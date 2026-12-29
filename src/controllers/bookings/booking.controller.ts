@@ -112,7 +112,7 @@ export const releaseBookingHandler = asyncHandler(async (req, res) => {
 export const convertBookingHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
   const booking = await convertBooking(requireAccess(req), params.id, getRequestMeta(req))
-  sendSuccess(res, 'Booking marked for contract conversion.', booking)
+  sendSuccess(res, 'Booking converted to an active contract.', booking)
 })
 
 export const historyHandler = asyncHandler(async (req, res) => {

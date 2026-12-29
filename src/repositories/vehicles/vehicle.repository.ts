@@ -221,7 +221,7 @@ function toRecord(doc: PersistableVehicle): VehicleRecord {
   }
 }
 
-const DUPLICATE_MESSAGE = 'A vehicle with this plate number or VIN already exists in the organization.'
+const DUPLICATE_MESSAGE = 'The vehicle could not be saved.'
 
 export async function findVehicleById(
   id: string,

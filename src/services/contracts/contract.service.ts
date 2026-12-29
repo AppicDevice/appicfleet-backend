@@ -172,11 +172,7 @@ import type {
   UpdateContractBody,
 } from '../../validations/contract.validation.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
-import {
-  assertPermission,
-  hasBranchAccess,
-  hasPermission,
-} from '../authorization/authorization.service.js'
+import { assertPermission, hasBranchAccess, hasPermission } from '../authorization/authorization.service.js'
 import { loadAccessibleBooking } from '../bookings/booking-access.js'
 import { billableDays } from '../bookings/booking-rules.js'
 import { canAccessCustomer } from '../customers/customer-access.js'
@@ -695,12 +691,14 @@ async function assertVehicleWindowAvailable(
   startsAt: Date,
   endsAt: Date,
   contractId?: string,
+  assignmentOnly = false,
 ): Promise<void> {
   await assertVehicleAssignable(
     vehicle,
     { startsAt, endsAt },
     {
       excludeContractId: contractId,
+      assignmentOnly,
       message: 'That vehicle is no longer available for this period.',
     },
   )
@@ -1525,7 +1523,13 @@ async function reserveApprovedContract(ctx: AccessContext, contract: ContractRec
   if (contract.status !== CONTRACT_STATUSES.APPROVED || !contract.currentVehicleId) return contract
   const vehicle = await requireVehicle(ctx, contract.currentVehicleId, contract.organizationId, contract.type)
   try {
-    await assertVehicleWindowAvailable(vehicle, contract.startsAt, contract.endsAt, contract.id)
+    await assertVehicleWindowAvailable(
+      vehicle,
+      contract.startsAt,
+      contract.endsAt,
+      contract.id,
+      Boolean(contract.bookingId),
+    )
   } catch {
     return contract
   }
@@ -1809,6 +1813,7 @@ async function ensureWindow(
         {
           excludeAssignmentIds: [existing.id],
           excludeContractId: contract.id,
+          assignmentOnly: Boolean(contract.bookingId),
           message: 'That vehicle is no longer available for this period.',
         },
       )
@@ -1842,6 +1847,7 @@ async function ensureWindow(
       { startsAt: contract.startsAt, endsAt: contract.endsAt },
       {
         excludeContractId: contract.id,
+        assignmentOnly: Boolean(contract.bookingId),
         message: 'That vehicle is no longer available for this period.',
       },
     )
@@ -1898,7 +1904,13 @@ async function activateLeaseFromDraft(
     contract.organizationId,
     canonicalContractType(contract.type),
   )
-  await assertVehicleWindowAvailable(vehicle, contract.startsAt, contract.endsAt, contract.id)
+  await assertVehicleWindowAvailable(
+    vehicle,
+    contract.startsAt,
+    contract.endsAt,
+    contract.id,
+    Boolean(contract.bookingId),
+  )
   const terms = await latestTerms(contract.id)
   if (terms && terms.status === 'DRAFT') await acceptTerms(String(terms._id))
   const assignment = await ensureWindow(contract, vehicle, ctx.userId)
@@ -2041,7 +2053,13 @@ export async function activateContract(ctx: AccessContext, id: string, meta: Req
   if (!contract.acceptedTermsVersionId) throw invalidField('terms', 'Approve the contract terms first.')
   if (!contract.currentVehicleId) throw invalidField('vehicleId', 'Choose a vehicle before activation.')
   const vehicle = await requireVehicle(ctx, contract.currentVehicleId, contract.organizationId, contract.type)
-  await assertVehicleWindowAvailable(vehicle, contract.startsAt, contract.endsAt, contract.id)
+  await assertVehicleWindowAvailable(
+    vehicle,
+    contract.startsAt,
+    contract.endsAt,
+    contract.id,
+    Boolean(contract.bookingId),
+  )
   const assignment = await ensureWindow(contract, vehicle, ctx.userId)
   assertMove(contract.status, CONTRACT_STATUSES.ACTIVE)
   const saved = await transitionContract(
@@ -4239,20 +4257,201 @@ export async function applySignatureCallback(ctx: AccessContext, input: Signatur
   return { contract: await detail(await loadAccessibleContract(ctx, contract.id)), duplicate: false }
 }
 
+function detailsFromBooking(
+  booking: {
+    emirate?: string
+    addVat?: boolean
+    amountContainsVat?: boolean
+    paid?: boolean
+    notes?: string
+    addons?: Array<{
+      code: string
+      name: string
+      category: string
+      chargeType: string
+      qty: number
+      fee: string
+      amount: string
+      oneTime: boolean
+    }>
+    pricing?: {
+      unitAmount: string
+      quantityDays: number
+      totalAmount: string
+      extrasTotal?: string
+      vatAmount?: string
+      netAmount?: string
+      grandTotal?: string
+    }
+  },
+  customer: { displayName: string; phone?: string; email?: string },
+): Record<string, unknown> {
+  const customAddons: Record<string, { enabled: boolean; fee: string; qty: string; address: string; oneTime?: boolean }> =
+    {}
+  const protection: string[] = []
+  const protectionFees: Record<string, string> = {}
+  let deliver = false
+  let deliveryFee = ''
+  let babySeats = false
+  let babySeatCount = '1'
+  let babySeatFee = ''
+  let insurance = false
+  let insuranceFee = ''
+
+  for (const addon of booking.addons ?? []) {
+    const code = addon.code.trim().toUpperCase()
+    const category = addon.category.trim().toUpperCase()
+    if (category === 'PROTECTION') {
+      protection.push(code)
+      protectionFees[code] = addon.fee
+      continue
+    }
+    if (code === 'DELIVER') {
+      deliver = true
+      deliveryFee = addon.fee
+      continue
+    }
+    if (code === 'BABY_SEATS') {
+      babySeats = true
+      babySeatCount = String(addon.qty)
+      babySeatFee = addon.fee
+      continue
+    }
+    if (code === 'INSURANCE') {
+      insurance = true
+      insuranceFee = addon.fee
+      continue
+    }
+    customAddons[code] = {
+      enabled: true,
+      fee: addon.fee,
+      qty: String(addon.qty),
+      address: '',
+      oneTime: addon.oneTime,
+    }
+  }
+
+  return {
+    emirate: booking.emirate ?? '',
+    addVat: booking.addVat !== false,
+    amountContainsVat: booking.amountContainsVat === true,
+    rentalPeriod: 'daily',
+    dailyRate: booking.pricing?.unitAmount ?? '',
+    rentalDays: booking.pricing?.quantityDays ?? 0,
+    netAmount: booking.pricing?.netAmount ?? booking.pricing?.totalAmount ?? '',
+    vatAmount: booking.pricing?.vatAmount ?? '0.00',
+    grandTotal: booking.pricing?.grandTotal ?? booking.pricing?.totalAmount ?? '',
+    paid: booking.paid === true,
+    advanceType: booking.paid === true ? 'full' : 'custom',
+    advanceAmount: booking.paid === true ? (booking.pricing?.grandTotal ?? booking.pricing?.totalAmount ?? '0.00') : '0.00',
+    advancePaid: booking.paid === true ? (booking.pricing?.grandTotal ?? booking.pricing?.totalAmount ?? '0.00') : '0.00',
+    paidTotal: booking.paid === true ? (booking.pricing?.grandTotal ?? booking.pricing?.totalAmount ?? '0.00') : '0.00',
+    balanceDue: booking.paid === true ? '0.00' : (booking.pricing?.grandTotal ?? booking.pricing?.totalAmount ?? '0.00'),
+    hirerActingAsDriver: true,
+    custName: customer.displayName,
+    custMobile: customer.phone ?? '',
+    custEmail: customer.email ?? '',
+    drvName: customer.displayName,
+    drvMobile: customer.phone ?? '',
+    deliver,
+    deliveryFee,
+    babySeats,
+    babySeatCount,
+    babySeatFee,
+    insurance,
+    insuranceFee,
+    protection,
+    protectionFees,
+    customAddons,
+    notes: booking.notes ?? '',
+  }
+}
+
+async function settlePaidBookingInvoice(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  paid: boolean,
+  meta: RequestMeta,
+) {
+  if (!paid) return
+  if (!hasPermission(ctx, PERMISSIONS.PAYMENT_CREATE) || !hasPermission(ctx, PERMISSIONS.PAYMENT_COMPLETE)) {
+    return
+  }
+  try {
+    const { listInvoices } = await import('../../repositories/finance/finance.repository.js')
+    const { createPayment, completePayment } = await import('../finance/payment.service.js')
+    const page = await listInvoices({
+      organizationId: contract.organizationId,
+      contractId: contract.id,
+      skip: 0,
+      take: 20,
+      sort: 'createdAt',
+      order: 'asc',
+    })
+    const invoice = page.items.find(
+      (row) => row.status !== 'VOIDED' && compareMoney(normalizeMoney(row.outstandingAmount ?? '0.00'), '0.00') > 0,
+    )
+    if (!invoice || !contract.customerId) return
+    const amount = normalizeMoney(invoice.outstandingAmount ?? invoice.totalAmount ?? '0.00')
+    if (compareMoney(amount, '0.00') <= 0) return
+    const payment = await createPayment(
+      ctx,
+      {
+        organizationId: contract.organizationId,
+        customerId: contract.customerId,
+        currency: (invoice.currency || contract.currency || 'AED').toUpperCase(),
+        amount,
+        method: 'CASH',
+        paymentDate: new Date(),
+        notes: `Paid on booking for contract ${contract.contractNumber}.`,
+        allocations: [{ invoiceId: invoice.id, amount }],
+      },
+      meta,
+    )
+    await completePayment(ctx, payment.id, meta)
+    const refreshed = await loadAccessibleContract(ctx, contract.id)
+    const { regenerateContractOperationalDocuments } = await import('../pdf/operational-documents.service.js')
+    await regenerateContractOperationalDocuments(ctx, refreshed, meta)
+  } catch {
+    // Conversion stays successful even if the paid booking cannot be posted as a payment.
+  }
+}
+
+async function activateConvertedContract(
+  ctx: AccessContext,
+  contract: ContractRecord,
+  meta: RequestMeta,
+  paid = false,
+) {
+  if (contract.status === CONTRACT_STATUSES.ACTIVE) {
+    await settlePaidBookingInvoice(ctx, contract, paid, meta)
+    return detail(await loadAccessibleContract(ctx, contract.id))
+  }
+  if (contract.startsAt.getTime() > Date.now()) {
+    throw invalidField('startsAt', 'Convert this booking on or after the pickup date and time.')
+  }
+  assertPermission(ctx, PERMISSIONS.CONTRACT_ACTIVATE)
+  await activateContract(ctx, contract.id, meta)
+  const activated = await loadAccessibleContract(ctx, contract.id)
+  await settlePaidBookingInvoice(ctx, activated, paid, meta)
+  return detail(await loadAccessibleContract(ctx, contract.id))
+}
+
 export async function convertBookingToContract(ctx: AccessContext, bookingId: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.BOOKING_CONVERT)
   assertPermission(ctx, PERMISSIONS.CONTRACT_CREATE)
+  assertPermission(ctx, PERMISSIONS.CONTRACT_ACTIVATE)
   const booking = await loadAccessibleBooking(ctx, bookingId)
   const key = `booking:${booking.id}`
   const existing = await findContractByBookingId(booking.id)
   if (existing) {
     if (!canAccessContract(ctx, existing)) throw notFound('Contract was not found.')
-    return detail(existing)
+    return activateConvertedContract(ctx, existing, meta, booking.paid === true)
   }
   const claim = await claimContractKey(booking.organizationId, key, hashContractRequest({ bookingId: booking.id }))
   if (claim === 'replay') {
     const id = await contractIdForKey(booking.organizationId, key)
-    if (id) return detail(await loadAccessibleContract(ctx, id))
+    if (id) return activateConvertedContract(ctx, await loadAccessibleContract(ctx, id), meta, booking.paid === true)
   }
   if (claim === 'mismatch') throw conflict('This booking conversion was already used with a different request.')
   if (claim === 'busy') throw conflict('This conversion is already in progress. Retry.')
@@ -4261,10 +4460,13 @@ export async function convertBookingToContract(ctx: AccessContext, bookingId: st
     const again = await findContractByBookingId(booking.id)
     if (again) {
       await attachContractKey(booking.organizationId, key, again.id)
-      return detail(again)
+      return activateConvertedContract(ctx, again, meta, booking.paid === true)
     }
     if (booking.status !== BOOKING_STATUSES.CONFIRMED && booking.status !== BOOKING_STATUSES.CONVERTED) {
       throw invalidField('status', 'Only a confirmed booking can become a contract.')
+    }
+    if (booking.startsAt.getTime() > Date.now()) {
+      throw invalidField('startsAt', 'Convert this booking on or after the pickup date and time.')
     }
     if (!booking.vehicleId) throw invalidField('vehicleId', 'The booking has no vehicle.')
     // Resolve type from the customer first. Passing B2C here would reject a corporate booking.
@@ -4288,6 +4490,7 @@ export async function convertBookingToContract(ctx: AccessContext, bookingId: st
       .toString()
       .trim()
       .toUpperCase() || DEFAULT_CURRENCY
+    const details = detailsFromBooking(booking, customer)
     const contract = await insertContract({
       organizationId: booking.organizationId,
       legalEntityId: booking.legalEntityId,
@@ -4305,6 +4508,9 @@ export async function convertBookingToContract(ctx: AccessContext, bookingId: st
       startsAt: booking.startsAt,
       endsAt: booking.endsAt,
       currency,
+      driverName: customer.displayName,
+      notes: booking.notes,
+      details,
       createdBy: ctx.userId,
     })
     const terms = await insertTerms({
@@ -4352,7 +4558,8 @@ export async function convertBookingToContract(ctx: AccessContext, bookingId: st
       contractNumber,
       bookingId: booking.id,
     })
-    return detail(await loadAccessibleContract(ctx, contract.id))
+    const approved = await loadAccessibleContract(ctx, contract.id)
+    return activateConvertedContract(ctx, approved, meta, booking.paid === true)
   } catch (error) {
     await releaseContractKey(booking.organizationId, key)
     throw error

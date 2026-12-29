@@ -10,6 +10,26 @@ const pricingSchema = new Schema(
     quantityDays: { type: Number, required: true, min: 1 },
     totalAmount: { type: String, required: true },
     rateType: { type: String, required: true, default: 'DAILY' },
+    extrasTotal: { type: String },
+    taxableAmount: { type: String },
+    vatRatePercent: { type: String },
+    vatAmount: { type: String },
+    netAmount: { type: String },
+    grandTotal: { type: String },
+  },
+  { _id: false },
+)
+
+const bookingAddonSchema = new Schema(
+  {
+    code: { type: String, required: true, trim: true, uppercase: true, maxlength: 40 },
+    name: { type: String, required: true, trim: true, maxlength: 120 },
+    category: { type: String, required: true, trim: true, maxlength: 20 },
+    chargeType: { type: String, required: true, trim: true, maxlength: 20 },
+    qty: { type: Number, required: true, min: 1 },
+    fee: { type: String, required: true },
+    amount: { type: String, required: true },
+    oneTime: { type: Boolean, required: true, default: false },
   },
   { _id: false },
 )
@@ -52,6 +72,11 @@ const bookingSchema = new Schema(
     campaignReference: { type: String, trim: true, maxlength: 80 },
     externalReference: { type: String, trim: true, maxlength: 120 },
     notes: { type: String, trim: true, maxlength: 2000 },
+    emirate: { type: String, trim: true, maxlength: 40 },
+    addVat: { type: Boolean, default: true },
+    amountContainsVat: { type: Boolean, default: false },
+    paid: { type: Boolean, default: false },
+    addons: { type: [bookingAddonSchema], default: undefined },
     pricing: { type: pricingSchema },
     holdExpiresAt: { type: Date },
     assignmentId: { type: Schema.Types.ObjectId, ref: 'VehicleAssignment' },

@@ -5,7 +5,7 @@ const S = BOOKING_STATUSES
 
 /** Allowed transitions. Anything else is rejected. Same-status is not a transition. */
 export const BOOKING_TRANSITIONS: Readonly<Record<BookingStatus, readonly BookingStatus[]>> = {
-  [S.DRAFT]: [S.HOLD, S.CANCELLED],
+  [S.DRAFT]: [S.HOLD, S.CONFIRMED, S.CANCELLED],
   [S.HOLD]: [S.CONFIRMED, S.EXPIRED, S.CANCELLED, S.RELEASED],
   [S.CONFIRMED]: [S.CANCELLED, S.CONVERTED],
   [S.CANCELLED]: [],

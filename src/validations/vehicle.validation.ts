@@ -91,7 +91,7 @@ const vinValue = z
   .regex(VIN_REGEX, 'Use 5-32 letters and digits')
   .transform((value) => value.toUpperCase())
 
-/** Create: blank VIN is dropped so the field is omitted (the unique index only covers real VINs). */
+/** Create: blank VIN is dropped so the field is omitted. */
 const vinCreateSchema = z
   .string()
   .trim()

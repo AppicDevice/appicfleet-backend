@@ -60,6 +60,8 @@ export type AvailabilityCheckOptions = {
   excludeAssignmentIds?: readonly string[]
   excludeContractId?: string
   now?: Date
+  /** Booking holds follow the Vehicles-page Available status and only reject overlapping assignments. */
+  assignmentOnly?: boolean
 }
 
 export type AvailabilityVehicle = Pick<
@@ -186,7 +188,7 @@ export async function evaluateVehicleAvailability(
   options?: AvailabilityCheckOptions,
 ): Promise<VehicleAvailabilityResult> {
   const now = options?.now ?? new Date()
-  const reasons = vehicleRentabilityReasons(vehicle)
+  const reasons = options?.assignmentOnly ? [] : vehicleRentabilityReasons(vehicle)
   const overlapping = filterAssignments(
     await findActiveAssignmentsOverlapping(vehicle.id, vehicle.organizationId, window.startsAt, window.endsAt),
     options,
@@ -195,8 +197,8 @@ export async function evaluateVehicleAvailability(
   if (!assignmentDecision.accepted) reasons.push(AVAILABILITY_REASONS.ASSIGNMENT_OVERLAP)
 
   const [workOrders, inspections, timezone] = await Promise.all([
-    findBlockingWorkOrders(vehicle, window, now),
-    findBlockingInspections(vehicle),
+    options?.assignmentOnly ? Promise.resolve([]) : findBlockingWorkOrders(vehicle, window, now),
+    options?.assignmentOnly ? Promise.resolve([]) : findBlockingInspections(vehicle),
     vehicleTimezone(vehicle),
   ])
   if (workOrders.length > 0) reasons.push(AVAILABILITY_REASONS.WORK_ORDER)
