@@ -3,11 +3,11 @@ import { ENTITY_STATUSES } from '../../constants/roles.js'
 import { RATE_TYPES } from '../../constants/vehicles.js'
 import { listAddons, type AddonRecord } from '../../repositories/addons/addon.repository.js'
 import type { BookingAddonLine, BookingPricing } from '../../repositories/bookings/booking.repository.js'
-import { findActiveRates } from '../../repositories/vehicles/vehicle-rate.repository.js'
 import { addonAppliesToVehicleType } from '../addons/addon-vehicle-types.js'
 import { resolveAddonFeeString } from '../addons/addon-period-fee.js'
 import { calculateRental } from '../pricing/rental-pricing.service.js'
-import { addMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
+import { resolveVehicleUnitRate } from '../pricing/vehicle-rate-quote.js'
+import { addMoney, isMoneyString, multiplyMoney, normalizeMoney } from '../../utils/money.js'
 import { invalidField } from '../../utils/httpErrors.js'
 import { billableDays } from './booking-rules.js'
 
@@ -17,34 +17,37 @@ export type BookingAddonSelection = {
 }
 
 /**
- * Copies the daily rate card that covers the pickup instant, if one exists.
- * Rate ranges are half-open [effectiveFrom, effectiveTo). No card means no quote.
+ * Daily quote from the vehicle rate that covers pickup, then any dated bulk
+ * rule whose window contains the booking dates. No card means no quote.
  */
 export async function quoteBooking(input: {
   vehicleId: string
   organizationId: string
   startsAt: Date
   endsAt: Date
+  unitAmount?: string
 }): Promise<BookingPricing | undefined> {
   const days = billableDays(input.startsAt, input.endsAt)
   if (days < 1) return undefined
-  const cards = await findActiveRates(input.vehicleId, input.organizationId, RATE_TYPES.DAILY)
-  const at = input.startsAt.getTime()
-  const covering = cards
-    .filter(
-      (card) =>
-        card.effectiveFrom.getTime() <= at &&
-        (card.effectiveTo === null || at < card.effectiveTo.getTime()),
-    )
-    .sort((a, b) => b.effectiveFrom.getTime() - a.effectiveFrom.getTime())
-  const card = covering[0]
-  if (!card) return undefined
+  const resolved = await resolveVehicleUnitRate({
+    vehicleId: input.vehicleId,
+    organizationId: input.organizationId,
+    startsAt: input.startsAt,
+    endsAt: input.endsAt,
+    rentalPeriod: 'daily',
+  })
+  const override = input.unitAmount?.trim()
+  if (override && !isMoneyString(override)) {
+    throw invalidField('unitAmount', 'Enter a non-negative amount with up to 2 decimals')
+  }
+  const unitAmount = override ? normalizeMoney(override) : resolved?.unitAmount
+  if (!unitAmount) return undefined
   return {
-    currency: card.currency,
-    unitAmount: card.amount,
+    currency: resolved?.currency ?? 'AED',
+    unitAmount,
     quantityDays: days,
-    totalAmount: multiplyMoney(card.amount, days),
-    rateType: RATE_TYPES.DAILY,
+    totalAmount: multiplyMoney(unitAmount, days),
+    rateType: resolved?.rateType ?? RATE_TYPES.DAILY,
   }
 }
 
@@ -65,6 +68,7 @@ export async function quoteBookingReservation(input: {
   addons?: BookingAddonSelection[]
   addVat?: boolean
   amountContainsVat?: boolean
+  unitAmount?: string
 }): Promise<{ pricing?: BookingPricing; addons: BookingAddonLine[] }> {
   const rental = await quoteBooking(input)
   const catalog = await listAddons({

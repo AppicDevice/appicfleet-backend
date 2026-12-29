@@ -120,6 +120,7 @@ export const quoteQuerySchema = z
   .object({
     organizationId: objectIdSchema.optional(),
     vehicleId: objectIdSchema,
+    rentalPeriod: z.enum(['daily', 'weekly', 'monthly', 'yearly', 'custom']).optional(),
     ...windowFields,
   })
   .superRefine((value, ctx) => {

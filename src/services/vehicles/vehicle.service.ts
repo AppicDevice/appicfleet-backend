@@ -35,6 +35,7 @@ import {
 import { findActiveAssignmentsOverlapping } from '../../repositories/vehicles/vehicle-assignment.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
+import { assertVehicleCoordinates } from '../../validations/vehicle.validation.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import type {
   ChangeVehicleStatusBody,
@@ -215,6 +216,7 @@ export async function addVehicle(
   meta: RequestMeta,
 ): Promise<VehicleResource> {
   const organizationId = resolveVehicleOrganization(ctx, input.organizationId)
+  assertVehicleCoordinates(input)
   if (ctx.accessAllOrganizations) {
     const organization = await findOrganizationById(organizationId)
     if (!organization) throw invalidField('organizationId', 'Organization was not found')
@@ -341,6 +343,7 @@ export async function changeVehicle(
   meta: RequestMeta,
 ): Promise<VehicleResource> {
   const existing = await loadAccessibleVehicle(ctx, id)
+  assertVehicleCoordinates(input)
 
   if (input.branchId && input.branchId !== existing.branchId) {
     await resolveBranch(ctx, input.branchId, existing.organizationId)

@@ -14,7 +14,7 @@ import {
   objectIdSchema,
   paginationQuerySchema,
 } from './common.validation.js'
-import { enumInput, instantSchema, optionalText } from './vehicle.validation.js'
+import { enumInput, instantSchema, moneySchema, optionalText } from './vehicle.validation.js'
 
 const statusInput = enumInput(Object.values(BOOKING_STATUSES))
 const sourceInput = enumInput(Object.values(BOOKING_SOURCES))
@@ -55,6 +55,7 @@ export const createBookingBodySchema = z
     addVat: z.boolean().optional(),
     amountContainsVat: z.boolean().optional(),
     paid: z.boolean().optional(),
+    unitAmount: moneySchema.optional(),
     addons: z
       .array(
         z.object({
@@ -82,6 +83,7 @@ export const updateBookingBodySchema = z
     addVat: z.boolean().optional(),
     amountContainsVat: z.boolean().optional(),
     paid: z.boolean().optional(),
+    unitAmount: moneySchema.optional(),
     addons: z
       .array(
         z.object({

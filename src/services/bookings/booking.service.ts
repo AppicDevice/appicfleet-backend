@@ -272,6 +272,7 @@ export async function createDraft(
     addons: input.addons,
     addVat: input.addVat,
     amountContainsVat: input.amountContainsVat,
+    unitAmount: input.unitAmount,
   })
   await assertCreditAllowsCommitment(
     customer,
@@ -430,6 +431,7 @@ export async function updateDraft(
             : (input.addons ?? []),
         addVat: input.addVat ?? booking.addVat,
         amountContainsVat: input.amountContainsVat ?? booking.amountContainsVat,
+        unitAmount: input.unitAmount ?? booking.pricing?.unitAmount,
       })
     : { pricing: undefined, addons: [] }
   const updated = await updateDraftBooking(booking.id, booking.organizationId, {
@@ -492,6 +494,7 @@ async function openHold(
       addons: current.addons?.map((row) => ({ code: row.code, qty: row.qty })),
       addVat: current.addVat,
       amountContainsVat: current.amountContainsVat,
+      unitAmount: current.pricing?.unitAmount,
     })
     const assignment = await reserveWindow(
       vehicle,

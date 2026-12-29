@@ -119,6 +119,11 @@ const vehiclePriceRuleSchema = new Schema(
     name: { type: String, required: true, trim: true, maxlength: 120 },
     percentChange: { type: Number, required: true, min: -90, max: 500 },
     rateType: { type: String, enum: ['DAILY', 'WEEKLY', 'MONTHLY', 'ALL'], default: 'ALL' },
+    category: { type: String, trim: true, maxlength: 60, default: '' },
+    vehicleIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Vehicle' }], default: [] },
+    /** Inclusive calendar window. Dated rules apply at quote time and do not rewrite rate cards. */
+    effectiveFrom: { type: Date, default: null },
+    effectiveTo: { type: Date, default: null },
     status: { type: String, required: true, enum: ['ACTIVE', 'DISABLED'], default: 'ACTIVE' },
     /** Snapshots of rate card id → amount before adjustment (for restore). */
     snapshots: {

@@ -18,6 +18,7 @@ import {
 } from '../constants/vehicles.js'
 import { MONEY_REGEX, SIGNED_MONEY_REGEX, isZeroMoney, normalizeMoney } from '../utils/money.js'
 import { DEPRECIATION_METHODS } from '../constants/accounting.js'
+import { invalidField } from '../utils/httpErrors.js'
 import { coerceLegacyLeasedFinancing, validateOwnership } from '../services/vehicles/ownership-rules.js'
 import {
   AT_LEAST_ONE_FIELD_MESSAGE,
@@ -108,9 +109,85 @@ const vinUpdateSchema = z
   .pipe(vinValue.nullable())
   .optional()
 
-const yearSchema = z.number().int('Use a whole year').min(1980).max(2100)
-const seatingSchema = z.number().int('Use a whole number').min(1).max(60)
-const mileageSchema = z.number().int('Use whole kilometres').min(0).max(5_000_000)
+const WHOLE_NUMBER_MESSAGE = 'Please enter a non-negative whole number.'
+const yearSchema = z.number().int(WHOLE_NUMBER_MESSAGE).min(1980).max(2100)
+const seatingSchema = z.number().int(WHOLE_NUMBER_MESSAGE).min(1).max(60)
+const mileageSchema = z.number().int(WHOLE_NUMBER_MESSAGE).min(0, WHOLE_NUMBER_MESSAGE).max(5_000_000)
+
+const COORDINATE_PATTERN = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/
+
+export const LATITUDE_RANGE_MESSAGE = 'Enter a latitude from -90 to 90'
+export const LONGITUDE_RANGE_MESSAGE = 'Enter a longitude from -180 to 180'
+
+/** True when the text is a decimal coordinate inside the inclusive range. */
+export function coordinateInRange(value: string, min: number, max: number): boolean {
+  const trimmed = value.trim()
+  if (!COORDINATE_PATTERN.test(trimmed)) return false
+  const amount = Number(trimmed)
+  return Number.isFinite(amount) && amount >= min && amount <= max
+}
+
+function requiredCoordinate(min: number, max: number, message: string) {
+  return z
+    .string()
+    .trim()
+    .min(1, message)
+    .max(24, 'Use at most 24 characters')
+    .refine((value) => coordinateInRange(value, min, max), message)
+}
+
+function optionalCoordinate(min: number, max: number, message: string) {
+  return z
+    .string()
+    .trim()
+    .max(24, 'Use at most 24 characters')
+    .transform((value) => (value === '' ? undefined : value))
+    .optional()
+    .refine((value) => value === undefined || coordinateInRange(value, min, max), message)
+}
+
+function clearableCoordinate(min: number, max: number, message: string) {
+  return z
+    .union([z.string(), z.null()])
+    .optional()
+    .transform((value) => {
+      if (value === undefined) return undefined
+      if (value === null) return null
+      const trimmed = value.trim()
+      return trimmed === '' ? null : trimmed
+    })
+    .refine(
+      (value) =>
+        value === undefined ||
+        value === null ||
+        (value.length <= 24 && coordinateInRange(value, min, max)),
+      message,
+    )
+}
+
+export const latitudeSchema = requiredCoordinate(-90, 90, LATITUDE_RANGE_MESSAGE)
+export const longitudeSchema = requiredCoordinate(-180, 180, LONGITUDE_RANGE_MESSAGE)
+const optionalLatitudeSchema = optionalCoordinate(-90, 90, LATITUDE_RANGE_MESSAGE)
+const optionalLongitudeSchema = optionalCoordinate(-180, 180, LONGITUDE_RANGE_MESSAGE)
+const clearableLatitudeSchema = clearableCoordinate(-90, 90, LATITUDE_RANGE_MESSAGE)
+const clearableLongitudeSchema = clearableCoordinate(-180, 180, LONGITUDE_RANGE_MESSAGE)
+
+/** Reject coordinates that skipped request validation. Blank and null stay allowed. */
+export function assertVehicleCoordinates(input: {
+  latitude?: string | null
+  longitude?: string | null
+}) {
+  if (input.latitude != null && input.latitude !== '' && !coordinateInRange(input.latitude, -90, 90)) {
+    throw invalidField('latitude', LATITUDE_RANGE_MESSAGE)
+  }
+  if (
+    input.longitude != null &&
+    input.longitude !== '' &&
+    !coordinateInRange(input.longitude, -180, 180)
+  ) {
+    throw invalidField('longitude', LONGITUDE_RANGE_MESSAGE)
+  }
+}
 
 /** Calendar date, `YYYY-MM-DD`, stored as UTC midnight. */
 export const dateOnlySchema = z
@@ -168,7 +245,7 @@ export const futureInstantSchema = instantSchema.refine(
 export const moneySchema = z
   .string()
   .trim()
-  .regex(MONEY_REGEX, 'Use an amount such as 150.00 (up to 2 decimals)')
+  .regex(MONEY_REGEX, 'Enter a non-negative amount with up to 2 decimals')
   .transform(normalizeMoney)
 
 /** Signed money for credits / surcharges. "−50" → "-50.00", "25.5" → "25.50". */
@@ -181,7 +258,7 @@ export const signedMoneySchema = z
 export const positiveMoneySchema = z
   .string()
   .trim()
-  .regex(MONEY_REGEX, 'Use an amount such as 150.00 (up to 2 decimals)')
+  .regex(MONEY_REGEX, 'Enter a non-negative amount with up to 2 decimals')
   .refine((value) => !isZeroMoney(value), 'Amount must be greater than zero')
   .transform(normalizeMoney)
 
@@ -214,7 +291,7 @@ const ownershipInputSchema = z.object({
   supplierName: text(120).optional(),
   acquisitionExpenses: moneySchema.optional(),
   depreciationMethod: depreciationMethodInput.optional(),
-  usefulLifeMonths: z.number().int().min(1).max(600).optional(),
+  usefulLifeMonths: z.number().int(WHOLE_NUMBER_MESSAGE).min(1).max(600).optional(),
   residualValue: moneySchema.optional(),
   decliningRatePercent: percentSchema.optional(),
   downPayment: moneySchema.optional(),
@@ -224,7 +301,7 @@ const ownershipInputSchema = z.object({
   financingStartsOn: dateOnlySchema.optional(),
   financingEndsOn: dateOnlySchema.optional(),
   installmentAmount: moneySchema.optional(),
-  numberOfInstallments: z.number().int().min(1).max(600).optional(),
+  numberOfInstallments: z.number().int(WHOLE_NUMBER_MESSAGE).min(1).max(600).optional(),
   repaymentSchedule: text(500).optional(),
   outstandingBalance: moneySchema.optional(),
   installmentPrincipal: moneySchema.optional(),
@@ -289,8 +366,8 @@ export const createVehicleBodySchema = z
     purchasedOn: dateOnlySchema.optional(),
     salikTagNumber: optionalText(40),
     mulkiyaNumber: optionalText(60),
-    latitude: optionalText(24),
-    longitude: optionalText(24),
+    latitude: optionalLatitudeSchema,
+    longitude: optionalLongitudeSchema,
     featureOnWebsite: z.boolean().optional(),
     notes: optionalText(2000),
     ownershipType: ownershipTypeInput,
@@ -332,8 +409,8 @@ export const updateVehicleBodySchema = z
     purchasedOn: dateOnlySchema.nullable().optional(),
     salikTagNumber: clearableText(40),
     mulkiyaNumber: clearableText(60),
-    latitude: clearableText(24),
-    longitude: clearableText(24),
+    latitude: clearableLatitudeSchema,
+    longitude: clearableLongitudeSchema,
     featureOnWebsite: z.boolean().optional(),
     notes: clearableText(2000),
     ownershipType: ownershipTypeInput.optional(),
@@ -532,7 +609,7 @@ export const fleetCalendarQuerySchema = z
 export const createInspectionBodySchema = z.object({
   kind: z.enum(['handover', 'return', 'periodic', 'damage', 'prep', 'HANDOVER', 'RETURN', 'PERIODIC', 'DAMAGE', 'PREP']),
   occurredAt: instantSchema,
-  mileageKm: z.number().int().min(0).optional(),
+  mileageKm: z.number().int(WHOLE_NUMBER_MESSAGE).min(0, WHOLE_NUMBER_MESSAGE).optional(),
   fuelPercent: z.number().min(0).max(100).optional(),
   checklist: z.record(z.string(), z.unknown()).optional(),
   damageNotes: z.string().trim().max(2000).optional(),
@@ -552,8 +629,8 @@ export const transferParamsSchema = z.object({
 })
 
 export const gpsBodySchema = z.object({
-  latitude: z.string().trim().min(1).max(24),
-  longitude: z.string().trim().min(1).max(24),
+  latitude: latitudeSchema,
+  longitude: longitudeSchema,
 })
 
 export const fuelLogBodySchema = z.object({
@@ -585,12 +662,26 @@ export const acquisitionBodySchema = z.object({
   recognizeAsset: z.boolean().optional(),
 })
 
-export const bulkPriceRuleBodySchema = z.object({
-  name: z.string().trim().min(2).max(120),
-  percentChange: z.number().min(-90).max(500),
-  rateType: z.enum(['daily', 'weekly', 'monthly', 'all', 'DAILY', 'WEEKLY', 'MONTHLY', 'ALL']).optional(),
-  organizationId: objectIdSchema.optional(),
-})
+export const bulkPriceRuleBodySchema = z
+  .object({
+    name: z.string().trim().min(2).max(120),
+    percentChange: z.number().min(-90).max(500),
+    rateType: z.enum(['daily', 'weekly', 'monthly', 'all', 'DAILY', 'WEEKLY', 'MONTHLY', 'ALL']).optional(),
+    organizationId: objectIdSchema.optional(),
+    category: z.string().trim().min(1).max(60),
+    vehicleIds: z.array(objectIdSchema).min(1).max(500),
+    effectiveFrom: dateOnlySchema,
+    effectiveTo: dateOnlySchema,
+  })
+  .superRefine((value, ctx) => {
+    if (value.effectiveTo.getTime() < value.effectiveFrom.getTime()) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Effective end date must be on or after the start date.',
+        path: ['effectiveTo'],
+      })
+    }
+  })
 
 export const priceRuleIdParamsSchema = z.object({ id: objectIdSchema })
 

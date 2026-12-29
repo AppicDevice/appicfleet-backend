@@ -1035,19 +1035,40 @@ async function assertContractReadyToActivate(contract: ContractRecord): Promise<
 
 export async function quoteForCaller(
   ctx: AccessContext,
-  input: { vehicleId: string; startsAt: Date; endsAt: Date; organizationId?: string },
+  input: {
+    vehicleId: string
+    startsAt: Date
+    endsAt: Date
+    organizationId?: string
+    rentalPeriod?: string
+  },
 ) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_VIEW)
   const organizationId = resolveContractOrganization(ctx, input.organizationId)
   const vehicle = await requireVehicle(ctx, input.vehicleId, organizationId, CONTRACT_TYPES.B2C)
-  // const quote = await quoteContractWindow({
-  //   vehicleId: vehicle.id,
-  //   organizationId,
-  //   startsAt: input.startsAt,
-  //   endsAt: input.endsAt,
-  //   kind: CHARGE_KINDS.RENTAL,
-  // })
-  // return quote ?? null
+  const { contractQuoteTotals, resolveVehicleUnitRate } = await import('../pricing/vehicle-rate-quote.js')
+  const resolved = await resolveVehicleUnitRate({
+    vehicleId: vehicle.id,
+    organizationId,
+    startsAt: input.startsAt,
+    endsAt: input.endsAt,
+    rentalPeriod: input.rentalPeriod,
+  })
+  if (!resolved) return null
+  const totals = contractQuoteTotals({
+    startsAt: input.startsAt,
+    endsAt: input.endsAt,
+    rentalPeriod: input.rentalPeriod,
+    unitAmount: resolved.unitAmount,
+  })
+  return {
+    currency: resolved.currency,
+    unitAmount: resolved.unitAmount,
+    quantityDays: totals.quantityDays,
+    totalAmount: totals.totalAmount,
+    rateType: resolved.rateType,
+    kind: CHARGE_KINDS.RENTAL,
+  }
 }
 
 type CreateAttemptOptions = {
