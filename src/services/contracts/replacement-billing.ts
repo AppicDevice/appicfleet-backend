@@ -1,6 +1,6 @@
 /**
  * Authoritative rental allocation for mid-contract vehicle replacement.
- * Frontend preview mirrors this; never trust client totals for charging.
+ * Recalculate uses a pricing-segment schedule, never an already cumulative total.
  */
 import {
   addMoney,
@@ -30,27 +30,35 @@ export type ReplacementBillingMethod =
 
 export type AdditionalCalcType = 'fixed' | 'daily' | 'weekly' | 'monthly'
 
+export type RentalPricingSegment = {
+  startsAt: Date
+  endsAt: Date
+  unitRate: string
+  rentalPeriod: RentalPeriod
+  customPeriodDays?: number
+  /** Agreed segment total when the original window used an override/discount. */
+  agreedAmount?: string
+  source: 'original' | 'extension' | 'replacement'
+}
+
 export type ReplacementBillingInput = {
   billingMethod: ReplacementBillingMethod
-  /** Contract / assignment window. */
   contractStartsAt: Date
   contractEndsAt: Date
-  /** Instant the previous vehicle closes and replacement starts. */
   occurredAt: Date
-  /** Original contract rental total (grand / override / rate×units). */
   originalRentalAmount: string
-  /** Period unit rate on the contract (dailyRate in details). */
   originalUnitRate: string
   rentalPeriod: RentalPeriod
-  /** Replacement vehicle period unit rate (required for recalculate; optional otherwise). */
   replacementUnitRate?: string
-  /** Additional-amount mode. */
   additionalCalcType?: AdditionalCalcType
-  /** Fixed additional amount, or period rate when calc type is daily/weekly/monthly. */
   additionalAmount?: string
   addVat?: boolean
   amountContainsVat?: boolean
   taxRatePercent?: string
+  customPeriodDays?: number
+  /** Current base-rental obligation from unique pricing events. */
+  currentRentalObligation?: string
+  segments?: RentalPricingSegment[]
 }
 
 export type ReplacementBillingQuote = {
@@ -66,7 +74,6 @@ export type ReplacementBillingQuote = {
   revisedContractRental: string
   additionalRentalAmount: string
   creditAmount: string
-  /** Signed delta vs original rental (positive = extra charge, negative = credit). */
   rentalDelta: string
   vatOnDelta: string
   newInvoiceAmount: string
@@ -75,6 +82,8 @@ export type ReplacementBillingQuote = {
   rentalPeriod: RentalPeriod
   originalUnitRate: string
   replacementUnitRate: string
+  elapsedRentalAmount: string
+  remainingRentalAmount: string
 }
 
 export function chargeableDaysBetween(startsAt: Date, endsAt: Date): number {
@@ -93,7 +102,6 @@ function vatOnExclusive(net: string, ratePercent: string): string {
   return percentOfMoney(net, ratePercent)
 }
 
-/** Period fee × calendar days with half-up cents (monthly ÷30, weekly ÷7, daily × days). */
 export function periodAmountForDays(
   unitAmount: string,
   calendarDays: number,
@@ -103,14 +111,197 @@ export function periodAmountForDays(
   return centralPeriodAmountForDays(unitAmount, calendarDays, period, customPeriodDays)
 }
 
+export function segmentDays(segment: Pick<RentalPricingSegment, 'startsAt' | 'endsAt'>): number {
+  return chargeableDaysBetween(segment.startsAt, segment.endsAt)
+}
+
+export function segmentAmount(segment: RentalPricingSegment): string {
+  const days = segmentDays(segment)
+  if (days <= 0) return '0.00'
+  if (segment.agreedAmount && !isZeroMoney(segment.agreedAmount)) {
+    return normalizeMoney(segment.agreedAmount)
+  }
+  return periodAmountForDays(
+    segment.unitRate,
+    days,
+    segment.rentalPeriod,
+    segment.customPeriodDays ?? 1,
+  )
+}
+
+export function sumSegmentAmounts(segments: readonly RentalPricingSegment[]): string {
+  return segments.reduce((sum, segment) => addMoney(sum, segmentAmount(segment)), '0.00')
+}
+
+function sliceAmount(segment: RentalPricingSegment, days: number, takeDays: number): string {
+  if (takeDays <= 0 || days <= 0) return '0.00'
+  if (takeDays >= days) return segmentAmount(segment)
+  if (segment.agreedAmount && !isZeroMoney(segment.agreedAmount)) {
+    return allocateMoneyByDays(normalizeMoney(segment.agreedAmount), days, takeDays)
+  }
+  return periodAmountForDays(
+    segment.unitRate,
+    takeDays,
+    segment.rentalPeriod,
+    segment.customPeriodDays ?? 1,
+  )
+}
+
+/** Split each segment at `occurredAt` and keep historical rates on the elapsed side. */
+export function splitSegmentsAt(
+  segments: readonly RentalPricingSegment[],
+  occurredAt: Date,
+): { elapsed: RentalPricingSegment[]; remaining: RentalPricingSegment[] } {
+  const elapsed: RentalPricingSegment[] = []
+  const remaining: RentalPricingSegment[] = []
+  for (const segment of segments) {
+    if (segment.endsAt.getTime() <= occurredAt.getTime()) {
+      elapsed.push(segment)
+      continue
+    }
+    if (segment.startsAt.getTime() >= occurredAt.getTime()) {
+      remaining.push(segment)
+      continue
+    }
+    const elapsedDays = chargeableDaysBetween(segment.startsAt, occurredAt)
+    const totalDays = segmentDays(segment)
+    const remainingDays = Math.max(0, totalDays - elapsedDays)
+    elapsed.push({
+      ...segment,
+      endsAt: occurredAt,
+      agreedAmount: sliceAmount(segment, totalDays, elapsedDays),
+    })
+    if (remainingDays > 0) {
+      remaining.push({
+        ...segment,
+        startsAt: occurredAt,
+        agreedAmount: sliceAmount(segment, totalDays, remainingDays),
+      })
+    }
+  }
+  return { elapsed, remaining }
+}
+
+function applyRateFrom(
+  segments: readonly RentalPricingSegment[],
+  occurredAt: Date,
+  unitRate: string,
+  rentalPeriod: RentalPeriod,
+  customPeriodDays: number,
+): RentalPricingSegment[] {
+  const { elapsed, remaining } = splitSegmentsAt(segments, occurredAt)
+  return [
+    ...elapsed,
+    ...remaining.map((segment) => ({
+      ...segment,
+      unitRate,
+      rentalPeriod,
+      customPeriodDays,
+      agreedAmount: undefined,
+      source: 'replacement' as const,
+    })),
+  ]
+}
+
 /**
- * Build the replacement rental quote. Allocations always reconcile:
- * adjust_amount → previous + replacement = original (exact cents).
+ * Replay original window, later extensions, and previous recalculate events
+ * in time order so each rate change applies only to the then-remaining period.
  */
+export function buildRentalPricingSegments(input: {
+  contractStartsAt: Date
+  originalEndsAt: Date
+  originalUnitRate: string
+  originalAgreedAmount?: string
+  rentalPeriod: RentalPeriod
+  customPeriodDays?: number
+  extensions?: Array<{
+    startsAt: Date
+    endsAt: Date
+    unitAmount: string
+    rentalPeriod?: string
+  }>
+  replacements?: Array<{
+    occurredAt: Date
+    billingMethod?: string
+    replacementUnitRate?: string
+  }>
+}): RentalPricingSegment[] {
+  const customPeriodDays = input.customPeriodDays ?? 1
+  const events: Array<
+    | { at: Date; kind: 'extension'; startsAt: Date; endsAt: Date; unitAmount: string; rentalPeriod: RentalPeriod }
+    | { at: Date; kind: 'recalculate'; unitRate: string }
+  > = []
+
+  for (const extension of input.extensions ?? []) {
+    events.push({
+      at: extension.startsAt,
+      kind: 'extension',
+      startsAt: extension.startsAt,
+      endsAt: extension.endsAt,
+      unitAmount: normalizeMoney(extension.unitAmount || '0'),
+      rentalPeriod: resolveRentalPeriod(extension.rentalPeriod ?? input.rentalPeriod),
+    })
+  }
+  for (const replacement of input.replacements ?? []) {
+    if (String(replacement.billingMethod ?? '') !== REPLACEMENT_BILLING_METHODS.RECALCULATE) continue
+    const rate = normalizeMoney(replacement.replacementUnitRate || '0')
+    if (isZeroMoney(rate)) continue
+    events.push({ at: replacement.occurredAt, kind: 'recalculate', unitRate: rate })
+  }
+  events.sort((left, right) => left.at.getTime() - right.at.getTime())
+
+  let segments: RentalPricingSegment[] = [
+    {
+      startsAt: input.contractStartsAt,
+      endsAt: input.originalEndsAt,
+      unitRate: normalizeMoney(input.originalUnitRate || '0'),
+      rentalPeriod: input.rentalPeriod,
+      customPeriodDays,
+      agreedAmount: input.originalAgreedAmount,
+      source: 'original',
+    },
+  ]
+
+  for (const event of events) {
+    if (event.kind === 'extension') {
+      segments.push({
+        startsAt: event.startsAt,
+        endsAt: event.endsAt,
+        unitRate: event.unitAmount,
+        rentalPeriod: event.rentalPeriod,
+        customPeriodDays,
+        source: 'extension',
+      })
+      continue
+    }
+    segments = applyRateFrom(segments, event.at, event.unitRate, input.rentalPeriod, customPeriodDays)
+  }
+  return segments
+}
+
+function elapsedAndRemainingFromSegments(
+  segments: readonly RentalPricingSegment[],
+  occurredAt: Date,
+  replacementRate: string,
+  period: RentalPeriod,
+  customPeriodDays: number,
+): { elapsed: string; remaining: string; remainingDays: number; previousDays: number } {
+  const { elapsed, remaining } = splitSegmentsAt(segments, occurredAt)
+  const previousDays = elapsed.reduce((sum, segment) => sum + segmentDays(segment), 0)
+  const remainingDays = remaining.reduce((sum, segment) => sum + segmentDays(segment), 0)
+  return {
+    elapsed: sumSegmentAmounts(elapsed),
+    remaining: periodAmountForDays(replacementRate, remainingDays, period, customPeriodDays),
+    remainingDays,
+    previousDays,
+  }
+}
+
 export function quoteReplacementBilling(input: ReplacementBillingInput): ReplacementBillingQuote {
   const method = input.billingMethod
   const period = input.rentalPeriod
-  const original = normalizeMoney(input.originalRentalAmount)
+  const customPeriodDays = input.customPeriodDays ?? 1
+  const original = normalizeMoney(input.currentRentalObligation || input.originalRentalAmount)
   const originalRate = normalizeMoney(input.originalUnitRate || '0')
   const replacementRate = normalizeMoney(
     input.replacementUnitRate || input.originalUnitRate || '0',
@@ -122,8 +313,8 @@ export function quoteReplacementBilling(input: ReplacementBillingInput): Replace
     chargeableDaysBetween(input.contractStartsAt, input.occurredAt),
   )
   const remainingDays = Math.max(0, totalDays - previousDays)
-  const previousUnits = Math.max(0, periodUnits(previousDays, period))
-  const remainingUnits = Math.max(0, periodUnits(remainingDays, period))
+  const previousUnits = Math.max(0, periodUnits(previousDays, period, customPeriodDays))
+  const remainingUnits = Math.max(0, periodUnits(remainingDays, period, customPeriodDays))
   const taxRate = resolveTaxRate(input)
 
   let previousAllocation = '0.00'
@@ -134,14 +325,17 @@ export function quoteReplacementBilling(input: ReplacementBillingInput): Replace
   let rentalDelta = '0.00'
   let needsSupplemental = false
   let needsCredit = false
+  let elapsedRental = '0.00'
+  let remainingRental = '0.00'
 
   if (method === REPLACEMENT_BILLING_METHODS.ADJUST_AMOUNT) {
-    // Internal split of original rental — no customer charge.
     previousAllocation =
       totalDays > 0 ? allocateMoneyByDays(original, totalDays, previousDays) : '0.00'
     replacementAllocation = subtractMoney(original, previousAllocation, true)
     revised = original
     rentalDelta = '0.00'
+    elapsedRental = previousAllocation
+    remainingRental = replacementAllocation
   } else if (method === REPLACEMENT_BILLING_METHODS.ADDITIONAL_AMOUNT) {
     previousAllocation =
       totalDays > 0 ? allocateMoneyByDays(original, totalDays, previousDays) : '0.00'
@@ -154,18 +348,46 @@ export function quoteReplacementBilling(input: ReplacementBillingInput): Replace
     } else {
       const ratePeriod: RentalPeriod =
         calc === 'weekly' ? 'weekly' : calc === 'monthly' ? 'monthly' : 'daily'
-      additional = periodAmountForDays(raw, remainingDays, ratePeriod)
+      additional = periodAmountForDays(raw, remainingDays, ratePeriod, customPeriodDays)
     }
     revised = addMoney(original, additional)
     rentalDelta = additional
     needsSupplemental = !isZeroMoney(additional)
+    elapsedRental = previousAllocation
+    remainingRental = replacementAllocation
+  } else if (input.segments?.length) {
+    const sliced = elapsedAndRemainingFromSegments(
+      input.segments,
+      input.occurredAt,
+      replacementRate,
+      period,
+      customPeriodDays,
+    )
+    elapsedRental = sliced.elapsed
+    remainingRental = sliced.remaining
+    previousAllocation = elapsedRental
+    replacementAllocation = remainingRental
+    revised = addMoney(elapsedRental, remainingRental)
+    const baseline = normalizeMoney(input.currentRentalObligation || sumSegmentAmounts(input.segments))
+    const cmp = compareMoney(revised, baseline)
+    if (cmp > 0) {
+      additional = subtractMoney(revised, baseline)
+      rentalDelta = additional
+      needsSupplemental = !isZeroMoney(additional)
+    } else if (cmp < 0) {
+      credit = subtractMoney(baseline, revised)
+      rentalDelta = `-${credit}`
+      needsCredit = !isZeroMoney(credit)
+    }
   } else {
-    // Recalculate: previous at original rate, remaining at replacement rate.
-    previousAllocation =
-      totalDays > 0 && !isZeroMoney(original)
+    previousAllocation = !isZeroMoney(originalRate)
+      ? periodAmountForDays(originalRate, previousDays, period, customPeriodDays)
+      : totalDays > 0 && !isZeroMoney(original)
         ? allocateMoneyByDays(original, totalDays, previousDays)
-        : periodAmountForDays(originalRate, previousDays, period)
-    replacementAllocation = periodAmountForDays(replacementRate, remainingDays, period)
+        : '0.00'
+    replacementAllocation = periodAmountForDays(replacementRate, remainingDays, period, customPeriodDays)
+    elapsedRental = previousAllocation
+    remainingRental = replacementAllocation
     revised = addMoney(previousAllocation, replacementAllocation)
     const cmp = compareMoney(revised, original)
     if (cmp > 0) {
@@ -176,8 +398,6 @@ export function quoteReplacementBilling(input: ReplacementBillingInput): Replace
       credit = subtractMoney(original, revised)
       rentalDelta = `-${credit}`
       needsCredit = !isZeroMoney(credit)
-    } else {
-      rentalDelta = '0.00'
     }
   }
 
@@ -185,7 +405,7 @@ export function quoteReplacementBilling(input: ReplacementBillingInput): Replace
     rentalDelta.startsWith('-') ? normalizeMoney(rentalDelta.slice(1)) : normalizeMoney(rentalDelta)
   const vatOnDelta =
     input.amountContainsVat
-      ? '0.00' // inclusive handling deferred to invoice layer
+      ? '0.00'
       : vatOnExclusive(absDelta, taxRate)
   const newInvoiceAmount =
     needsSupplemental && !input.amountContainsVat
@@ -215,30 +435,33 @@ export function quoteReplacementBilling(input: ReplacementBillingInput): Replace
     rentalPeriod: period,
     originalUnitRate: originalRate,
     replacementUnitRate: replacementRate,
+    elapsedRentalAmount: elapsedRental,
+    remainingRentalAmount: remainingRental,
   }
 }
 
-/** Resolve original rental snapshot from contract details + window. */
+/** Original agreed rental only. Never read cumulative net/grand totals. */
 export function resolveOriginalRentalAmount(details: Record<string, unknown>, fallbackDays: number): string {
+  const originalNet =
+    typeof details.originalNetAmount === 'string' ? details.originalNetAmount.replace(/,/g, '').trim() : ''
+  if (/^-?\d+(\.\d+)?$/.test(originalNet) && !isZeroMoney(originalNet)) {
+    return normalizeMoney(originalNet)
+  }
+  const replacementAlreadyApplied =
+    details.replacementBillingMethod != null ||
+    details.replacementRevisedRental != null ||
+    details.replacementChargeAmount != null
   const override =
     typeof details.amountOverride === 'string' ? details.amountOverride.replace(/,/g, '').trim() : ''
-  if (/^-?\d+(\.\d+)?$/.test(override) && !isZeroMoney(override)) {
+  if (!replacementAlreadyApplied && /^-?\d+(\.\d+)?$/.test(override) && !isZeroMoney(override)) {
     return normalizeMoney(override)
   }
-  const grand =
-    typeof details.grandTotal === 'string' ? details.grandTotal.replace(/,/g, '').trim() : ''
-  // Prefer net rental if we can; grand includes VAT/extras — use amount or rate×units.
   const amount =
     typeof details.amount === 'string' ? details.amount.replace(/,/g, '').trim() : ''
   if (/^-?\d+(\.\d+)?$/.test(amount) && !isZeroMoney(amount)) {
     return normalizeMoney(amount)
   }
-  const net =
-    typeof details.netAmount === 'string' ? details.netAmount.replace(/,/g, '').trim() : ''
-  if (/^-?\d+(\.\d+)?$/.test(net) && !isZeroMoney(net)) {
-    return normalizeMoney(net)
-  }
-  const rate = normalizeMoney(String(details.dailyRate ?? '0'))
+  const rate = normalizeMoney(String(details.originalDailyRate ?? details.dailyRate ?? '0'))
   const period = resolveRentalPeriod(details.rentalPeriod)
   if (!isZeroMoney(rate)) {
     return periodAmountForDays(
@@ -248,6 +471,18 @@ export function resolveOriginalRentalAmount(details: Record<string, unknown>, fa
       resolveCustomPeriodDays(details.customPeriodDays),
     )
   }
-  if (/^-?\d+(\.\d+)?$/.test(grand)) return normalizeMoney(grand)
   return '0.00'
+}
+
+export function originalUnitRateFromDetails(details: Record<string, unknown>): string {
+  return normalizeMoney(String(details.originalDailyRate ?? details.dailyRate ?? '0'))
+}
+
+export function isReplacementAdditionalCharge(sourceId: string | undefined): boolean {
+  return String(sourceId ?? '').includes(':additional')
+}
+
+export function isReplacementRecalculationCharge(sourceId: string | undefined): boolean {
+  const source = String(sourceId ?? '')
+  return source.includes(':rental') || source.includes(':credit') || source.includes(':unbilled-credit')
 }

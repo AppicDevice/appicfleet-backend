@@ -9,8 +9,11 @@ export type InvoiceLineInput = {
   taxRatePercent?: string
   taxCode?: string
   taxCodeId?: string
+  taxCodeName?: string
+  taxDescription?: string
   taxTreatment?: TaxTreatment | string
   taxCategory?: string
+  taxRuleVersion?: string
   pricingMode?: TaxPricingMode | string
   sourceType?: string
   sourceId?: string
@@ -18,7 +21,10 @@ export type InvoiceLineInput = {
 
 export type CalculatedLine = CalculatedTaxLine & {
   taxCodeId?: string
+  taxCodeName?: string
+  taxDescription?: string
   taxCategory?: string
+  taxRuleVersion?: string
 }
 
 export type InvoiceTotals = Omit<TaxDocumentTotals, 'lines'> & {
@@ -49,7 +55,10 @@ export function calculateInvoice(lines: readonly InvoiceLineInput[], defaultTaxR
     lines: totals.lines.map((line, index) => ({
       ...line,
       taxCodeId: lines[index]?.taxCodeId,
+      taxCodeName: lines[index]?.taxCodeName,
+      taxDescription: lines[index]?.taxDescription,
       taxCategory: lines[index]?.taxCategory,
+      taxRuleVersion: lines[index]?.taxRuleVersion,
     })),
   }
 }

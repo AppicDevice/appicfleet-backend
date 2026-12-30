@@ -43,6 +43,7 @@ export async function createChatCompletion(input: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
     },
+    signal: AbortSignal.timeout(45_000),
     body: JSON.stringify({
       model: env.openaiModel || 'gpt-4o',
       temperature: input.temperature ?? 0.2,
@@ -50,6 +51,13 @@ export async function createChatCompletion(input: {
         input.responseFormat === 'json_object' ? { type: 'json_object' } : undefined,
       messages: input.messages,
     }),
+  }).catch((error: unknown) => {
+    const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+    throw new AppError(
+      timedOut ? 'The assistant request timed out. Retry the last message.' : 'The assistant could not be reached. Retry the last message.',
+      504,
+      ERROR_CODES.CONFLICT,
+    )
   })
 
   const payload = (await response.json().catch(() => ({}))) as OpenAiChatCompletionResponse

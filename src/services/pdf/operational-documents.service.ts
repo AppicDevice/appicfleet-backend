@@ -32,7 +32,6 @@ import { listCustomerDocuments } from '../../repositories/customers/customer-doc
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
 import {
   findInvoiceById,
-  listInvoiceLines,
   type InvoiceRecord,
 } from '../../repositories/finance/finance.repository.js'
 import { findEmployeeById, type EmployeeRecord } from '../../repositories/hr/hr.repository.js'
@@ -42,7 +41,8 @@ import { findTaxConfiguration } from '../../repositories/tax/tax.repository.js'
 import { listVehicleDocuments } from '../../repositories/vehicles/vehicle-document.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import { FLEET_DEFAULT_TIMEZONE } from '../../constants/vehicles.js'
-import { formatFleetDate, formatFleetTime } from '../vehicles/fleet-timezone.js'
+import { formatFleetDate, formatFleetDateOnly, formatFleetTime } from '../vehicles/fleet-timezone.js'
+import { resolveContractTimezone } from '../contracts/contract-timezone.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import {
@@ -180,18 +180,22 @@ function pad2(value: number) {
   return String(value).padStart(2, '0')
 }
 
-function moneyDate(value?: Date | string | null): string | undefined {
+function moneyDate(value?: Date | string | null, timeZone = FLEET_DEFAULT_TIMEZONE): string | undefined {
   if (!value) return undefined
   if (typeof value === 'string') {
     const trimmed = value.trim()
     if (!trimmed) return undefined
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed
   }
-  return formatFleetDate(value, FLEET_DEFAULT_TIMEZONE)
+  return formatFleetDate(value, timeZone)
 }
 
-function moneyTime(value?: Date | string | null): string | undefined {
-  return formatFleetTime(value, FLEET_DEFAULT_TIMEZONE, true)
+function dateOnly(value?: Date | string | null): string | undefined {
+  return formatFleetDateOnly(value)
+}
+
+function moneyTime(value?: Date | string | null, timeZone = FLEET_DEFAULT_TIMEZONE): string | undefined {
+  return formatFleetTime(value, timeZone, true)
 }
 
 function textOf(value: unknown): string | undefined {
@@ -391,6 +395,8 @@ export async function generateContractPdfDocument(
   try {
     const { ensureRentalCharge } = await import('../finance/contract-invoice.service.js')
     await ensureRentalCharge(contract, ctx.userId)
+    const { syncContractProtectionCharges } = await import('../contracts/contract-charges.service.js')
+    await syncContractProtectionCharges(contract, ctx.userId)
   } catch {
     // PDF generation should still proceed if charge repair fails.
   }
@@ -432,6 +438,7 @@ export async function generateContractPdfDocument(
   }
   const attachments = attachmentBundle.attachments
   const hirerSignatureSrc = attachmentBundle.hirerSignatureSrc
+  const contractZone = await resolveContractTimezone(contract)
 
   const hirerName =
     textOf(details.custName) ||
@@ -442,15 +449,15 @@ export async function generateContractPdfDocument(
   const hirerNationality =
     textOf(details.custNationality) || customer?.individual?.nationality
   const hirerDob =
-    moneyDate(details.custDob as string | Date | null | undefined) ||
-    moneyDate(customer?.individual?.dateOfBirth)
+    dateOnly(details.custDob as string | Date | null | undefined) ||
+    dateOnly(customer?.individual?.dateOfBirth)
   const hirerIdNumber = textOf(details.custIdNumber) || customer?.identityNumber
   const hirerIdExpiry =
-    moneyDate(details.custIdExpiry as string | Date | null | undefined) ||
-    moneyDate(customer?.identityExpiresOn)
+    dateOnly(details.custIdExpiry as string | Date | null | undefined) ||
+    dateOnly(customer?.identityExpiresOn)
   const hirerIdIssue =
-    moneyDate(details.custIdIssueDate as string | Date | null | undefined) ||
-    moneyDate(customer?.identityIssuedOn)
+    dateOnly(details.custIdIssueDate as string | Date | null | undefined) ||
+    dateOnly(customer?.identityIssuedOn)
   const hirerPhone =
     textOf(details.custMobile) || customer?.phone || contract.customerSnapshot?.phone
 
@@ -499,10 +506,10 @@ export async function generateContractPdfDocument(
       ? textOf(snapPrimary?.nationality) || textOf(details.drvNationality) || undefined
       : textOf(snapPrimary?.nationality) || hirerNationality
   const driverDob = useStaffAsDriver
-    ? moneyDate(staffDriverEmployee?.dateOfBirth) || undefined
+    ? dateOnly(staffDriverEmployee?.dateOfBirth) || undefined
     : useSeparatePrimary
-      ? moneyDate(snapPrimary?.dob as string | Date | null | undefined) ||
-        moneyDate(details.drvDob as string | Date | null | undefined)
+      ? dateOnly(snapPrimary?.dob as string | Date | null | undefined) ||
+        dateOnly(details.drvDob as string | Date | null | undefined)
       : textOf(snapPrimary?.dob) || hirerDob
   const driverLicense = useStaffAsDriver
     ? staffDriverEmployee?.drivingLicenseNumber ||
@@ -520,25 +527,25 @@ export async function generateContractPdfDocument(
         textOf(details.drvLicenseNumber) ||
         customer?.licenseNumber
   const driverLicenseIssue = useStaffAsDriver
-    ? moneyDate(staffDriverEmployee?.dateOfIssue) ||
-      moneyDate(details.driverLicenseIssue as string | Date | null | undefined)
+    ? dateOnly(staffDriverEmployee?.dateOfIssue) ||
+      dateOnly(details.driverLicenseIssue as string | Date | null | undefined)
     : useSeparatePrimary
-      ? moneyDate(snapPrimary?.licenseIssue as string | Date | null | undefined) ||
-        moneyDate(details.drvLicenseIssue as string | Date | null | undefined)
-      : moneyDate(snapPrimary?.licenseIssue as string | Date | null | undefined) ||
-        moneyDate(details.driverLicenseIssue as string | Date | null | undefined) ||
-        moneyDate(details.custLicenseIssue as string | Date | null | undefined) ||
-        moneyDate(customer?.licenseIssuedOn)
+      ? dateOnly(snapPrimary?.licenseIssue as string | Date | null | undefined) ||
+        dateOnly(details.drvLicenseIssue as string | Date | null | undefined)
+      : dateOnly(snapPrimary?.licenseIssue as string | Date | null | undefined) ||
+        dateOnly(details.driverLicenseIssue as string | Date | null | undefined) ||
+        dateOnly(details.custLicenseIssue as string | Date | null | undefined) ||
+        dateOnly(customer?.licenseIssuedOn)
   const driverLicenseExpiry = useStaffAsDriver
-    ? moneyDate(staffDriverEmployee?.dateOfExpiry) ||
-      moneyDate(details.driverLicenseExpiry as string | Date | null | undefined)
+    ? dateOnly(staffDriverEmployee?.dateOfExpiry) ||
+      dateOnly(details.driverLicenseExpiry as string | Date | null | undefined)
     : useSeparatePrimary
-      ? moneyDate(snapPrimary?.licenseExpiry as string | Date | null | undefined) ||
-        moneyDate(details.drvLicenseExpiry as string | Date | null | undefined)
-      : moneyDate(snapPrimary?.licenseExpiry as string | Date | null | undefined) ||
-        moneyDate(details.driverLicenseExpiry as string | Date | null | undefined) ||
-        moneyDate(details.custLicenseExpiry as string | Date | null | undefined) ||
-        moneyDate(customer?.licenseExpiresOn)
+      ? dateOnly(snapPrimary?.licenseExpiry as string | Date | null | undefined) ||
+        dateOnly(details.drvLicenseExpiry as string | Date | null | undefined)
+      : dateOnly(snapPrimary?.licenseExpiry as string | Date | null | undefined) ||
+        dateOnly(details.driverLicenseExpiry as string | Date | null | undefined) ||
+        dateOnly(details.custLicenseExpiry as string | Date | null | undefined) ||
+        dateOnly(customer?.licenseExpiresOn)
   const driverLicensePlace = useStaffAsDriver
     ? staffDriverEmployee?.placeOfIssue ||
       textOf(details.driverLicensePlace)
@@ -666,7 +673,7 @@ export async function generateContractPdfDocument(
 
   const vehicleContext = {
     details,
-    timeZone: FLEET_DEFAULT_TIMEZONE,
+    timeZone: contractZone,
     fuelPercent,
     outAt,
     inAt,
@@ -752,8 +759,8 @@ export async function generateContractPdfDocument(
         contractNumber: contract.contractNumber,
         status: titleCase(toPublicEnum(contract.status)) ?? toPublicEnum(contract.status),
         type: titleCase(toPublicEnum(contract.type)) ?? toPublicEnum(contract.type),
-        startsAt: moneyDate(contract.startsAt) ?? '',
-        endsAt: moneyDate(contract.endsAt) ?? '',
+        startsAt: moneyDate(contract.startsAt, contractZone) ?? '',
+        endsAt: moneyDate(contract.endsAt, contractZone) ?? '',
         currency: contract.currency,
         dailyRate,
         notes: contract.notes,
@@ -785,7 +792,7 @@ export async function generateContractPdfDocument(
             : undefined,
           licenseNumber: textOf(snapHirer?.licenseNumber) || customer?.licenseNumber,
           licenseExpiresOn:
-            textOf(snapHirer?.licenseExpiry) || moneyDate(customer?.licenseExpiresOn),
+            textOf(snapHirer?.licenseExpiry) || dateOnly(customer?.licenseExpiresOn),
           vatNumber: customer?.vatNumber,
           alternatePhone: customer?.alternatePhone,
         },
@@ -830,8 +837,8 @@ export async function generateContractPdfDocument(
               rateType: row.rateType
                 ? titleCase(toPublicEnum(String(row.rateType)))
                 : undefined,
-              periodStart: moneyDate(row.periodStart instanceof Date ? row.periodStart : undefined),
-              periodEnd: moneyDate(row.periodEnd instanceof Date ? row.periodEnd : undefined),
+              periodStart: moneyDate(row.periodStart instanceof Date ? row.periodStart : undefined, contractZone),
+              periodEnd: moneyDate(row.periodEnd instanceof Date ? row.periodEnd : undefined, contractZone),
             }))
           : appendDetailAddonCharges(
               pdfCharges.map((row) => ({
@@ -844,8 +851,8 @@ export async function generateContractPdfDocument(
                 rateType: row.rateType
                   ? titleCase(toPublicEnum(String(row.rateType)))
                   : undefined,
-                periodStart: moneyDate(row.periodStart instanceof Date ? row.periodStart : undefined),
-                periodEnd: moneyDate(row.periodEnd instanceof Date ? row.periodEnd : undefined),
+                periodStart: moneyDate(row.periodStart instanceof Date ? row.periodStart : undefined, contractZone),
+                periodEnd: moneyDate(row.periodEnd instanceof Date ? row.periodEnd : undefined, contractZone),
               })),
               details,
               String(summaryCurrency || contract.currency || 'AED'),
@@ -955,8 +962,9 @@ export async function renderInvoicePdfFromSnapshot(invoice: InvoiceRecord): Prom
     organization?.name ?? 'Fleet',
     organization?.pdfBranding,
   )
+  const { loadProjectedInvoiceLines } = await import('../tax/tax-engine.service.js')
   const [lines, taxConfig, legalEntity] = await Promise.all([
-    listInvoiceLines(invoice.id),
+    loadProjectedInvoiceLines(invoice),
     findTaxConfiguration(invoice.organizationId, invoice.legalEntityId),
     findLegalEntityById(invoice.legalEntityId),
   ])
@@ -1190,14 +1198,26 @@ export async function regenerateContractOperationalDocuments(
     } = await import('../finance/contract-invoice.service.js')
     const synced = await syncInvoiceOnContractUpdate(ctx, contract, meta, { reason: 'updated' })
     invoiceId = synced.invoiceId
+    const { listInvoices } = await import('../../repositories/finance/finance.repository.js')
+    const { DOC_STATUSES } = await import('../../constants/finance.js')
+    const page = await listInvoices({
+      organizationId: contract.organizationId,
+      contractId: contract.id,
+      skip: 0,
+      take: 50,
+      sort: 'createdAt',
+      order: 'desc',
+    })
+    const live = page.items.find((row) => row.status !== DOC_STATUSES.VOIDED)
+    invoiceId = live?.id ?? invoiceId
     if (!invoiceId) {
       const ensured = await ensureInvoiceOnContractActivation(ctx, contract, meta)
       invoiceId = ensured.invoiceId
-      if (invoiceId) {
-        const invoice = await findInvoiceById(invoiceId)
-        if (invoice) {
-          await generateInvoicePdfDocument(ctx, contract, invoice, meta, { reason: 'updated' })
-        }
+    }
+    if (invoiceId) {
+      const invoice = await findInvoiceById(invoiceId)
+      if (invoice && invoice.status !== DOC_STATUSES.VOIDED) {
+        await generateInvoicePdfDocument(ctx, contract, invoice, meta, { reason: 'updated' })
       }
     }
   } catch {

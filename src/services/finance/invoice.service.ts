@@ -1,6 +1,5 @@
 import {
   DEFAULT_CURRENCY,
-  DEFAULT_TAX_RATE,
   DOC_STATUSES,
   INVOICE_LINE_SOURCES,
   type DocStatus,
@@ -29,7 +28,7 @@ import {
 } from '../../repositories/finance/finance.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
-import { addMoney, compareMoney, normalizeMoney } from '../../utils/money.js'
+import { compareMoney, normalizeMoney } from '../../utils/money.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertAnyPermission, assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
@@ -49,9 +48,17 @@ import { assertDraftMutable, canTransitionDoc } from './finance-rules.js'
 import { calculateInvoice, type InvoiceLineInput } from './invoice-calc.js'
 import { toInvoiceDetail, toInvoiceResource } from './finance.mapper.js'
 import {
+  assertIssuedTaxDocument,
+  loadProjectedInvoiceLines,
+  stampDocumentTaxLines,
+} from '../tax/tax-engine.service.js'
+import { runFinancialOperation } from './financial-operation.service.js'
+import { FINANCIAL_OPERATION_TYPES } from './financial-operation-rules.js'
+import {
   calculateContractRental,
   invoiceLineAmountsFromCharge,
   invoiceTaxFromDetails,
+  vatFlagsFromDetails,
 } from '../pricing/rental-pricing.service.js'
 
 type LineBody = {
@@ -60,6 +67,10 @@ type LineBody = {
   unitPrice: string
   discountAmount?: string
   taxRatePercent?: string
+  taxCode?: string
+  taxCodeId?: string
+  taxTreatment?: string
+  pricingMode?: string
   sourceType?: string
   sourceId?: string
   chargeId?: string
@@ -160,13 +171,43 @@ async function requireContract(ctx: AccessContext, contractId: string, organizat
   return contract
 }
 
+function persistedInvoiceLines(totals: ReturnType<typeof calculateInvoice>, snapshotAt?: Date) {
+  return totals.lines.map((line, index) => ({
+    description: line.description,
+    quantity: line.quantity,
+    unitPrice: line.unitPrice,
+    discountAmount: line.discountAmount,
+    taxRatePercent: line.taxRatePercent,
+    taxCode: line.taxCode,
+    taxCodeId: line.taxCodeId,
+    taxCodeName: line.taxCodeName,
+    taxDescription: line.taxDescription,
+    taxTreatment: line.taxTreatment,
+    taxCategory: line.taxCategory,
+    taxRuleVersion: line.taxRuleVersion,
+    taxSnapshotAt: snapshotAt,
+    pricingMode: line.pricingMode,
+    lineSubtotal: line.lineSubtotal,
+    taxableAmount: line.taxableAmount,
+    taxAmount: line.taxAmount,
+    lineTotal: line.lineTotal,
+    sourceType: line.sourceType ?? INVOICE_LINE_SOURCES.MANUAL,
+    sourceId: line.sourceId,
+    sortOrder: index,
+  }))
+}
+
 async function resolveLines(
   organizationId: string,
+  legalEntityId: string,
+  documentDate: Date,
   contractId: string | undefined,
   lines: LineBody[] | undefined,
   chargeIds: string[] | undefined,
 ): Promise<InvoiceLineInput[]> {
   const resolved: InvoiceLineInput[] = []
+  let vatApplicable: boolean | undefined
+  let contractPricingMode: string | undefined
   for (const line of lines ?? []) {
     const sourceType = (line.sourceType ?? INVOICE_LINE_SOURCES.MANUAL).toUpperCase()
     const sourceId = line.sourceId ?? line.chargeId
@@ -179,7 +220,11 @@ async function resolveLines(
       quantity: line.quantity,
       unitPrice: line.unitPrice,
       discountAmount: line.discountAmount,
-      taxRatePercent: line.taxRatePercent ?? DEFAULT_TAX_RATE,
+      taxRatePercent: line.taxRatePercent,
+      taxCode: line.taxCode,
+      taxCodeId: line.taxCodeId,
+      taxTreatment: line.taxTreatment,
+      pricingMode: line.pricingMode,
       sourceType,
       sourceId,
     })
@@ -189,6 +234,9 @@ async function resolveLines(
     const contract = await findContractById(contractId)
     const details = ((contract?.details ?? {}) as Record<string, unknown>)
     const contractTax = invoiceTaxFromDetails(details)
+    const flags = vatFlagsFromDetails(details)
+    vatApplicable = flags.addVat || flags.amountContainsVat
+    contractPricingMode = contractTax.pricingMode
     const charges = await listCharges(contractId)
     for (const chargeId of chargeIds) {
       const charge = charges.find((row) => String(row._id) === chargeId)
@@ -198,11 +246,6 @@ async function resolveLines(
       const existing = await findInvoiceLineBySource(organizationId, INVOICE_LINE_SOURCES.CONTRACT_CHARGE, sourceId)
       if (existing) throw conflict('This contract charge is already on an invoice.')
       const billed = invoiceLineAmountsFromCharge(charge)
-      const storedTax =
-        charge.taxRatePercent != null && String(charge.taxRatePercent).trim() !== ''
-          ? normalizeMoney(String(charge.taxRatePercent))
-          : ''
-      const chargeTaxRate = storedTax && storedTax !== '0.00' ? storedTax : contractTax.taxRatePercent
       const discountRaw = String(details.discount ?? '')
         .replace(/,/g, '')
         .trim()
@@ -215,7 +258,6 @@ async function resolveLines(
         quantity: billed.quantity,
         unitPrice: billed.unitPrice,
         discountAmount: rentalDiscount,
-        taxRatePercent: chargeTaxRate,
         pricingMode: contractTax.pricingMode,
         sourceType: INVOICE_LINE_SOURCES.CONTRACT_CHARGE,
         sourceId,
@@ -223,7 +265,17 @@ async function resolveLines(
     }
   }
   if (resolved.length === 0) throw invalidField('lines', 'At least one invoice line is required.')
-  return resolved
+  return stampDocumentTaxLines(
+    {
+      organizationId,
+      legalEntityId,
+      at: documentDate,
+      vatApplicable,
+      pricingMode: contractPricingMode,
+      transactionType: 'INVOICE',
+    },
+    resolved,
+  )
 }
 
 async function withContractSnapshot(invoice: InvoiceRecord): Promise<InvoiceRecord> {
@@ -256,7 +308,7 @@ async function detail(invoice: InvoiceRecord) {
   const { listInvoicePdfHistory } = await import('../../repositories/finance/invoice-pdf-history.repository.js')
   const [hydrated, lines, history, allocations, pdfHistory] = await Promise.all([
     withContractSnapshot(invoice),
-    listInvoiceLines(invoice.id),
+    loadProjectedInvoiceLines(invoice),
     listFinanceStatusEvents('invoice', invoice.id),
     listAllocationsByInvoice(invoice.id),
     listInvoicePdfHistory(invoice.id, invoice.organizationId),
@@ -415,8 +467,15 @@ export async function createInvoiceDraft(
   if (body.dueDate.getTime() < body.documentDate.getTime()) {
     throw invalidField('dueDate', 'Due date must be on or after the invoice date.')
   }
-  const lineInputs = await resolveLines(organizationId, contractId, body.lines, body.chargeIds)
-  const totals = calculateInvoice(lineInputs, DEFAULT_TAX_RATE)
+  const lineInputs = await resolveLines(
+    organizationId,
+    legalEntityId,
+    body.documentDate,
+    contractId,
+    body.lines,
+    body.chargeIds,
+  )
+  const totals = calculateInvoice(lineInputs)
   if (contractId && body.source === 'CONTRACT_HANDOVER') {
     const contract = await findContractById(contractId)
     if (contract) {
@@ -466,29 +525,7 @@ export async function createInvoiceDraft(
     source: body.source?.toUpperCase(),
     createdBy: ctx.userId,
   })
-  await replaceInvoiceLines(
-    invoice.id,
-    organizationId,
-    totals.lines.map((line, index) => ({
-      description: line.description,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      discountAmount: line.discountAmount,
-      taxRatePercent: line.taxRatePercent,
-      taxCode: line.taxCode,
-      taxCodeId: line.taxCodeId,
-      taxTreatment: line.taxTreatment,
-      taxCategory: line.taxCategory,
-      pricingMode: line.pricingMode,
-      lineSubtotal: line.lineSubtotal,
-      taxableAmount: line.taxableAmount,
-      taxAmount: line.taxAmount,
-      lineTotal: line.lineTotal,
-      sourceType: line.sourceType ?? INVOICE_LINE_SOURCES.MANUAL,
-      sourceId: line.sourceId,
-      sortOrder: index,
-    })),
-  )
+  await replaceInvoiceLines(invoice.id, organizationId, persistedInvoiceLines(totals))
   if (body.chargeIds?.length) {
     await markChargesBillingStatus(body.chargeIds, 'INVOICED')
   }
@@ -549,34 +586,14 @@ export async function updateInvoiceDraft(ctx: AccessContext, id: string, body: U
   if (shouldRecalc) {
     const lineInputs = await resolveLines(
       existing.organizationId,
+      legalEntityId,
+      documentDate,
       contractId === null ? undefined : (contractId ?? existing.contractId),
       body.lines,
       body.chargeIds,
     )
-    totals = calculateInvoice(lineInputs, DEFAULT_TAX_RATE)
-    await replaceInvoiceLines(
-      existing.id,
-      existing.organizationId,
-      totals.lines.map((line, index) => ({
-        description: line.description,
-        quantity: line.quantity,
-        unitPrice: line.unitPrice,
-        discountAmount: line.discountAmount,
-        taxRatePercent: line.taxRatePercent,
-        taxCode: line.taxCode,
-        taxCodeId: line.taxCodeId,
-        taxTreatment: line.taxTreatment,
-        taxCategory: line.taxCategory,
-        pricingMode: line.pricingMode,
-        lineSubtotal: line.lineSubtotal,
-        taxableAmount: line.taxableAmount,
-        taxAmount: line.taxAmount,
-        lineTotal: line.lineTotal,
-        sourceType: line.sourceType ?? INVOICE_LINE_SOURCES.MANUAL,
-        sourceId: line.sourceId,
-        sortOrder: index,
-      })),
-    )
+    totals = calculateInvoice(lineInputs)
+    await replaceInvoiceLines(existing.id, existing.organizationId, persistedInvoiceLines(totals))
   }
   const updated = await persistInvoiceDraft(existing.id, DOC_STATUSES.DRAFT, {
     customerId,
@@ -618,31 +635,16 @@ export async function rebuildDraftInvoiceFromCharges(
   }
   if (!existing.contractId) throw invalidField('contractId', 'Contract is required to rebuild invoice charges.')
   await replaceInvoiceLines(existing.id, existing.organizationId, [])
-  const lineInputs = await resolveLines(existing.organizationId, existing.contractId, undefined, chargeIds)
-  const totals = calculateInvoice(lineInputs, DEFAULT_TAX_RATE)
-  await replaceInvoiceLines(
-    existing.id,
+  const lineInputs = await resolveLines(
     existing.organizationId,
-    totals.lines.map((line, index) => ({
-      description: line.description,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      discountAmount: line.discountAmount,
-      taxRatePercent: line.taxRatePercent,
-      taxCode: line.taxCode,
-      taxCodeId: line.taxCodeId,
-      taxTreatment: line.taxTreatment,
-      taxCategory: line.taxCategory,
-      pricingMode: line.pricingMode,
-      lineSubtotal: line.lineSubtotal,
-      taxableAmount: line.taxableAmount,
-      taxAmount: line.taxAmount,
-      lineTotal: line.lineTotal,
-      sourceType: line.sourceType ?? INVOICE_LINE_SOURCES.MANUAL,
-      sourceId: line.sourceId,
-      sortOrder: index,
-    })),
+    existing.legalEntityId,
+    existing.documentDate,
+    existing.contractId,
+    undefined,
+    chargeIds,
   )
+  const totals = calculateInvoice(lineInputs)
+  await replaceInvoiceLines(existing.id, existing.organizationId, persistedInvoiceLines(totals))
   if (chargeIds.length) await markChargesBillingStatus(chargeIds, 'INVOICED')
   const updated = await persistInvoiceDraft(existing.id, DOC_STATUSES.DRAFT, {
     subtotal: totals.subtotal,
@@ -669,6 +671,37 @@ export async function postInvoice(
   if (!options?.trustOperationalCaller) {
     assertAnyPermission(ctx, [PERMISSIONS.INVOICE_POST, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST])
   }
+  const existing = await loadAccessibleInvoice(ctx, id)
+  return runFinancialOperation({
+    ctx,
+    meta,
+    organizationId: existing.organizationId,
+    legalEntityId: existing.legalEntityId,
+    branchId: existing.branchId,
+    operationType: FINANCIAL_OPERATION_TYPES.INVOICE_POST,
+    sourceId: existing.id,
+    payload: { id: existing.id, totalAmount: existing.totalAmount },
+    recover: async () => {
+      const current = await loadAccessibleInvoice(ctx, id)
+      if (current.status === DOC_STATUSES.POSTED && current.accountingJournalId) return detail(current)
+      return null
+    },
+    execute: () => executePostInvoice(ctx, id, meta, options),
+    resultOf: (value) => ({
+      documentId: value.id,
+      documentNumber: value.documentNumber,
+      documentStatus: value.status,
+      journalId: value.accountingJournalId,
+    }),
+  })
+}
+
+async function executePostInvoice(
+  ctx: AccessContext,
+  id: string,
+  meta: RequestMeta,
+  options?: { trustOperationalCaller?: boolean },
+) {
   let existing = await loadAccessibleInvoice(ctx, id)
   if (existing.status === DOC_STATUSES.DRAFT && existing.contractId) {
     const contract = await findContractById(existing.contractId)
@@ -705,9 +738,9 @@ export async function postInvoice(
       customerTrn: existing.customerTrn || customer.vatNumber,
     })
   }
-  const lines = await listInvoiceLines(existing.id)
-  if (lines.length === 0) throw invalidField('lines', 'At least one invoice line is required before posting.')
-  for (const line of lines) {
+  const storedLines = await listInvoiceLines(existing.id)
+  if (storedLines.length === 0) throw invalidField('lines', 'At least one invoice line is required before posting.')
+  for (const line of storedLines) {
     if (line.sourceType === INVOICE_LINE_SOURCES.CONTRACT_CHARGE && line.sourceId) {
       const other = await findInvoiceLineBySource(existing.organizationId, line.sourceType, line.sourceId)
       if (other && other.invoiceId !== existing.id) {
@@ -715,24 +748,40 @@ export async function postInvoice(
       }
     }
   }
-  const totals = calculateInvoice(
-    lines.map((line) => ({
+  let vatApplicable: boolean | undefined
+  if (existing.contractId) {
+    const contract = await findContractById(existing.contractId)
+    if (contract) {
+      const flags = vatFlagsFromDetails((contract.details ?? {}) as Record<string, unknown>)
+      vatApplicable = flags.addVat || flags.amountContainsVat
+    }
+  }
+  const stamped = await stampDocumentTaxLines(
+    {
+      organizationId: existing.organizationId,
+      legalEntityId: existing.legalEntityId,
+      at: existing.documentDate,
+      vatApplicable,
+      transactionType: 'INVOICE',
+    },
+    storedLines.map((line) => ({
       description: line.description,
       quantity: line.quantity,
       unitPrice: line.unitPrice,
       discountAmount: line.discountAmount,
       taxRatePercent: line.taxRatePercent,
       taxCode: line.taxCode,
+      taxCodeId: line.taxCodeId,
       taxTreatment: line.taxTreatment,
       pricingMode: line.pricingMode,
       sourceType: line.sourceType,
       sourceId: line.sourceId,
     })),
-    DEFAULT_TAX_RATE,
   )
-  if (compareMoney(addMoney(totals.taxableAmount, totals.taxAmount), totals.totalAmount) !== 0) {
-    throw invalidField('totalAmount', 'Invoice taxable amount plus VAT must equal the invoice total.')
-  }
+  const totals = calculateInvoice(stamped)
+  assertIssuedTaxDocument(totals)
+  const snapshotAt = new Date()
+  await replaceInvoiceLines(existing.id, existing.organizationId, persistedInvoiceLines(totals, snapshotAt))
   await persistInvoiceDraft(existing.id, DOC_STATUSES.DRAFT, {
     subtotal: totals.subtotal,
     discountTotal: totals.discountTotal,
@@ -758,7 +807,11 @@ export async function postInvoice(
       taxAmount: totals.taxAmount,
       taxableAmount: totals.taxableAmount,
       currency: existing.currency,
-      description: `Invoice ${existing.documentNumber ?? existing.id}`,
+      description: `Invoice ${existing.documentNumber ?? existing.id}${
+        [...new Set(totals.lines.map((line) => line.taxCode).filter(Boolean))].length
+          ? ` · ${[...new Set(totals.lines.map((line) => line.taxCode).filter(Boolean))].join(', ')}`
+          : ''
+      }`,
       accountingDate: existing.documentDate,
       idempotencyKey: `invoice.posted:${existing.id}`,
       customerId: existing.customerId,

@@ -72,8 +72,11 @@ export function toInvoiceLineResource(line: InvoiceLineRecord) {
     taxRatePercent: line.taxRatePercent,
     taxCode: line.taxCode,
     taxCodeId: line.taxCodeId,
+    taxCodeName: line.taxCodeName,
+    taxDescription: line.taxDescription,
     taxTreatment: line.taxTreatment ? toPublicEnum(line.taxTreatment) : undefined,
     taxCategory: line.taxCategory,
+    taxRuleVersion: line.taxRuleVersion,
     pricingMode: line.pricingMode ? toPublicEnum(line.pricingMode) : undefined,
     lineSubtotal: line.lineSubtotal,
     taxableAmount: line.taxableAmount,
@@ -91,7 +94,7 @@ function buildTaxSummary(lines: InvoiceLineRecord[]) {
     { taxCode: string; taxRatePercent: string; taxTreatment?: string; taxableAmount: string; taxAmount: string }
   >()
   for (const line of lines) {
-    const taxCode = line.taxCode || 'UNCODED'
+    const taxCode = line.taxCode?.trim() ? line.taxCode.trim().toUpperCase() : 'UNCODED'
     const key = `${taxCode}|${line.taxRatePercent}|${line.taxTreatment ?? ''}`
     const current = byKey.get(key) ?? {
       taxCode,
@@ -227,6 +230,9 @@ function noteLines(rows: Array<Record<string, unknown>>) {
     unitPrice: String(row.unitPrice),
     discountAmount: String(row.discountAmount),
     taxRatePercent: String(row.taxRatePercent),
+    taxCode: row.taxCode ? String(row.taxCode) : undefined,
+    taxTreatment: row.taxTreatment ? toPublicEnum(String(row.taxTreatment)) : undefined,
+    pricingMode: row.pricingMode ? toPublicEnum(String(row.pricingMode)) : undefined,
     lineSubtotal: String(row.lineSubtotal),
     taxableAmount: String(row.taxableAmount),
     taxAmount: String(row.taxAmount),

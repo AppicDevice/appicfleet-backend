@@ -48,6 +48,11 @@ import { migration047OriginalAssignmentHandover } from './047_original_assignmen
 import { migration048SalikRtaSnapshots } from './048_salik_rta_snapshots.js'
 import { migration049DropSalikRtaClientId } from './049_drop_salik_rta_client_id.js'
 import { migration050VehiclePlateVinNonunique } from './050_vehicle_plate_vin_nonunique.js'
+import { migration051ContractExtensionFinanceSnapshot } from './051_contract_extension_finance_snapshot.js'
+import { migration052ReplacementFinanceLinks } from './052_replacement_finance_links.js'
+import { migration053FinancialOperations } from './053_financial_operations.js'
+import { migration054InvoiceTaxSnapshots } from './054_invoice_tax_snapshots.js'
+import { migration055ContractTimezone } from './055_contract_timezone.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -105,4 +110,9 @@ export const migrations: readonly MigrationDefinition[] = [
   migration048SalikRtaSnapshots,
   migration049DropSalikRtaClientId,
   migration050VehiclePlateVinNonunique,
+  migration051ContractExtensionFinanceSnapshot,
+  migration052ReplacementFinanceLinks,
+  migration053FinancialOperations,
+  migration054InvoiceTaxSnapshots,
+  migration055ContractTimezone,
 ]

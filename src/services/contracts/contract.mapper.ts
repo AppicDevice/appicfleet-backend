@@ -1,4 +1,5 @@
 import { toPublicEnum } from '../../constants/vehicles.js'
+import { resolveFleetTimezone } from '../vehicles/fleet-timezone.js'
 import type { ContractRecord } from '../../repositories/contracts/contract.repository.js'
 import type { VehicleAssignmentRecord } from '../../repositories/vehicles/vehicle-assignment.repository.js'
 import { selectBillableCharges } from './contract-rules.js'
@@ -48,6 +49,7 @@ export function toContractResource(contract: ContractRecord) {
     vehicleName: contract.currentVehicleName,
     startsAt: contract.startsAt.toISOString(),
     endsAt: contract.endsAt.toISOString(),
+    timezone: contract.timezone ? resolveFleetTimezone(contract.timezone) : undefined,
     originalEndsAt: contract.originalEndsAt?.toISOString(),
     currency: contract.currency,
     driverName: contract.driverName,
@@ -138,6 +140,7 @@ export function toContractDetail(input: {
     createdAt: string
   }[]
   financials?: Record<string, unknown>
+  replacementPricing?: Record<string, unknown>
 }) {
   const charges = input.charges.map(chargeOf)
   return {
@@ -207,12 +210,24 @@ export function toContractDetail(input: {
     })),
     extensions: input.extensions.map((row) => ({
       id: idOf(row._id),
+      extensionReference: row.extensionReference ? String(row.extensionReference) : undefined,
+      previousEndsAt: iso(row.previousEndsAt),
+      newEndsAt: iso(row.newEndsAt),
       startsAt: iso(row.startsAt),
       endsAt: iso(row.endsAt),
       currency: String(row.currency),
       unitAmount: String(row.unitAmount),
       quantityDays: Number(row.quantityDays),
       totalAmount: String(row.totalAmount),
+      rentalPeriod: row.rentalPeriod ? String(row.rentalPeriod) : undefined,
+      pricingPolicy: row.pricingPolicy ? String(row.pricingPolicy) : undefined,
+      discountAmount: row.discountAmount ? String(row.discountAmount) : undefined,
+      netAmount: row.netAmount ? String(row.netAmount) : undefined,
+      vatCode: row.vatCode ? String(row.vatCode) : undefined,
+      vatAmount: row.vatAmount ? String(row.vatAmount) : undefined,
+      grossAmount: row.grossAmount ? String(row.grossAmount) : undefined,
+      invoiceId: row.invoiceId ? idOf(row.invoiceId) : undefined,
+      financialEventId: row.financialEventId ? String(row.financialEventId) : undefined,
     })),
     replacements: input.replacements.map((row) => ({
       id: idOf(row._id),
@@ -298,6 +313,7 @@ export function toContractDetail(input: {
     })),
     agreementHistory: input.agreementHistory ?? [],
     financials: input.financials,
+    replacementPricing: input.replacementPricing,
   }
 }
 

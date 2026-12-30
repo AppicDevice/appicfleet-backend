@@ -57,8 +57,11 @@ import {
   insertCharge,
   insertContract,
   insertExtension,
+  updateExtensionFinanceLinks,
   insertHandover,
   insertReplacement,
+  updatePendingChargeAmounts,
+  updateReplacementBillingSnapshot,
   insertReturn,
   insertSignature,
   insertStatusEvent,
@@ -144,6 +147,10 @@ import {
 import {
   quoteReplacementBilling,
   resolveOriginalRentalAmount,
+  originalUnitRateFromDetails,
+  buildRentalPricingSegments,
+  sumSegmentAmounts,
+  type RentalPricingSegment,
   REPLACEMENT_BILLING_METHODS,
   type AdditionalCalcType,
   type ReplacementBillingMethod,
@@ -181,6 +188,7 @@ import { canTransition as canTransitionVehicleStatus, isNonOperationalStatus } f
 import { assertVehicleAssignable } from '../vehicles/vehicle-availability.service.js'
 import { withVehicleLock } from '../vehicles/vehicle-lock.service.js'
 import { canAccessContract, isOrganizationWide, loadAccessibleContract, resolveContractOrganization } from './contract-access.js'
+import { resolveBranchTimezone } from './contract-timezone.js'
 import {
   contractCreateHasPayments,
   contractCreateIdempotencyKey,
@@ -749,13 +757,49 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
       './contract-financial-summary.service.js'
     )
     const financials = await loadContractFinancials(enriched)
-    withTotals = applyContractFinancialOverlay(enriched, financials)
+    const storedGrand = String(((enriched.details ?? {}) as Record<string, unknown>).grandTotal ?? '')
+    if (storedGrand !== financials.summary.contractGrandTotal) {
+      const { persistContractFinancialSnapshot } = await import('./contract-financial-summary.service.js')
+      const persisted = await persistContractFinancialSnapshot(enriched).catch(() => enriched)
+      withTotals = applyContractFinancialOverlay(persisted, financials)
+    } else {
+      withTotals = applyContractFinancialOverlay(enriched, financials)
+    }
     financialsPayload = {
       ...financials.summary,
+      originalRentalRewritten: financials.originalRentalRewritten,
+      correctionPlan: financials.originalRentalRewritten
+        ? [
+            'Leave every issued invoice, credit note, debit note, payment allocation, and journal unchanged.',
+            'Restore the original RENTAL charge quantity, net, VAT, and period from the original posted invoice line.',
+            'Keep each EXTENSION charge and its separate extension invoice.',
+            'Recompute contract.details totals from unique original + extension + other charge events.',
+            'Do not void, reissue, or edit INV amounts that already posted correctly.',
+          ]
+        : [],
       reconciliation: financials.reconciliation,
+    }
+    if (financials.issuedOriginalRental) {
+      const issued = financials.issuedOriginalRental
+      for (const row of charges) {
+        if (String(row._id) !== issued.chargeId) continue
+        row.unitAmount = issued.taxableAmount
+        row.quantityDays = 1
+        row.totalAmount = issued.taxableAmount
+        row.taxAmount = issued.taxAmount
+      }
     }
   } catch {
     // Opening a contract must succeed even if finance documents cannot be rolled up.
+  }
+  const replacementPricing = buildContractReplacementPricing(withTotals, extensions, replacements, assignments)
+  withTotals = {
+    ...withTotals,
+    details: {
+      ...((withTotals.details ?? {}) as Record<string, unknown>),
+      replacementPricing,
+      rentalObligationNet: replacementPricing.obligationNet,
+    },
   }
   return toContractDetail({
     contract: withTotals,
@@ -781,7 +825,77 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
       createdAt: row.createdAt.toISOString(),
     })),
     financials: financialsPayload,
+    replacementPricing,
   })
+}
+
+function buildContractReplacementPricing(
+  contract: ContractRecord,
+  extensions: Array<Record<string, unknown>>,
+  replacements: Array<Record<string, unknown>>,
+  assignments: Array<{ dailyRate?: string; rateAmount?: string; sourceAssignmentId?: string | null; startsAt: Date }>,
+) {
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  const period = resolveRentalPeriod(details.rentalPeriod)
+  const customPeriodDays = resolveCustomPeriodDays(details.customPeriodDays)
+  const originalEndsAt =
+    contract.originalEndsAt ??
+    (extensions[0]?.startsAt ? new Date(String(extensions[0].startsAt)) : contract.endsAt)
+  const originalDays = Math.max(1, rentalDurationDays(contract.startsAt, originalEndsAt) || 1)
+  const originalAssignment = originalContractAssignment(assignments)
+  const originalUnitRate = normalizeMoney(
+    String(
+      details.originalDailyRate ??
+        originalAssignment?.dailyRate ??
+        originalAssignment?.rateAmount ??
+        details.dailyRate ??
+        '0',
+    ),
+  )
+  const originalRental = resolveOriginalRentalAmount(
+    { ...details, originalDailyRate: originalUnitRate },
+    originalDays,
+  )
+  const segments = buildRentalPricingSegments({
+    contractStartsAt: contract.startsAt,
+    originalEndsAt,
+    originalUnitRate,
+    originalAgreedAmount: originalRental,
+    rentalPeriod: period,
+    customPeriodDays,
+    extensions: extensions.map((row) => ({
+      startsAt: new Date(String(row.startsAt)),
+      endsAt: new Date(String(row.endsAt)),
+      unitAmount: String(row.unitAmount ?? '0'),
+      rentalPeriod: row.rentalPeriod ? String(row.rentalPeriod) : period,
+    })),
+    replacements: replacements.map((row) => {
+      const snapshot =
+        row.billingSnapshot && typeof row.billingSnapshot === 'object'
+          ? (row.billingSnapshot as Record<string, unknown>)
+          : {}
+      return {
+        occurredAt: new Date(String(row.occurredAt)),
+        billingMethod: row.billingMethod ? String(row.billingMethod) : undefined,
+        replacementUnitRate:
+          typeof snapshot.replacementUnitRate === 'string' ? snapshot.replacementUnitRate : undefined,
+      }
+    }),
+  })
+  return {
+    obligationNet: sumSegmentAmounts(segments),
+    originalUnitRate,
+    currentUnitRate: String(details.currentRentalRate ?? originalUnitRate),
+    originalEndsAt: originalEndsAt.toISOString(),
+    segments: segments.map((segment: RentalPricingSegment) => ({
+      startsAt: segment.startsAt.toISOString(),
+      endsAt: segment.endsAt.toISOString(),
+      unitRate: segment.unitRate,
+      rentalPeriod: segment.rentalPeriod,
+      agreedAmount: segment.agreedAmount,
+      source: segment.source,
+    })),
+  }
 }
 
 export async function listContractDirectory(ctx: AccessContext, query: ListContractsQuery) {
@@ -1073,6 +1187,8 @@ export async function quoteForCaller(
 
 type CreateAttemptOptions = {
   isCancelled?: () => boolean
+  /** Assistant saves stay Draft until the normal activation gate. */
+  keepDraft?: boolean
 }
 
 async function assertCreateStillOpen(
@@ -1158,6 +1274,7 @@ export async function createDraft(
     const contractNumber = await allocateContractNumber(organizationId)
     const currency = resolveContractCurrency(linkedDrivers.details)
     await assertCreateStillOpen(organizationId, createKey, options)
+    const timezone = await resolveBranchTimezone(placement.branchId)
     contract = await insertContract({
       organizationId,
       legalEntityId: placement.legalEntityId,
@@ -1173,6 +1290,7 @@ export async function createDraft(
       currentVin: vehicle?.vin,
       startsAt: window.startsAt,
       endsAt: window.endsAt,
+      timezone,
       currency,
       driverName: linkedDrivers.primaryDriverName || input.driverName,
       authorizedContactName: input.authorizedContactName,
@@ -1211,12 +1329,13 @@ export async function createDraft(
       status: CONTRACT_STATUSES.DRAFT,
     })
     await assertCreateStillOpen(organizationId, createKey, options)
-    const saved = activatesImmediatelyOnCreate(contract.type)
-      ? await activateLeaseFromDraft(ctx, contract, meta, 'activated on create', {
-          requirePostedInvoice: true,
-          deferPdfs: true,
-        })
-      : detail(contract)
+    const saved =
+      !options?.keepDraft && activatesImmediatelyOnCreate(contract.type)
+        ? await activateLeaseFromDraft(ctx, contract, meta, 'activated on create', {
+            requirePostedInvoice: true,
+            deferPdfs: true,
+          })
+        : detail(contract)
     await assertCreateStillOpen(organizationId, createKey, options)
     return saved
   } catch (error) {
@@ -1391,6 +1510,7 @@ export async function updateDraft(
     currentVin: vehicle?.vin ?? null,
     startsAt,
     endsAt,
+    timezone: await resolveBranchTimezone(placement.branchId),
     currency,
     driverName: linkedDrivers.primaryDriverName || input.driverName,
     authorizedContactName: input.authorizedContactName,
@@ -1978,7 +2098,7 @@ async function activateLeaseFromDraft(
 
   const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
   await syncContractProtectionCharges(saved, ctx.userId)
-  const sealed = await sealPartySnapshot(saved)
+  const sealed = await persistOriginalPricingSnapshot(await sealPartySnapshot(saved))
 
   let invoiceId: string | undefined
   try {
@@ -2125,7 +2245,7 @@ export async function activateContract(ctx: AccessContext, id: string, meta: Req
   const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
   await syncContractProtectionCharges(saved, ctx.userId)
 
-  const sealed = await sealPartySnapshot(saved)
+  const sealed = await persistOriginalPricingSnapshot(await sealPartySnapshot(saved))
 
   let invoiceId: string | undefined
   try {
@@ -2319,7 +2439,9 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
           })
         }
         const nextDetails = syncContractWindowDetailsAfterExtension(
-          bumpContractTotalsForExtension((contract.details ?? {}) as Record<string, unknown>, quote),
+          preserveOriginalContractPricingSnapshot((contract.details ?? {}) as Record<string, unknown>, {
+            firstExtension: false,
+          }),
           contract.startsAt,
           new Date(existing.endsAt),
         )
@@ -2328,7 +2450,11 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
           contract.organizationId,
           CONTRACT_STATUSES.ACTIVE,
           CONTRACT_STATUSES.ACTIVE,
-          { endsAt: new Date(existing.endsAt), details: nextDetails },
+          {
+            endsAt: new Date(existing.endsAt),
+            originalEndsAt: contract.originalEndsAt ?? contract.endsAt,
+            details: nextDetails,
+          },
         )
       }
       committed = true
@@ -2413,6 +2539,15 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
 
   let extensionId = ''
   const billedChargeIds: string[] = []
+  const priorExtensions = await listExtensions(contract.id)
+  const extensionReference = `EXT-${String(priorExtensions.length + 1).padStart(2, '0')}`
+  const previousEndsAt = contract.endsAt
+  const discountAmount = '0.00'
+  const extensionNet = quote.billTotalAmount
+  const extensionVat = quote.extensionTaxAmount
+  const extensionGross = quote.amountContainsVat
+    ? quote.totalAmount
+    : addMoney(extensionNet, extensionVat)
   try {
     const extension = await insertExtension({
       contractId: contract.id,
@@ -2429,6 +2564,21 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
       renewalConsentBy: ctx.userId,
       createdBy: ctx.userId,
       idempotencyKey: input.idempotencyKey,
+      extensionReference,
+      previousEndsAt,
+      newEndsAt: input.endsAt,
+      rentalPeriod: quote.rentalPeriod,
+      pricingPolicy: quote.amountContainsVat
+        ? 'vat_inclusive'
+        : quote.addVat
+          ? 'vat_exclusive'
+          : 'no_vat',
+      discountAmount,
+      netAmount: extensionNet,
+      vatCode: quote.addVat || quote.amountContainsVat ? 'VAT5' : 'OUT_OF_SCOPE',
+      taxRatePercent: quote.taxRatePercent,
+      vatAmount: extensionVat,
+      grossAmount: extensionGross,
     })
     extensionId = String(extension._id)
     const extensionCharge = await insertCharge({
@@ -2447,7 +2597,10 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
       taxAmount: quote.extensionTaxAmount,
       createdBy: ctx.userId,
     })
-    if (extensionCharge?._id) billedChargeIds.push(String(extensionCharge._id))
+    if (extensionCharge?._id) {
+      billedChargeIds.push(String(extensionCharge._id))
+      await updateExtensionFinanceLinks(extensionId, { financialEventId: String(extensionCharge._id) })
+    }
 
     if (!isZeroMoney(quote.additionalCharges)) {
       const addonCharge = await insertCharge({
@@ -2490,7 +2643,9 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
     if (code !== 11000) throw error
   }
   const nextDetails = syncContractWindowDetailsAfterExtension(
-    bumpContractTotalsForExtension((contract.details ?? {}) as Record<string, unknown>, quote),
+    preserveOriginalContractPricingSnapshot((contract.details ?? {}) as Record<string, unknown>, {
+      firstExtension: priorExtensions.length === 0,
+    }),
     contract.startsAt,
     input.endsAt,
   )
@@ -2501,6 +2656,7 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
     CONTRACT_STATUSES.ACTIVE,
     {
       endsAt: input.endsAt,
+      originalEndsAt: contract.originalEndsAt ?? previousEndsAt,
       details: nextDetails,
     },
   )
@@ -2534,6 +2690,9 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
       rentalEndsAt: input.endsAt,
     })
     extensionInvoiceId = invoiceResult.invoiceId
+    if (extensionId && extensionInvoiceId) {
+      await updateExtensionFinanceLinks(extensionId, { invoiceId: extensionInvoiceId }).catch(() => undefined)
+    }
   } catch {
     // Extension must succeed even if supplemental invoicing fails.
   }
@@ -2641,78 +2800,42 @@ async function syncLinkedBookingWindowAfterExtension(
   })
 }
 
-/** Add extension rental + period add-ons + extras (+ VAT on that combined total) onto snapshot totals. */
-function bumpContractTotalsForExtension(
+async function persistOriginalPricingSnapshot(contract: ContractRecord): Promise<ContractRecord> {
+  const details = preserveOriginalContractPricingSnapshot(
+    (contract.details ?? {}) as Record<string, unknown>,
+    { firstExtension: true },
+  )
+  const saved = await transitionContract(contract.id, contract.organizationId, contract.status, contract.status, {
+    details,
+    originalEndsAt: contract.originalEndsAt ?? contract.endsAt,
+  })
+  return saved ?? { ...contract, details, originalEndsAt: contract.originalEndsAt ?? contract.endsAt }
+}
+
+/**
+ * Keep the issued original rental snapshot intact. Cumulative totals are derived
+ * later from unique charge events, never by adding an extension onto original net/VAT.
+ */
+function preserveOriginalContractPricingSnapshot(
   details: Record<string, unknown>,
-  quote: {
-    totalAmount: string
-    additionalCharges: string
-    billTotalAmount: string
-    billAdditionalAmount: string
-    extensionTaxAmount: string
-    additionalTaxAmount: string
-    periodAddonsNet?: string
-    periodAddonsTax?: string
-    addVat: boolean
-    amountContainsVat: boolean
-  },
+  options?: { firstExtension?: boolean },
 ): Record<string, unknown> {
   const next = { ...details }
-  const moneyLike = (value: unknown) => {
-    const raw = typeof value === 'string' ? value.replace(/,/g, '').trim() : ''
-    return /^-?\d+(\.\d+)?$/.test(raw) ? normalizeMoney(raw) : null
+  const copyIfMissing = (from: string, to: string) => {
+    if (next[to] == null && next[from] != null && next[from] !== '') next[to] = next[from]
   }
-
-  const addonsNet = normalizeMoney(String(quote.periodAddonsNet ?? '0'))
-  // VAT always applies to the combined extension total (rental + add-ons + additional).
-  const netIncrement = addMoney(
-    addMoney(quote.billTotalAmount, quote.billAdditionalAmount),
-    addonsNet,
-  )
-  let taxIncrement: string
-  let grandIncrement: string
-  if (quote.amountContainsVat) {
-    // Inclusive: recompute VAT on the combined gross so tax is never line-sliced only.
-    const grossIncrement = addMoney(
-      addMoney(quote.totalAmount, quote.additionalCharges),
-      // addonsNet was stored net after extract; rebuild approximate gross = net + tax
-      addMoney(addonsNet, normalizeMoney(String(quote.periodAddonsTax ?? '0'))),
-    )
-    const extracted = (() => {
-      const normalized = normalizeMoney(grossIncrement)
-      if (isZeroMoney(normalized)) return { net: '0.00', vat: '0.00' }
-      const [whole = '0', fraction = '00'] = normalized.replace(/^-/, '').split('.')
-      const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0').slice(0, 2))
-      const vatCents = (cents * 5n + 52n) / 105n
-      const netCents = cents - vatCents
-      const fmt = (value: bigint) => `${value / 100n}.${(value % 100n).toString().padStart(2, '0')}`
-      return { net: fmt(netCents), vat: fmt(vatCents) }
-    })()
-    taxIncrement = extracted.vat
-    grandIncrement = grossIncrement
-  } else if (quote.addVat) {
-    taxIncrement = percentOfMoney(netIncrement, '5.00')
-    grandIncrement = addMoney(netIncrement, taxIncrement)
-  } else {
-    taxIncrement = '0.00'
-    grandIncrement = netIncrement
+  if (options?.firstExtension !== false) {
+    copyIfMissing('netAmount', 'originalNetAmount')
+    copyIfMissing('vatAmount', 'originalVatAmount')
+    copyIfMissing('grandTotal', 'originalGrandTotal')
+    copyIfMissing('discount', 'originalDiscount')
+    copyIfMissing('dailyRate', 'originalDailyRate')
   }
-
-  const priorGrand = moneyLike(details.grandTotal)
-  if (priorGrand) next.grandTotal = addMoney(priorGrand, grandIncrement)
-  else next.grandTotal = grandIncrement
-
-  const priorNet = moneyLike(details.netAmount)
-  if (priorNet) next.netAmount = addMoney(priorNet, netIncrement)
-
-  const priorVat = moneyLike(details.vatAmount)
-  if (priorVat || !isZeroMoney(taxIncrement)) {
-    next.vatAmount = addMoney(priorVat ?? '0.00', taxIncrement)
-  }
-
-  const priorBalance = moneyLike(details.balanceDue)
-  if (priorBalance) next.balanceDue = addMoney(priorBalance, grandIncrement)
-
+  if (next.originalNetAmount != null) next.netAmount = next.originalNetAmount
+  if (next.originalVatAmount != null) next.vatAmount = next.originalVatAmount
+  if (next.originalGrandTotal != null) next.grandTotal = next.originalGrandTotal
+  if (next.originalDiscount != null) next.discount = next.originalDiscount
+  if (next.originalDailyRate != null) next.dailyRate = next.originalDailyRate
   return next
 }
 
@@ -3183,6 +3306,13 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
   } else {
     await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
   }
+  const activeAfterSwap = (await listAssignmentsForContract(contract.id, contract.organizationId)).filter(
+    (row) => row.status === ASSIGNMENT_STATUSES.ACTIVE && !isHoldAssignment(row),
+  )
+  if (activeAfterSwap.length !== 1 || activeAfterSwap[0]?.id !== created.id) {
+    await releaseVehicleAssignment(created.vehicleId, created.organizationId, created.id)
+    throw conflict('Replacement would leave overlapping active assignments.')
+  }
 
   const otherNotes = input.previousOtherNotes?.trim() || input.notes?.trim() || undefined
   const damageNotes = input.previousDamageNotes?.trim() || undefined
@@ -3217,12 +3347,55 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
 
   const details = (contract.details ?? {}) as Record<string, unknown>
   const period: RentalPeriod = resolveRentalPeriod(details.rentalPeriod)
+  const customPeriodDays = resolveCustomPeriodDays(details.customPeriodDays)
   const addVat = details.addVat === true || details.addVat === 'true'
   const amountContainsVat =
     details.amountContainsVat === true || details.amountContainsVat === 'true'
-  const totalDaysForOriginal = Math.max(1, rentalDurationDays(contract.startsAt, contract.endsAt) || 1)
-  const originalRental = resolveOriginalRentalAmount(details, totalDaysForOriginal)
-  const originalUnitRate = normalizeMoney(String(details.dailyRate ?? '0'))
+  const extensionRowsForWindow = await listExtensions(contract.id)
+  const originalEndsAt =
+    contract.originalEndsAt ??
+    (extensionRowsForWindow[0]?.startsAt ? new Date(extensionRowsForWindow[0].startsAt) : contract.endsAt)
+  const originalDays = Math.max(1, rentalDurationDays(contract.startsAt, originalEndsAt) || 1)
+  const originalRental = resolveOriginalRentalAmount(details, originalDays)
+  const originalAssignment = originalContractAssignment(rows)
+  const originalUnitRate = normalizeMoney(
+    String(
+      details.originalDailyRate ??
+        originalAssignment?.dailyRate ??
+        originalAssignment?.rateAmount ??
+        details.dailyRate ??
+        '0',
+    ),
+  )
+  const priorReplacements = await listReplacements(contract.id)
+  const extensionRows = extensionRowsForWindow
+  const pricingSegments = buildRentalPricingSegments({
+    contractStartsAt: contract.startsAt,
+    originalEndsAt,
+    originalUnitRate,
+    originalAgreedAmount: originalRental,
+    rentalPeriod: period,
+    customPeriodDays,
+    extensions: extensionRows.map((row) => ({
+      startsAt: new Date(row.startsAt),
+      endsAt: new Date(row.endsAt),
+      unitAmount: String(row.unitAmount ?? '0'),
+      rentalPeriod: row.rentalPeriod ? String(row.rentalPeriod) : period,
+    })),
+    replacements: priorReplacements.map((row) => {
+      const snapshot =
+        row.billingSnapshot && typeof row.billingSnapshot === 'object'
+          ? (row.billingSnapshot as Record<string, unknown>)
+          : {}
+      return {
+        occurredAt: new Date(row.occurredAt),
+        billingMethod: row.billingMethod ? String(row.billingMethod) : undefined,
+        replacementUnitRate:
+          typeof snapshot.replacementUnitRate === 'string' ? snapshot.replacementUnitRate : undefined,
+      }
+    }),
+  })
+  const currentRentalObligation = sumSegmentAmounts(pricingSegments)
 
   // Map legacy rateAdjustment* into billing methods when clients omit billingMethod.
   let billingMethod: ReplacementBillingMethod =
@@ -3252,14 +3425,17 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     contractStartsAt: contract.startsAt,
     contractEndsAt: open.endsAt,
     occurredAt: input.occurredAt,
-    originalRentalAmount: originalRental,
+    originalRentalAmount: currentRentalObligation,
+    currentRentalObligation,
     originalUnitRate,
     rentalPeriod: period,
+    customPeriodDays,
     replacementUnitRate: replacementUnitRate || originalUnitRate,
     additionalCalcType,
     additionalAmount,
     addVat,
     amountContainsVat,
+    segments: pricingSegments,
     taxRatePercent:
       typeof details.taxRatePercent === 'string' && details.taxRatePercent.trim()
         ? details.taxRatePercent
@@ -3379,7 +3555,10 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
   let adjustmentTotal: string | null = null
   if (billingQuote.needsSupplementalInvoice && !isZeroMoney(billingQuote.additionalRentalAmount)) {
     adjustmentTotal = billingQuote.additionalRentalAmount
-    const rentalSource = `replacement:${replacementId}:rental`
+    const rentalSource =
+      billingMethod === REPLACEMENT_BILLING_METHODS.ADDITIONAL_AMOUNT
+        ? `replacement:${replacementId}:additional`
+        : `replacement:${replacementId}:rental`
     if (!(await findChargeBySource(contract.id, CHARGE_KINDS.VEHICLE_ADJUSTMENT, rentalSource))) {
       await insertCharge({
         contractId: contract.id,
@@ -3507,16 +3686,18 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     },
   }
 
+  if (nextDetails.originalDailyRate == null) nextDetails.originalDailyRate = originalUnitRate
+  if (nextDetails.originalNetAmount == null) nextDetails.originalNetAmount = originalRental
   if (billingMethod === REPLACEMENT_BILLING_METHODS.RECALCULATE && replacementUnitRate) {
-    nextDetails.dailyRate = normalizeMoney(replacementUnitRate)
+    nextDetails.currentRentalRate = normalizeMoney(replacementUnitRate)
   }
+  nextDetails.rentalObligationNet = billingQuote.revisedContractRental
   if (
     billingMethod === REPLACEMENT_BILLING_METHODS.ADDITIONAL_AMOUNT ||
     billingMethod === REPLACEMENT_BILLING_METHODS.RECALCULATE
   ) {
-    // Revised rental is the exclusive (or inclusive) rental snapshot. Original rental
-    // stays on the first invoice; the extra/credit is a separate VEHICLE_ADJUSTMENT charge.
-    nextDetails.amountOverride = billingQuote.revisedContractRental
+    // Original issued rental stays on the first invoice. Incremental amounts live on
+    // separate replacement charges; canonical totals are persisted from unique charges.
     Object.assign(nextDetails, bumpContractTotalsForReplacement(nextDetails, customerDelta))
   }
   if (otherChargesTotalMoney) {
@@ -3651,7 +3832,44 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
           const creditGross = customerDelta.grand.startsWith('-')
             ? customerDelta.grand.slice(1)
             : billingQuote.creditAmount
-          await issueReplacementCreditNote(ctx, saved, creditGross, meta, replacementId)
+          const unbilledCredit = await reduceUnbilledRentalForReplacementCredit({
+            contract: saved,
+            creditNet: billingQuote.creditAmount,
+            occurredAt: input.occurredAt,
+          })
+          if (compareMoney(unbilledCredit.remainingNet, '0.00') > 0) {
+            const remainingGross =
+              addVat && !amountContainsVat
+                ? addMoney(unbilledCredit.remainingNet, percentOfMoney(unbilledCredit.remainingNet, '5.00'))
+                : amountContainsVat
+                  ? unbilledCredit.remainingNet
+                  : unbilledCredit.remainingNet
+            await issueReplacementCreditNote(
+              ctx,
+              saved,
+              compareMoney(unbilledCredit.reducedNet, '0.00') > 0 ? remainingGross : creditGross,
+              meta,
+              replacementId,
+            )
+          }
+        }
+        const latestInvoice = await import('../../repositories/finance/finance.repository.js').then((mod) =>
+          mod.listInvoices({
+            organizationId: saved.organizationId,
+            contractId: saved.id,
+            skip: 0,
+            take: 1,
+            sort: 'createdAt',
+            order: 'desc',
+          }),
+        )
+        if (latestInvoice.items[0] && replacementId) {
+          await updateReplacementBillingSnapshot(replacementId, {
+            ...billingQuote,
+            replacementBillingReason: input.replacementBillingReason ?? null,
+            invoiceId: latestInvoice.items[0].id,
+            financialEventId: replacementId,
+          }).catch(() => undefined)
         }
       } catch {
         // Replacement must succeed even if invoice sync / supplemental fails.
@@ -3868,6 +4086,44 @@ export async function restoreOriginalVehicle(
   return detail(saved ?? contract)
 }
 
+/** Reduce pending future rental charges before issuing a credit against billed invoices. */
+async function reduceUnbilledRentalForReplacementCredit(input: {
+  contract: ContractRecord
+  creditNet: string
+  occurredAt: Date
+}): Promise<{ reducedNet: string; remainingNet: string }> {
+  const charges = await listCharges(input.contract.id)
+  let remaining = normalizeMoney(input.creditNet)
+  let reduced = '0.00'
+  const pending = charges.filter((row) => {
+    if (row.supersededBy) return false
+    if (String(row.billingStatus ?? '').toUpperCase() !== 'PENDING') return false
+    const kind = String(row.kind)
+    if (kind !== CHARGE_KINDS.RENTAL && kind !== CHARGE_KINDS.EXTENSION && kind !== CHARGE_KINDS.VEHICLE_ADJUSTMENT) {
+      return false
+    }
+    const source = String(row.sourceId ?? '')
+    if (kind === CHARGE_KINDS.VEHICLE_ADJUSTMENT && source.includes(':additional')) return false
+    const periodEnd = row.periodEnd instanceof Date ? row.periodEnd : new Date(String(row.periodEnd))
+    return periodEnd.getTime() > input.occurredAt.getTime()
+  })
+  for (const charge of pending) {
+    if (compareMoney(remaining, '0.00') <= 0) break
+    const current = normalizeMoney(String(charge.totalAmount ?? '0'))
+    if (compareMoney(current, '0.00') <= 0) continue
+    const take = compareMoney(current, remaining) >= 0 ? remaining : current
+    const nextTotal = subtractMoney(current, take, true)
+    await updatePendingChargeAmounts(String(charge._id), {
+      unitAmount: nextTotal,
+      totalAmount: nextTotal,
+      taxAmount: String(charge.taxRatePercent ?? '0') !== '0.00' ? percentOfMoney(nextTotal, String(charge.taxRatePercent)) : '0.00',
+    })
+    remaining = subtractMoney(remaining, take, true)
+    reduced = addMoney(reduced, take)
+  }
+  return { reducedNet: reduced, remainingNet: remaining }
+}
+
 /** Credit the difference when recalculate lowers rental vs already-invoiced amount. */
 async function issueReplacementCreditNote(
   ctx: AccessContext,
@@ -4046,7 +4302,7 @@ async function activateFromHandover(
   const { syncContractProtectionCharges } = await import('./contract-charges.service.js')
   await syncContractProtectionCharges(current, ctx.userId)
 
-  const sealed = await sealPartySnapshot(current)
+  const sealed = await persistOriginalPricingSnapshot(await sealPartySnapshot(current))
 
   let invoiceId: string | undefined
   try {
@@ -4187,15 +4443,22 @@ export async function regenerateContractDocuments(
 ) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
   const contract = await loadAccessibleContract(ctx, id)
+  try {
+    const { repairMissingContractAddonInvoice } = await import('../finance/contract-invoice.service.js')
+    await repairMissingContractAddonInvoice(ctx, contract, meta)
+  } catch {
+    // Document regeneration still proceeds if VAT repair fails.
+  }
+  const refreshedForDocs = (await loadAccessibleContract(ctx, id)) ?? contract
   const { regenerateContractOperationalDocuments } = await import(
     '../pdf/operational-documents.service.js'
   )
-  await regenerateContractOperationalDocuments(ctx, contract, meta)
-  await audit(AUDIT_ACTIONS.CONTRACT_UPDATE, contract, ctx.userId, meta, {
-    contractNumber: contract.contractNumber,
+  await regenerateContractOperationalDocuments(ctx, refreshedForDocs, meta)
+  await audit(AUDIT_ACTIONS.CONTRACT_UPDATE, refreshedForDocs, ctx.userId, meta, {
+    contractNumber: refreshedForDocs.contractNumber,
     regeneratedDocuments: true,
   })
-  return detail(contract)
+  return detail(refreshedForDocs)
 }
 
 export async function signContract(ctx: AccessContext, id: string, input: SignatureBody, meta: RequestMeta) {
@@ -4528,6 +4791,7 @@ export async function convertBookingToContract(ctx: AccessContext, bookingId: st
       currentVin: vehicle.vin,
       startsAt: booking.startsAt,
       endsAt: booking.endsAt,
+      timezone: booking.timezone || (await resolveBranchTimezone(booking.branchId)),
       currency,
       driverName: customer.displayName,
       notes: booking.notes,

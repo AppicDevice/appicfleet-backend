@@ -55,6 +55,7 @@ export type BookingRecord = {
   vehiclePlate?: string
   startsAt: Date
   endsAt: Date
+  timezone?: string
   status: BookingStatus
   source: BookingSource
   sourceChannel?: string
@@ -89,6 +90,7 @@ type Persistable = {
   vehiclePlate?: string
   startsAt: Date
   endsAt: Date
+  timezone?: string
   status: string
   source: string
   sourceChannel?: string
@@ -124,6 +126,7 @@ function toRecord(doc: Persistable): BookingRecord {
     vehiclePlate: doc.vehiclePlate,
     startsAt: doc.startsAt,
     endsAt: doc.endsAt,
+    timezone: doc.timezone,
     status: doc.status as BookingStatus,
     source: doc.source as BookingSource,
     sourceChannel: doc.sourceChannel,
@@ -178,6 +181,7 @@ export type NewBooking = {
   vehiclePlate?: string
   startsAt: Date
   endsAt: Date
+  timezone?: string
   status: BookingStatus
   source: BookingSource
   sourceChannel?: string
@@ -243,6 +247,7 @@ export type BookingPatch = {
   legalEntityId?: string
   startsAt?: Date
   endsAt?: Date
+  timezone?: string
   notes?: string | null
   emirate?: string | null
   addVat?: boolean
@@ -270,6 +275,7 @@ function toSet(patch: BookingPatch): Record<string, unknown> {
   if (patch.legalEntityId) set.legalEntityId = toObjectId(patch.legalEntityId)
   if (patch.startsAt) set.startsAt = patch.startsAt
   if (patch.endsAt) set.endsAt = patch.endsAt
+  if (patch.timezone) set.timezone = patch.timezone
   if (patch.notes !== undefined) set.notes = patch.notes
   if (patch.emirate !== undefined) set.emirate = patch.emirate
   if (patch.addVat !== undefined) set.addVat = patch.addVat

@@ -17,8 +17,10 @@ import {
   missingFieldsOf,
   normalizeAssistantInstant,
   normalizeAssistantType,
+  keepConfirmedRentalWindow,
   parseNaturalRentalWindow,
   preserveProvidedFacts,
+  rentalWindowIsComplete,
   previewAssistantPricing,
   sanitizeCustomerPhone,
   sanitizeModelTrustFlags,
@@ -43,6 +45,9 @@ function completeDraft(overrides: Partial<ContractAssistantDraft> = {}): Contrac
     driverName: 'Ahmed Ali',
     driverConfirmed: true,
     hirerActingAsDriver: true,
+    identityNumber: '784-1990-1234567-1',
+    licenseNumber: 'DXB-123456',
+    timezone: 'Asia/Dubai',
     startsAt: start,
     endsAt: end,
     rentalPeriod: 'daily',
@@ -73,6 +78,11 @@ describe('AI contract assistant mapping', () => {
     assert.equal(customerSearchTerm({}, 'Dubai'), undefined)
     assert.equal(customerSearchTerm({}, 'Ahmed'), 'Ahmed')
     assert.equal(customerSearchTerm({ customerPhone: '+971501234567' }, 'Dubai'), '+971501234567')
+  })
+
+  it('prefers a CUS- reference over a previously captured customer name', () => {
+    assert.equal(customerSearchTerm({ customerName: 'Ahmed Ali' }, 'CUS-0011'), 'CUS-0011')
+    assert.equal(customerSearchTerm({ customerName: 'Ahmed Ali' }, 'Search CUS-0011 please'), 'CUS-0011')
   })
 
   it('requires customer and vehicle verification plus driver, discount, and payment', () => {
@@ -293,6 +303,22 @@ describe('AI contract assistant mapping', () => {
     assert.equal(named.driverName, 'Sara Khan')
     assert.equal(named.driverConfirmed, true)
     assert.equal(missingFieldsOf(named).includes('driver'), false)
+    assert.equal(missingFieldsOf(named).includes('license'), false)
+  })
+
+  it('requires identity, licence, and a delivery driver when those details are missing', () => {
+    const missing = missingFieldsOf(
+      completeDraft({
+        identityNumber: undefined,
+        licenseNumber: undefined,
+        wantAddons: true,
+        addonsConfirmed: true,
+        selectedAddons: [{ code: 'DELIVER', name: 'Delivery', fee: '40.00', qty: '1' }],
+      }),
+    )
+    assert.ok(missing.includes('identity'))
+    assert.ok(missing.includes('license'))
+    assert.ok(missing.includes('deliveryDriver'))
   })
 
   it('parses pickup and return from one day-first reply', () => {
@@ -303,6 +329,36 @@ describe('AI contract assistant mapping', () => {
     )
     assert.equal(window.startsAt, '2026-12-17T18:00:00.000Z')
     assert.equal(window.endsAt, '2026-12-20T18:00:00.000Z')
+  })
+
+  it('parses 10PM pickup and return and keeps that window on the next turn', () => {
+    const window = parseNaturalRentalWindow(
+      '30 Dec 2026, 10PM to 31 Dec 2026, 10PM.',
+      new Date('2026-12-01T00:00:00.000Z'),
+      'Asia/Dubai',
+    )
+    assert.equal(window.startsAt, '2026-12-30T18:00:00.000Z')
+    assert.equal(window.endsAt, '2026-12-31T18:00:00.000Z')
+    const kept = keepConfirmedRentalWindow(
+      { startsAt: window.startsAt, endsAt: window.endsAt },
+      {},
+      'Daily',
+      new Date('2026-12-01T00:00:00.000Z'),
+      'Asia/Dubai',
+    )
+    assert.equal(kept.startsAt, '2026-12-30T18:00:00.000Z')
+    assert.equal(kept.endsAt, '2026-12-31T18:00:00.000Z')
+    assert.equal(rentalWindowIsComplete(kept.startsAt, kept.endsAt), true)
+  })
+
+  it('parses picker date-times as Dubai wall clocks', () => {
+    const window = parseNaturalRentalWindow(
+      'Pickup 2026-12-30 22:00, return 2026-12-31 22:00 (Asia/Dubai)',
+      new Date('2026-12-01T00:00:00.000Z'),
+      'Asia/Dubai',
+    )
+    assert.equal(window.startsAt, '2026-12-30T18:00:00.000Z')
+    assert.equal(window.endsAt, '2026-12-31T18:00:00.000Z')
   })
 
   it('keeps Dubai pickup times stable across extraction and persisted instants', () => {
@@ -316,5 +372,9 @@ describe('AI contract assistant mapping', () => {
     assert.equal(modelZulu, '2026-12-24T06:00:00.000Z')
     const persisted = normalizeAssistantInstant('2026-12-24T06:00:00.000Z', 'Asia/Dubai')
     assert.equal(persisted, '2026-12-24T06:00:00.000Z')
+  })
+
+  it('treats a fully confirmed draft as complete', () => {
+    assert.deepEqual(missingFieldsOf(completeDraft()), [])
   })
 })

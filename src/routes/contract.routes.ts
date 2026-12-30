@@ -23,6 +23,9 @@ import {
   getContractHandler,
   getContractPricingReconciliationHandler,
   getContractFinancialReconciliationHandler,
+  listExtensionFinancialDiscrepanciesHandler,
+  listReplacementFinancialDiscrepanciesHandler,
+  listContractTimezoneReviewHandler,
   getContractStatsHandler,
   handoverHandler,
   issueFinalStatementHandler,
@@ -97,6 +100,21 @@ contractRouter.get(
   getContractStatsHandler,
 )
 contractRouter.get('/quote', requirePermission(PERMISSIONS.CONTRACT_VIEW), validate({ query: quoteQuerySchema }), quoteHandler)
+contractRouter.get(
+  '/extension-financial-discrepancies',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  listExtensionFinancialDiscrepanciesHandler,
+)
+contractRouter.get(
+  '/replacement-financial-discrepancies',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  listReplacementFinancialDiscrepanciesHandler,
+)
+contractRouter.get(
+  '/timezone-review',
+  requirePermission(PERMISSIONS.CONTRACT_VIEW),
+  listContractTimezoneReviewHandler,
+)
 contractRouter.post(
   '/document-ocr',
   requirePermission(PERMISSIONS.CONTRACT_VIEW),

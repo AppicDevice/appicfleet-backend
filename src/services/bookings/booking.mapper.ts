@@ -1,4 +1,5 @@
 import { toPublicEnum } from '../../constants/vehicles.js'
+import { resolveFleetTimezone } from '../vehicles/fleet-timezone.js'
 import type { BookingRecord, StatusEventRecord } from '../../repositories/bookings/booking.repository.js'
 
 export type BookingResource = {
@@ -15,6 +16,7 @@ export type BookingResource = {
   vehicleCategory?: string
   startsAt: string
   endsAt: string
+  timezone?: string
   status: string
   source: string
   sourceChannel?: string
@@ -71,6 +73,7 @@ export function toBookingResource(booking: BookingRecord): BookingResource {
     vehicleCategory: booking.vehicleCategory ? toPublicEnum(booking.vehicleCategory) : undefined,
     startsAt: booking.startsAt.toISOString(),
     endsAt: booking.endsAt.toISOString(),
+    timezone: booking.timezone ? resolveFleetTimezone(booking.timezone) : undefined,
     status: toPublicEnum(booking.status),
     source: toPublicEnum(booking.source),
     sourceChannel: booking.sourceChannel,

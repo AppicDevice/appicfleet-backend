@@ -84,6 +84,8 @@ export type ContractAssistantDraft = {
   vehicleVerified?: boolean
   startsAt?: string
   endsAt?: string
+  /** IANA timezone confirmed for this rental. Set from the rental branch, never the browser. */
+  timezone?: string
   /** Rate amount for the chosen rental period (stored as details.dailyRate). */
   dailyRate?: string
   rentalPeriod?: ContractAssistantRentalPeriod
@@ -114,6 +116,8 @@ export type ContractAssistantDraft = {
   /** true once the user confirmed addon choices (including “none”). */
   addonsConfirmed?: boolean
   selectedAddons?: ContractAssistantAddonSelection[]
+  staffDriverEmployeeId?: string
+  staffDriverName?: string
   advanceMethod?: string
   advanceType?: 'full' | 'custom' | 'none'
   advanceAmount?: string
@@ -172,7 +176,14 @@ export type ContractAssistantTurnResult = {
     customers: ContractAssistantSuggestion[]
     vehicles: ContractAssistantSuggestion[]
     addons: ContractAssistantAddonSuggestion[]
+    drivers?: ContractAssistantSuggestion[]
   }
+  lookup?: {
+    status: 'ok' | 'empty' | 'multiple' | 'invalid' | 'forbidden' | 'error' | 'timeout'
+    message?: string
+    retryable: boolean
+  }
+  checklist?: Array<{ key: string; complete: boolean }>
 }
 
 export type ModelTurnPayload = {

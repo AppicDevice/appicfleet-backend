@@ -23,6 +23,7 @@ import { accountingRouter } from './accounting.routes.js'
 import { bankingRouter } from './banking.routes.js'
 import { taxRouter } from './tax.routes.js'
 import { financialAdjustmentRouter } from './financial-adjustment.routes.js'
+import { financialOperationRouter } from './financial-operation.routes.js'
 import { reportingRouter } from './reporting.routes.js'
 import { investorPortalRouter, investorsAdminRouter } from './investor.routes.js'
 import { hrRouter } from './hr.routes.js'
@@ -102,6 +103,7 @@ v1.use('/accounting', accountingRouter)
 v1.use('/banking', bankingRouter)
 v1.use('/tax', taxRouter)
 v1.use('/financial-adjustments', financialAdjustmentRouter)
+v1.use('/financial-operations', financialOperationRouter)
 v1.use('/supplier-adjustments', financialAdjustmentRouter)
 v1.use(reportingRouter)
 v1.use('/investors', investorsAdminRouter)

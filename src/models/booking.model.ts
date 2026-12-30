@@ -51,6 +51,8 @@ const bookingSchema = new Schema(
     customerDisplayName: { type: String, required: true, trim: true, maxlength: 200 },
     vehiclePlate: { type: String, trim: true, maxlength: 20 },
     startsAt: { type: Date, required: true },
+    /** IANA timezone of the pickup branch. */
+    timezone: { type: String, trim: true, maxlength: 64 },
     endsAt: {
       type: Date,
       required: true,

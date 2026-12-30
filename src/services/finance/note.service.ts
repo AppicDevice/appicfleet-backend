@@ -1,4 +1,4 @@
-import { DEFAULT_TAX_RATE, DOC_STATUSES, type DocStatus } from '../../constants/finance.js'
+import { DOC_STATUSES, type DocStatus } from '../../constants/finance.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 import {
@@ -14,7 +14,9 @@ import {
   recordFinanceStatusEvent,
   replaceCreditNoteLines,
   replaceDebitNoteLines,
+  findInvoiceById,
   sumPostedCreditsForInvoice,
+  sumPostedDebitsForInvoice,
   transitionCreditNote,
   transitionDebitNote,
   updateCreditNoteDraft as persistCreditNoteDraft,
@@ -56,7 +58,8 @@ async function resolveCreditNoteLines(invoiceId: string, lines: LineBody[]): Pro
   const invoiceLines = await listInvoiceLines(invoiceId)
   const lineById = new Map(invoiceLines.map((line) => [line.id, line]))
   const seen = new Set<string>()
-  return lines.map((line) => {
+  const resolved: LineBody[] = []
+  for (const line of lines) {
     if (!line.originalInvoiceLineId) {
       throw invalidField('originalInvoiceLineId', 'Each credit line must reference the original invoice line.')
     }
@@ -66,14 +69,20 @@ async function resolveCreditNoteLines(invoiceId: string, lines: LineBody[]): Pro
     seen.add(line.originalInvoiceLineId)
     const original = lineById.get(line.originalInvoiceLineId)
     if (!original) throw invalidField('originalInvoiceLineId', 'Original invoice line was not found.')
-    return {
+    const sourceTax = await sourceTaxForInvoiceLine(invoiceId, original)
+    resolved.push({
       ...line,
-      taxRatePercent: original.taxRatePercent,
-      taxCode: original.taxCode,
-      taxTreatment: original.taxTreatment,
+      taxRatePercent: sourceTax.taxRatePercent,
+      taxCode: sourceTax.taxCode,
+      taxCodeId: sourceTax.taxCodeId,
+      taxCodeName: sourceTax.taxCodeName,
+      taxDescription: sourceTax.taxDescription,
+      taxTreatment: sourceTax.taxTreatment,
+      taxRuleVersion: sourceTax.taxRuleVersion,
       pricingMode: 'INCLUSIVE',
-    }
-  })
+    })
+  }
+  return resolved
 }
 
 function assertDebitLinesDoNotDuplicateInvoice(
@@ -93,10 +102,20 @@ function assertDebitLinesDoNotDuplicateInvoice(
   }
 }
 import { calculateInvoice, type InvoiceLineInput } from './invoice-calc.js'
+import {
+  assertIssuedTaxDocument,
+  snapshotsFromIssuedLines,
+  sourceTaxForInvoiceLine,
+  stampDocumentTaxLines,
+} from '../tax/tax-engine.service.js'
 import { JOURNAL_STATUSES } from '../../constants/accounting.js'
 import { findJournalById, findJournalBySourceKey } from '../../repositories/accounting/accounting.repository.js'
 import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
 import { applyPostedCredit } from './invoice.service.js'
+import { runFinancialOperation } from './financial-operation.service.js'
+import { FINANCIAL_OPERATION_TYPES } from './financial-operation-rules.js'
+import { markFinancialOperationAllocation } from '../../repositories/finance/financial-operation.repository.js'
+import type { FinancialOperationRecord } from '../../repositories/finance/financial-operation.repository.js'
 import {
   toCreditNoteDetail,
   toCreditNoteResource,
@@ -111,7 +130,11 @@ type LineBody = {
   discountAmount?: string
   taxRatePercent?: string
   taxCode?: string
+  taxCodeId?: string
+  taxCodeName?: string
+  taxDescription?: string
   taxTreatment?: string
+  taxRuleVersion?: string
   pricingMode?: string
   originalInvoiceLineId?: string
 }
@@ -163,10 +186,42 @@ function toLineInputs(lines: LineBody[]): InvoiceLineInput[] {
     quantity: line.quantity,
     unitPrice: line.unitPrice,
     discountAmount: line.discountAmount,
-    taxRatePercent: line.taxRatePercent ?? DEFAULT_TAX_RATE,
+    taxRatePercent: line.taxRatePercent,
     taxCode: line.taxCode,
+    taxCodeId: line.taxCodeId,
+    taxCodeName: line.taxCodeName,
+    taxDescription: line.taxDescription,
     taxTreatment: line.taxTreatment,
+    taxRuleVersion: line.taxRuleVersion,
     pricingMode: line.pricingMode,
+  }))
+}
+
+function persistedNoteLines(
+  totals: ReturnType<typeof calculateInvoice>,
+  extras?: Array<{ originalInvoiceLineId?: string }>,
+) {
+  const snapshotAt = new Date()
+  return totals.lines.map((line, index) => ({
+    description: line.description,
+    quantity: line.quantity,
+    unitPrice: line.unitPrice,
+    discountAmount: line.discountAmount,
+    taxRatePercent: line.taxRatePercent,
+    taxCode: line.taxCode,
+    taxCodeId: line.taxCodeId,
+    taxCodeName: line.taxCodeName,
+    taxDescription: line.taxDescription,
+    taxTreatment: line.taxTreatment,
+    taxRuleVersion: line.taxRuleVersion,
+    taxSnapshotAt: snapshotAt,
+    pricingMode: line.pricingMode,
+    lineSubtotal: line.lineSubtotal,
+    taxableAmount: line.taxableAmount,
+    taxAmount: line.taxAmount,
+    lineTotal: line.lineTotal,
+    sortOrder: index,
+    originalInvoiceLineId: extras?.[index]?.originalInvoiceLineId,
   }))
 }
 
@@ -184,6 +239,84 @@ async function debitDetail(note: DebitNoteRecord) {
     listFinanceStatusEvents('debit_note', note.id),
   ])
   return toDebitNoteDetail(note, lines as Array<Record<string, unknown>>, history as Array<Record<string, unknown>>)
+}
+
+function minMoney(left: string, right: string) {
+  return compareMoney(left, right) <= 0 ? normalizeMoney(left) : normalizeMoney(right)
+}
+
+async function reconcileInvoiceNoteBalances(invoiceId: string) {
+  const invoice = await findInvoiceById(invoiceId)
+  if (!invoice) return null
+  const credits = await sumPostedCreditsForInvoice(invoice.id)
+  const debits = await sumPostedDebitsForInvoice(invoice.id)
+  const grossDue = addMoney(normalizeMoney(invoice.totalAmount), debits)
+  const afterPaid =
+    compareMoney(grossDue, invoice.paidAmount || '0.00') >= 0
+      ? subtractMoney(grossDue, invoice.paidAmount || '0.00')
+      : '0.00'
+  const appliedCredits = minMoney(credits, afterPaid)
+  const outstanding =
+    compareMoney(afterPaid, appliedCredits) >= 0 ? subtractMoney(afterPaid, appliedCredits) : '0.00'
+  await applyPostedCredit(invoice.id, credits, outstanding)
+  return { invoice, credits, debits, afterPaid, outstanding }
+}
+
+function leftoverCreditForNote(noteAmount: string, credits: string, afterPaid: string) {
+  const creditsWithoutNote =
+    compareMoney(credits, noteAmount) >= 0 ? subtractMoney(credits, noteAmount) : '0.00'
+  const alreadyCovered = minMoney(creditsWithoutNote, afterPaid)
+  const remainingDue =
+    compareMoney(afterPaid, alreadyCovered) >= 0 ? subtractMoney(afterPaid, alreadyCovered) : '0.00'
+  const appliedFromNote = minMoney(noteAmount, remainingDue)
+  return compareMoney(noteAmount, appliedFromNote) > 0 ? subtractMoney(noteAmount, appliedFromNote) : '0.00'
+}
+
+async function ensureCreditNoteAllocations(
+  note: CreditNoteRecord,
+  operation?: FinancialOperationRecord,
+) {
+  const balances = await reconcileInvoiceNoteBalances(note.invoiceId)
+  if (!balances) return
+  const leftover = leftoverCreditForNote(note.totalAmount, balances.credits, balances.afterPaid)
+  if (compareMoney(leftover, '0.00') > 0) {
+    const { applyCustomerCreditDelta } = await import('../../repositories/finance/financial-adjustment.repository.js')
+    await applyCustomerCreditDelta({
+      organizationId: note.organizationId,
+      legalEntityId: note.legalEntityId,
+      customerId: note.customerId,
+      currency: note.currency,
+      delta: leftover,
+      kind: 'CREDIT_NOTE',
+      actorUserId: note.postedBy ?? note.createdBy,
+      invoiceId: note.invoiceId,
+      sourceId: `credit_note:${note.id}`,
+    })
+  }
+  if (operation) await markFinancialOperationAllocation(operation.id)
+}
+
+async function recoverPostedCreditNote(
+  ctx: AccessContext,
+  id: string,
+  operation: FinancialOperationRecord,
+) {
+  const current = await loadAccessibleCreditNote(ctx, id)
+  if (current.status !== DOC_STATUSES.POSTED || !current.accountingJournalId) return null
+  await ensureCreditNoteAllocations(current, operation)
+  return creditDetail(current)
+}
+
+async function recoverPostedDebitNote(
+  ctx: AccessContext,
+  id: string,
+  operation: FinancialOperationRecord,
+) {
+  const current = await loadAccessibleDebitNote(ctx, id)
+  if (current.status !== DOC_STATUSES.POSTED || !current.accountingJournalId) return null
+  if (current.invoiceId) await reconcileInvoiceNoteBalances(current.invoiceId)
+  await markFinancialOperationAllocation(operation.id)
+  return debitDetail(current)
 }
 
 export async function listCreditNoteDirectory(ctx: AccessContext, query: ListQuery) {
@@ -230,7 +363,8 @@ export async function createCreditNoteDraft(
     throw invalidField('reason', 'A reason is required for financial adjustments.')
   }
   const resolvedLines = await resolveCreditNoteLines(invoice.id, body.lines)
-  const totals = calculateInvoice(toLineInputs(resolvedLines), DEFAULT_TAX_RATE)
+  const totals = calculateInvoice(toLineInputs(resolvedLines))
+  assertIssuedTaxDocument(totals)
   const already = await creditedTowardInvoice(invoice, { excludeAdjustmentId: options?.excludeAdjustmentId })
   const capacity = creditCapacity(invoice.totalAmount, already)
   if (compareMoney(totals.totalAmount, capacity) > 0) {
@@ -264,15 +398,7 @@ export async function createCreditNoteDraft(
     notes: body.notes,
     createdBy: ctx.userId,
   })
-  await replaceCreditNoteLines(
-    note.id,
-    note.organizationId,
-    totals.lines.map((line, index) => ({
-      ...line,
-      sortOrder: index,
-      originalInvoiceLineId: resolvedLines[index]?.originalInvoiceLineId,
-    })),
-  )
+  await replaceCreditNoteLines(note.id, note.organizationId, persistedNoteLines(totals, resolvedLines))
   await recordFinanceStatusEvent({
     entityType: 'credit_note',
     entityId: note.id,
@@ -318,7 +444,8 @@ export async function updateCreditNoteDraft(
   if (body.lines) {
     const invoice = await loadAccessibleInvoice(ctx, existing.invoiceId)
     const resolvedLines = await resolveCreditNoteLines(invoice.id, body.lines)
-    const calculated = calculateInvoice(toLineInputs(resolvedLines), DEFAULT_TAX_RATE)
+    const calculated = calculateInvoice(toLineInputs(resolvedLines))
+    assertIssuedTaxDocument(calculated)
     const already = await creditedTowardInvoice(invoice, { excludeCreditNoteId: existing.id })
     const capacity = creditCapacity(invoice.totalAmount, already)
     if (compareMoney(calculated.totalAmount, capacity) > 0) {
@@ -333,15 +460,7 @@ export async function updateCreditNoteDraft(
       { excludeCreditNoteId: existing.id },
     )
     totals = calculated
-    await replaceCreditNoteLines(
-      existing.id,
-      existing.organizationId,
-      calculated.lines.map((line, index) => ({
-        ...line,
-        sortOrder: index,
-        originalInvoiceLineId: resolvedLines[index]?.originalInvoiceLineId,
-      })),
-    )
+    await replaceCreditNoteLines(existing.id, existing.organizationId, persistedNoteLines(calculated, resolvedLines))
   }
   const updated = await persistCreditNoteDraft(existing.id, {
     reason: body.reason,
@@ -366,7 +485,35 @@ export async function updateCreditNoteDraft(
 export async function postCreditNote(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertAnyPermission(ctx, [PERMISSIONS.CREDIT_NOTE_POST, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST])
   const existing = await loadAccessibleCreditNote(ctx, id)
+  return runFinancialOperation({
+    ctx,
+    meta,
+    organizationId: existing.organizationId,
+    legalEntityId: existing.legalEntityId,
+    branchId: existing.branchId,
+    operationType: FINANCIAL_OPERATION_TYPES.CREDIT_NOTE_POST,
+    sourceId: existing.id,
+    payload: { id: existing.id, totalAmount: existing.totalAmount, invoiceId: existing.invoiceId },
+    recover: (operation) => recoverPostedCreditNote(ctx, id, operation),
+    execute: (operation) => executePostCreditNote(ctx, id, meta, operation),
+    resultOf: (detail) => ({
+      documentId: detail.id,
+      documentNumber: detail.documentNumber,
+      documentStatus: detail.status,
+      journalId: detail.accountingJournalId,
+    }),
+  })
+}
+
+async function executePostCreditNote(
+  ctx: AccessContext,
+  id: string,
+  meta: RequestMeta,
+  operation: FinancialOperationRecord,
+) {
+  const existing = await loadAccessibleCreditNote(ctx, id)
   if (existing.status === DOC_STATUSES.POSTED && existing.accountingJournalId) {
+    await ensureCreditNoteAllocations(existing, operation)
     return creditDetail(existing)
   }
   if (existing.status === DOC_STATUSES.POSTED) {
@@ -394,7 +541,37 @@ export async function postCreditNote(ctx: AccessContext, id: string, meta: Reque
   if (compareMoney(existing.totalAmount, capacity) > 0) {
     throw conflict(`Credit total exceeds remaining capacity (${capacity}).`)
   }
-  const noteLines = await listCreditNoteLines(existing.id)
+  let noteLines = await listCreditNoteLines(existing.id)
+  if (noteLines.some((line) => !line.taxCode || !line.taxTreatment)) {
+    const recovered = await resolveCreditNoteLines(
+      invoice.id,
+      noteLines.map((line) => ({
+        description: String(line.description),
+        quantity: Number(line.quantity),
+        unitPrice: String(line.unitPrice),
+        discountAmount: String(line.discountAmount ?? '0.00'),
+        originalInvoiceLineId: line.originalInvoiceLineId ? String(line.originalInvoiceLineId) : undefined,
+      })),
+    )
+    const recoveredTotals = calculateInvoice(toLineInputs(recovered))
+    assertIssuedTaxDocument(recoveredTotals)
+    await replaceCreditNoteLines(existing.id, existing.organizationId, persistedNoteLines(recoveredTotals, recovered))
+    noteLines = await listCreditNoteLines(existing.id)
+  }
+  assertIssuedTaxDocument({
+    taxableAmount: existing.taxableAmount,
+    taxAmount: existing.taxAmount,
+    totalAmount: existing.totalAmount,
+    lines: noteLines.map((line) => ({
+      taxCode: line.taxCode ? String(line.taxCode) : undefined,
+      taxTreatment: line.taxTreatment ? String(line.taxTreatment) : undefined,
+      taxRatePercent: String(line.taxRatePercent ?? '0.00'),
+      taxableAmount: String(line.taxableAmount),
+      taxAmount: String(line.taxAmount),
+      lineTotal: String(line.lineTotal),
+      pricingMode: line.pricingMode ? String(line.pricingMode) : undefined,
+    })),
+  })
   await assertCreditNoteLinesWithinCapacity(
     invoice.id,
     noteLines.map((line) => ({
@@ -438,32 +615,13 @@ export async function postCreditNote(ctx: AccessContext, id: string, meta: Reque
   })
   if (!posted) {
     const current = await loadAccessibleCreditNote(ctx, id)
-    if (current.status === DOC_STATUSES.POSTED && current.accountingJournalId) return creditDetail(current)
+    if (current.status === DOC_STATUSES.POSTED && current.accountingJournalId) {
+      await ensureCreditNoteAllocations(current, operation)
+      return creditDetail(current)
+    }
     throw conflict('Credit note was already posted.')
   }
-  const newCredited = addMoney(normalizeMoney(invoice.creditedAmount || '0.00'), posted.totalAmount)
-  const outstanding =
-    compareMoney(invoice.outstandingAmount, posted.totalAmount) >= 0
-      ? subtractMoney(invoice.outstandingAmount, posted.totalAmount)
-      : '0.00'
-  const customerCreditAmount =
-    compareMoney(invoice.outstandingAmount, posted.totalAmount) >= 0
-      ? '0.00'
-      : subtractMoney(posted.totalAmount, invoice.outstandingAmount)
-  await applyPostedCredit(invoice.id, newCredited, outstanding)
-  if (compareMoney(customerCreditAmount, '0.00') > 0) {
-    const { applyCustomerCreditDelta } = await import('../../repositories/finance/financial-adjustment.repository.js')
-    await applyCustomerCreditDelta({
-      organizationId: posted.organizationId,
-      legalEntityId: posted.legalEntityId,
-      customerId: posted.customerId,
-      currency: posted.currency,
-      delta: customerCreditAmount,
-      kind: 'CREDIT_NOTE',
-      actorUserId: ctx.userId,
-      invoiceId: invoice.id,
-    })
-  }
+  await ensureCreditNoteAllocations(posted, operation)
   await recordFinanceStatusEvent({
     entityType: 'credit_note',
     entityId: posted.id,
@@ -501,13 +659,26 @@ export async function postCreditNote(ctx: AccessContext, id: string, meta: Reque
     transactionDate: posted.documentDate,
     currency: posted.currency,
     actorUserId: ctx.userId,
-    lines: noteLines.map((line) => ({
-      taxCode: String((line as { taxCode?: string }).taxCode ?? 'STANDARD'),
-      taxRatePercent: String((line as { taxRatePercent?: string }).taxRatePercent ?? DEFAULT_TAX_RATE),
-      taxTreatment: String((line as { taxTreatment?: string }).taxTreatment ?? 'STANDARD_RATED'),
-      taxableAmount: String((line as { taxableAmount: string }).taxableAmount),
-      taxAmount: String((line as { taxAmount: string }).taxAmount),
-      grossAmount: String((line as { lineTotal: string }).lineTotal),
+    lines: snapshotsFromIssuedLines(
+      noteLines.map((line) => ({
+        taxCode: line.taxCode ? String(line.taxCode) : undefined,
+        taxCodeId: line.taxCodeId ? String(line.taxCodeId) : undefined,
+        taxTreatment: line.taxTreatment ? String(line.taxTreatment) : undefined,
+        taxRatePercent: String(line.taxRatePercent ?? '0.00'),
+        pricingMode: line.pricingMode ? String(line.pricingMode) : undefined,
+        taxableAmount: String(line.taxableAmount),
+        taxAmount: String(line.taxAmount),
+        lineTotal: String(line.lineTotal),
+      })),
+    ).map((snapshot) => ({
+      taxCode: snapshot.taxCode,
+      taxCodeId: snapshot.taxCodeId,
+      taxRatePercent: snapshot.taxRatePercent,
+      taxTreatment: snapshot.taxTreatment,
+      taxableAmount: snapshot.taxableAmount,
+      taxAmount: snapshot.taxAmount,
+      grossAmount: snapshot.grossAmount,
+      pricingMode: snapshot.pricingMode,
     })),
   })
   return creditDetail(posted)
@@ -580,7 +751,17 @@ export async function createDebitNoteDraft(ctx: AccessContext, body: CreateDebit
     customerId = customer.id
     customerDisplayName = customer.displayName
   }
-  const totals = calculateInvoice(toLineInputs(body.lines), DEFAULT_TAX_RATE)
+  const stamped = await stampDocumentTaxLines(
+    {
+      organizationId,
+      legalEntityId,
+      at: body.documentDate,
+      transactionType: 'DEBIT_NOTE',
+    },
+    toLineInputs(body.lines),
+  )
+  const totals = calculateInvoice(stamped)
+  assertIssuedTaxDocument(totals)
   if (invoiceId) {
     assertDebitLinesDoNotDuplicateInvoice(await listInvoiceLines(invoiceId), body.lines)
   }
@@ -607,11 +788,7 @@ export async function createDebitNoteDraft(ctx: AccessContext, body: CreateDebit
     notes: body.notes,
     createdBy: ctx.userId,
   })
-  await replaceDebitNoteLines(
-    note.id,
-    note.organizationId,
-    totals.lines.map((line, index) => ({ ...line, sortOrder: index })),
-  )
+  await replaceDebitNoteLines(note.id, note.organizationId, persistedNoteLines(totals))
   await recordFinanceStatusEvent({
     entityType: 'debit_note',
     entityId: note.id,
@@ -655,16 +832,22 @@ export async function updateDebitNoteDraft(
     totalAmount: existing.totalAmount,
   }
   if (body.lines) {
-    const calculated = calculateInvoice(toLineInputs(body.lines), DEFAULT_TAX_RATE)
+    const stamped = await stampDocumentTaxLines(
+      {
+        organizationId: existing.organizationId,
+        legalEntityId: existing.legalEntityId,
+        at: body.documentDate ?? existing.documentDate,
+        transactionType: 'DEBIT_NOTE',
+      },
+      toLineInputs(body.lines),
+    )
+    const calculated = calculateInvoice(stamped)
+    assertIssuedTaxDocument(calculated)
     if (existing.invoiceId) {
       assertDebitLinesDoNotDuplicateInvoice(await listInvoiceLines(existing.invoiceId), body.lines)
     }
     totals = calculated
-    await replaceDebitNoteLines(
-      existing.id,
-      existing.organizationId,
-      calculated.lines.map((line, index) => ({ ...line, sortOrder: index })),
-    )
+    await replaceDebitNoteLines(existing.id, existing.organizationId, persistedNoteLines(calculated))
   }
   const updated = await persistDebitNoteDraft(existing.id, {
     reason: body.reason,
@@ -680,7 +863,36 @@ export async function updateDebitNoteDraft(
 export async function postDebitNote(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertAnyPermission(ctx, [PERMISSIONS.DEBIT_NOTE_POST, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST])
   const existing = await loadAccessibleDebitNote(ctx, id)
+  return runFinancialOperation({
+    ctx,
+    meta,
+    organizationId: existing.organizationId,
+    legalEntityId: existing.legalEntityId,
+    branchId: existing.branchId,
+    operationType: FINANCIAL_OPERATION_TYPES.DEBIT_NOTE_POST,
+    sourceId: existing.id,
+    payload: { id: existing.id, totalAmount: existing.totalAmount, invoiceId: existing.invoiceId ?? null },
+    recover: (operation) => recoverPostedDebitNote(ctx, id, operation),
+    execute: (operation) => executePostDebitNote(ctx, id, meta, operation),
+    resultOf: (detail) => ({
+      documentId: detail.id,
+      documentNumber: detail.documentNumber,
+      documentStatus: detail.status,
+      journalId: detail.accountingJournalId,
+    }),
+  })
+}
+
+async function executePostDebitNote(
+  ctx: AccessContext,
+  id: string,
+  meta: RequestMeta,
+  operation: FinancialOperationRecord,
+) {
+  const existing = await loadAccessibleDebitNote(ctx, id)
   if (existing.status === DOC_STATUSES.POSTED && existing.accountingJournalId) {
+    if (existing.invoiceId) await reconcileInvoiceNoteBalances(existing.invoiceId)
+    await markFinancialOperationAllocation(operation.id)
     return debitDetail(existing)
   }
   if (existing.status === DOC_STATUSES.POSTED) {
@@ -705,6 +917,45 @@ export async function postDebitNote(ctx: AccessContext, id: string, meta: Reques
       )
     }
   }
+  let debitLines = await listDebitNoteLines(existing.id)
+  if (debitLines.some((line) => !line.taxCode || !line.taxTreatment)) {
+    const stamped = await stampDocumentTaxLines(
+      {
+        organizationId: existing.organizationId,
+        legalEntityId: existing.legalEntityId,
+        at: existing.documentDate,
+        transactionType: 'DEBIT_NOTE',
+      },
+      debitLines.map((line) => ({
+        description: String(line.description),
+        quantity: Number(line.quantity),
+        unitPrice: String(line.unitPrice),
+        discountAmount: String(line.discountAmount ?? '0.00'),
+        taxRatePercent: line.taxRatePercent ? String(line.taxRatePercent) : undefined,
+        taxCode: line.taxCode ? String(line.taxCode) : undefined,
+        taxTreatment: line.taxTreatment ? String(line.taxTreatment) : undefined,
+        pricingMode: line.pricingMode ? String(line.pricingMode) : undefined,
+      })),
+    )
+    const stampedTotals = calculateInvoice(stamped)
+    assertIssuedTaxDocument(stampedTotals)
+    await replaceDebitNoteLines(existing.id, existing.organizationId, persistedNoteLines(stampedTotals))
+    debitLines = await listDebitNoteLines(existing.id)
+  }
+  assertIssuedTaxDocument({
+    taxableAmount: existing.taxableAmount,
+    taxAmount: existing.taxAmount,
+    totalAmount: existing.totalAmount,
+    lines: debitLines.map((line) => ({
+      taxCode: line.taxCode ? String(line.taxCode) : undefined,
+      taxTreatment: line.taxTreatment ? String(line.taxTreatment) : undefined,
+      taxRatePercent: String(line.taxRatePercent ?? '0.00'),
+      taxableAmount: String(line.taxableAmount),
+      taxAmount: String(line.taxAmount),
+      lineTotal: String(line.lineTotal),
+      pricingMode: line.pricingMode ? String(line.pricingMode) : undefined,
+    })),
+  })
   const postedJournal = await linkOperationalDocumentToAccounting(
     ctx,
     {
@@ -740,7 +991,11 @@ export async function postDebitNote(ctx: AccessContext, id: string, meta: Reques
   })
   if (!posted) {
     const current = await loadAccessibleDebitNote(ctx, id)
-    if (current.status === DOC_STATUSES.POSTED && current.accountingJournalId) return debitDetail(current)
+    if (current.status === DOC_STATUSES.POSTED && current.accountingJournalId) {
+      if (current.invoiceId) await reconcileInvoiceNoteBalances(current.invoiceId)
+      await markFinancialOperationAllocation(operation.id)
+      return debitDetail(current)
+    }
     throw conflict('Debit note was already posted.')
   }
   await recordFinanceStatusEvent({
@@ -764,13 +1019,9 @@ export async function postDebitNote(ctx: AccessContext, id: string, meta: Reques
     meta,
   })
   if (posted.invoiceId) {
-    const invoice = await loadAccessibleInvoice(ctx, posted.invoiceId)
-    await applyPostedCredit(
-      invoice.id,
-      normalizeMoney(invoice.creditedAmount || '0.00'),
-      addMoney(normalizeMoney(invoice.outstandingAmount), posted.totalAmount),
-    )
+    await reconcileInvoiceNoteBalances(posted.invoiceId)
   }
+  await markFinancialOperationAllocation(operation.id)
   const noteLines = await listDebitNoteLines(posted.id)
   const { recordTaxSnapshots } = await import('../tax/tax-transaction.service.js')
   await recordTaxSnapshots({
@@ -785,13 +1036,26 @@ export async function postDebitNote(ctx: AccessContext, id: string, meta: Reques
     transactionDate: posted.documentDate,
     currency: posted.currency,
     actorUserId: ctx.userId,
-    lines: noteLines.map((line) => ({
-      taxCode: String((line as { taxCode?: string }).taxCode ?? 'STANDARD'),
-      taxRatePercent: String((line as { taxRatePercent?: string }).taxRatePercent ?? DEFAULT_TAX_RATE),
-      taxTreatment: String((line as { taxTreatment?: string }).taxTreatment ?? 'STANDARD_RATED'),
-      taxableAmount: String((line as { taxableAmount: string }).taxableAmount),
-      taxAmount: String((line as { taxAmount: string }).taxAmount),
-      grossAmount: String((line as { lineTotal: string }).lineTotal),
+    lines: snapshotsFromIssuedLines(
+      noteLines.map((line) => ({
+        taxCode: line.taxCode ? String(line.taxCode) : undefined,
+        taxCodeId: line.taxCodeId ? String(line.taxCodeId) : undefined,
+        taxTreatment: line.taxTreatment ? String(line.taxTreatment) : undefined,
+        taxRatePercent: String(line.taxRatePercent ?? '0.00'),
+        pricingMode: line.pricingMode ? String(line.pricingMode) : undefined,
+        taxableAmount: String(line.taxableAmount),
+        taxAmount: String(line.taxAmount),
+        lineTotal: String(line.lineTotal),
+      })),
+    ).map((snapshot) => ({
+      taxCode: snapshot.taxCode,
+      taxCodeId: snapshot.taxCodeId,
+      taxRatePercent: snapshot.taxRatePercent,
+      taxTreatment: snapshot.taxTreatment,
+      taxableAmount: snapshot.taxableAmount,
+      taxAmount: snapshot.taxAmount,
+      grossAmount: snapshot.grossAmount,
+      pricingMode: snapshot.pricingMode,
     })),
   })
   return debitDetail(posted)

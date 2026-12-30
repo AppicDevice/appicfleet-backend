@@ -242,9 +242,13 @@ export async function listCustomers(
       { customerNumber: pattern },
       { email: pattern },
       { phone: pattern },
+      { alternatePhone: pattern },
       { 'corporate.legalName': pattern },
       { 'corporate.tradeName': pattern },
     ]
+    if (input.sensitiveSearch) {
+      clauses.push({ identityNumber: pattern }, { licenseNumber: pattern })
+    }
     const digits = input.search.replace(/\D/g, '')
     if (digits.length >= 3) clauses.push({ normalizedPhone: { $regex: escapeRegex(digits) } })
     if (input.sensitiveSearch && input.search.length >= 4) {

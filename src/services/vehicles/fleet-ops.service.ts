@@ -958,7 +958,7 @@ export async function getFleetCalendar(
       : VehicleStatusEvent.find({
           vehicleId: { $in: vehicleIds },
         })
-          .select({ vehicleId: 1, fromStatus: 1, toStatus: 1, createdAt: 1 })
+          .select({ vehicleId: 1, fromStatus: 1, toStatus: 1, reason: 1, createdAt: 1 })
           .sort({ vehicleId: 1, createdAt: 1, _id: 1 })
           .lean(),
   ])
@@ -1051,6 +1051,10 @@ export async function getFleetCalendar(
     fuelOut?: number
     fuelIn?: number
     overdue?: boolean
+    reason?: string
+    serviceReference?: string
+    maintenanceCost?: string
+    serviceStatus?: string
     title: string
   }
 
@@ -1328,6 +1332,11 @@ export async function getFleetCalendar(
     endsAt?: Date | null
     openEnded?: boolean
     titleSuffix: string
+    reason?: string
+    serviceReference?: string
+    maintenanceCost?: string
+    currency?: string
+    serviceStatus?: string
   }) => {
     const openEnded = Boolean(input.openEnded) || !input.endsAt
     if (openEnded) {
@@ -1350,6 +1359,11 @@ export async function getFleetCalendar(
       startsAt: input.startsAt.toISOString(),
       endsAt: endsAt ? endsAt.toISOString() : null,
       openEnded,
+      reason: input.reason,
+      serviceReference: input.serviceReference,
+      maintenanceCost: input.maintenanceCost,
+      currency: input.currency,
+      serviceStatus: input.serviceStatus,
       title: `${vehicle.vehicleName} · ${input.titleSuffix}`,
     })
   }
@@ -1371,6 +1385,12 @@ export async function getFleetCalendar(
       asDate(workOrder.downtimeEndsAt) ??
       asDate(workOrder.completedAt) ??
       (open ? undefined : (asDate(workOrder.updatedAt) ?? startsAt))
+    const actualCost = typeof workOrder.actualCost === 'string' ? workOrder.actualCost.trim() : ''
+    const estimatedCost = typeof workOrder.estimatedCost === 'string' ? workOrder.estimatedCost.trim() : ''
+    const reason =
+      (typeof workOrder.description === 'string' && workOrder.description.trim()) ||
+      (typeof workOrder.issue === 'string' && workOrder.issue.trim()) ||
+      undefined
     pushMaintenance({
       id: `work-order-${workOrder._id.toString()}`,
       vehicleId,
@@ -1378,6 +1398,14 @@ export async function getFleetCalendar(
       endsAt: closedEnd ?? null,
       openEnded: open && !closedEnd,
       titleSuffix: 'Maintenance',
+      reason,
+      serviceReference:
+        typeof workOrder.documentNumber === 'string' && workOrder.documentNumber.trim()
+          ? workOrder.documentNumber.trim()
+          : undefined,
+      maintenanceCost: actualCost || estimatedCost || undefined,
+      currency: typeof workOrder.currency === 'string' ? workOrder.currency : undefined,
+      serviceStatus: String(workOrder.status ?? '').toLowerCase(),
     })
   }
 
@@ -1408,6 +1436,11 @@ export async function getFleetCalendar(
       startsAt: startsAt.toISOString(),
       endsAt: endsAt ? endsAt.toISOString() : null,
       openEnded: open,
+      reason:
+        (typeof inspection.damageNotes === 'string' && inspection.damageNotes.trim()) ||
+        (typeof inspection.disputeReason === 'string' && inspection.disputeReason.trim()) ||
+        kind.toLowerCase(),
+      serviceStatus: String(inspection.status ?? '').toLowerCase(),
       title: `${vehicle.vehicleName} · ${kind === INSPECTION_KINDS.DAMAGE ? 'Damage' : 'Inspection'}`,
     })
   }
@@ -1422,7 +1455,12 @@ export async function getFleetCalendar(
       vehicleId,
       ...vehicle,
       startsAt: (transfer.createdAt as Date).toISOString(),
-      endsAt: to.toISOString(),
+      endsAt: null,
+      openEnded: true,
+      reason:
+        typeof transfer.reason === 'string' && transfer.reason.trim()
+          ? transfer.reason.trim()
+          : 'Transfer',
       title: `${vehicle.vehicleName} · Transfer`,
     })
   }
@@ -1441,7 +1479,7 @@ export async function getFleetCalendar(
   for (const vehicle of vehicles) {
     const vehicleId = vehicle._id.toString()
     const history = statusEventsByVehicle.get(vehicleId) ?? []
-    let open: { startsAt: Date; status: string } | null = null
+    let open: { startsAt: Date; status: string; reason?: string } | null = null
     const closeOpen = (endsAt: Date) => {
       if (!open) return
       const period = open
@@ -1452,6 +1490,7 @@ export async function getFleetCalendar(
         vehicleId,
         startsAt: period.startsAt,
         endsAt,
+        reason: period.reason,
         titleSuffix: period.status === VEHICLE_STATUSES.INSPECTION ? 'Inspection' : 'Maintenance',
       })
     }
@@ -1462,10 +1501,11 @@ export async function getFleetCalendar(
       const changedAt = asDate(event?.createdAt)
       if (!changedAt) continue
       if (isServiceStatus(toStatus)) {
-        if (!open) open = { startsAt: changedAt, status: toStatus }
+        const reason = typeof event?.reason === 'string' ? event.reason.trim() : ''
+        if (!open) open = { startsAt: changedAt, status: toStatus, reason: reason || undefined }
         else if (open.status !== toStatus) {
           closeOpen(changedAt)
-          open = { startsAt: changedAt, status: toStatus }
+          open = { startsAt: changedAt, status: toStatus, reason: reason || undefined }
         }
         continue
       }
@@ -1475,10 +1515,12 @@ export async function getFleetCalendar(
       }
       if (!isServiceStatus(fromStatus)) continue
       let startedAt = changedAt
+      let reason: string | undefined
       for (let previous = index - 1; previous >= 0; previous -= 1) {
         const earlier = history[previous]
         if (isServiceStatus(normalizeStatus(earlier?.toStatus))) {
           startedAt = asDate(earlier?.createdAt) ?? startedAt
+          reason = typeof earlier?.reason === 'string' ? earlier.reason.trim() || undefined : undefined
           break
         }
       }
@@ -1489,6 +1531,7 @@ export async function getFleetCalendar(
         vehicleId,
         startsAt: startedAt,
         endsAt: changedAt,
+        reason,
         titleSuffix: fromStatus === VEHICLE_STATUSES.INSPECTION ? 'Inspection' : 'Maintenance',
       })
     }
@@ -1503,6 +1546,7 @@ export async function getFleetCalendar(
             vehicleId,
             startsAt: period.startsAt,
             openEnded: true,
+            reason: period.reason,
             titleSuffix: period.status === VEHICLE_STATUSES.INSPECTION ? 'Inspection' : 'Maintenance',
           })
         }
@@ -1525,13 +1569,26 @@ export async function getFleetCalendar(
     if (hasCurrentBlock) continue
     if (status === VEHICLE_STATUSES.OUT_OF_SERVICE || status === VEHICLE_STATUSES.INACTIVE) {
       const label = vehicleLabel(vehicleId)
+      const history = statusEventsByVehicle.get(vehicleId) ?? []
+      let blockedAt = asDate(vehicle.createdAt) ?? from
+      let blockedReason = status === VEHICLE_STATUSES.INACTIVE ? 'Inactive' : 'Out of service'
+      for (let index = history.length - 1; index >= 0; index -= 1) {
+        const event = history[index]
+        if (normalizeStatus(event?.toStatus) === status) {
+          blockedAt = asDate(event?.createdAt) ?? blockedAt
+          if (typeof event?.reason === 'string' && event.reason.trim()) blockedReason = event.reason.trim()
+          break
+        }
+      }
       events.push({
         id: `blocked-${vehicleId}`,
         kind: 'blocked',
         vehicleId,
         ...label,
-        startsAt: from.toISOString(),
-        endsAt: to.toISOString(),
+        startsAt: blockedAt.toISOString(),
+        endsAt: null,
+        openEnded: true,
+        reason: blockedReason,
         title: `${label.vehicleName} · Blocked`,
       })
       continue
@@ -1539,10 +1596,12 @@ export async function getFleetCalendar(
     if (status === VEHICLE_STATUSES.MAINTENANCE || status === VEHICLE_STATUSES.INSPECTION) {
       const history = statusEventsByVehicle.get(vehicleId) ?? []
       let startedAt = asDate(vehicle.createdAt) ?? from
+      let reason: string | undefined
       for (let index = history.length - 1; index >= 0; index -= 1) {
         const event = history[index]
         if (normalizeStatus(event?.toStatus) === status) {
           startedAt = asDate(event?.createdAt) ?? startedAt
+          reason = typeof event?.reason === 'string' ? event.reason.trim() || undefined : undefined
           break
         }
       }
@@ -1552,6 +1611,7 @@ export async function getFleetCalendar(
         vehicleId,
         startsAt: startedAt,
         openEnded: true,
+        reason,
         titleSuffix: status === VEHICLE_STATUSES.INSPECTION ? 'Inspection' : 'Maintenance',
       })
     }

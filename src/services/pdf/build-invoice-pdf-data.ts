@@ -39,6 +39,7 @@ function lineFromInvoice(line: InvoiceLineRecord): InvoicePdfLine {
     taxAmount: moneyOf(line.taxAmount),
     balanceAfterTax: moneyOf(line.lineTotal),
     taxRatePercent: moneyOf(line.taxRatePercent),
+    taxCode: line.taxCode ? String(line.taxCode).toUpperCase() : undefined,
     pricingMode: line.pricingMode ? String(line.pricingMode).toLowerCase() : undefined,
   }
 }
@@ -48,6 +49,12 @@ function vatRateLabel(lines: InvoiceLineRecord[]): string {
   if (rates.length === 0) return '0.00'
   if (rates.length === 1) return rates[0]!
   return rates.join(' / ')
+}
+
+function vatTaxCodeLabel(lines: InvoiceLineRecord[]): string | undefined {
+  const codes = [...new Set(lines.map((line) => (line.taxCode ? String(line.taxCode).toUpperCase() : '')).filter(Boolean))]
+  if (codes.length === 0) return undefined
+  return codes.join(' / ')
 }
 
 export function buildInvoicePdfData(input: {
@@ -83,6 +90,7 @@ export function buildInvoicePdfData(input: {
     taxableAmount: moneyOf(invoice.taxableAmount),
     taxAmount: moneyOf(invoice.taxAmount),
     vatRatePercent: vatRateLabel(invoiceLines),
+    vatTaxCode: vatTaxCodeLabel(invoiceLines),
     securityDeposit: '0.00',
     invoiceAmount: moneyOf(invoice.totalAmount),
     paidAmount: moneyOf(invoice.paidAmount),
@@ -108,6 +116,7 @@ export function invoicePdfSnapshot(data: InvoicePdfData) {
       taxAmount: line.taxAmount,
       balanceAfterTax: line.balanceAfterTax,
       taxRatePercent: line.taxRatePercent,
+      taxCode: line.taxCode,
     })),
     discountTotal: data.discountTotal,
     taxableAmount: data.taxableAmount,

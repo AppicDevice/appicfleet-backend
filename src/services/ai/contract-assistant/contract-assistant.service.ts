@@ -9,7 +9,9 @@ import {
   VEHICLE_TRANSMISSIONS,
 } from '../../../constants/vehicles.js'
 import { listAddons, type AddonRecord } from '../../../repositories/addons/addon.repository.js'
-import { findCustomerById, listCustomers } from '../../../repositories/customers/customer.repository.js'
+import { findCustomerById } from '../../../repositories/customers/customer.repository.js'
+import { findContractByCreateKey } from '../../../repositories/contracts/contract.repository.js'
+import { logger } from '../../../lib/logger/index.js'
 import { findOrganizationById } from '../../../repositories/organizations/organization.repository.js'
 import {
   findVehicleById,
@@ -18,11 +20,12 @@ import {
 } from '../../../repositories/vehicles/vehicle.repository.js'
 import { env } from '../../../config/env.js'
 import type { AccessContext, RequestMeta } from '../../../types/access.js'
+import { AppError } from '../../../exceptions/AppError.js'
 import { conflict, invalidField, notFound } from '../../../utils/httpErrors.js'
 import { assertPermission, hasPermission } from '../../authorization/authorization.service.js'
 import { resolveContractOrganization } from '../../contracts/contract-access.js'
 import { requiredCustomerType } from '../../contracts/contract-rules.js'
-import { createDraft, submitForApproval } from '../../contracts/contract.service.js'
+import { createDraft, getContract, submitForApproval } from '../../contracts/contract.service.js'
 import { canAccessCustomer } from '../../customers/customer-access.js'
 import { addVehicle } from '../../vehicles/vehicle.service.js'
 import { vehicleRentabilityReasons } from '../../vehicles/availability-rules.js'
@@ -30,18 +33,21 @@ import {
   evaluateVehicleAvailability,
   findUnavailableVehicleIds,
 } from '../../vehicles/vehicle-availability.service.js'
-import { formatFleetDate, formatFleetTime } from '../../vehicles/fleet-timezone.js'
+import { formatFleetDate, formatFleetTime, reclockWallTime, resolveFleetTimezone } from '../../vehicles/fleet-timezone.js'
+import { resolveBranchTimezone } from '../../contracts/contract-timezone.js'
 import { addonAppliesToVehicleType } from '../../addons/addon-vehicle-types.js'
 import { resolveAddonFeeString } from '../../addons/addon-period-fee.js'
 import { createChatCompletion, isOpenAiConfigured } from '../openai.client.js'
 import {
   applyCustomerRecordToDraft,
   applyDriverConversation,
+  applyStaffDriverConversation,
   applyUserDocumentEdits,
   coerceMoney,
   confirmPendingOcr,
   customerSearchTerm,
   extractPlateCandidate,
+  keepConfirmedRentalWindow,
   mapAssistantDraftToCreateBody,
   missingFieldsOf,
   normalizeAssistantInstant,
@@ -50,6 +56,7 @@ import {
   normalizeRentalPeriod,
   parseNaturalRentalWindow,
   preserveProvidedFacts,
+  rentalWindowIsComplete,
   previewAssistantPricing,
   rejectPendingOcr,
   sanitizeCustomerPhone,
@@ -71,6 +78,20 @@ import type {
   ContractAssistantTurnResult,
   ModelTurnPayload,
 } from './contract-assistant.types.js'
+import {
+  assistantChecklist,
+  assistantTurnResultSchema,
+  checkAssistantVehicleAvailability,
+  customerSuggestionsOf,
+  deliveryRequired,
+  extractCustomerReference,
+  priceAssistantDraft,
+  redactAssistantLogValue,
+  searchAssistantCustomers,
+  searchAssistantDrivers,
+  validateAssistantContract,
+  type CustomerSearchResponse,
+} from './contract-assistant.tools.js'
 
 const DEFAULT_TERMS =
   'Rental terms confirmed via the AI contract assistant. Standard company terms and conditions apply upon activation and handover.'
@@ -126,6 +147,9 @@ function sanitizeDraftIds(draft: ContractAssistantDraft): ContractAssistantDraft
   const next = { ...draft }
   if (next.customerId != null && !isObjectId(next.customerId)) next.customerId = undefined
   if (next.vehicleId != null && !isObjectId(next.vehicleId)) next.vehicleId = undefined
+  if (next.staffDriverEmployeeId != null && !isObjectId(next.staffDriverEmployeeId)) {
+    next.staffDriverEmployeeId = undefined
+  }
   const type = normalizeAssistantType(next.type)
   next.type = type
   if (next.customerPhone) next.customerPhone = sanitizeCustomerPhone(next.customerPhone)
@@ -200,7 +224,27 @@ function restoreVerifiedFacts(
 }
 
 function resolveAssistantTimezone(_value?: string): string {
+  // Browser/client timezone is ignored. Rental clocks use the branch IANA zone.
   return FLEET_DEFAULT_TIMEZONE
+}
+
+async function resolveDraftTimezone(draft: ContractAssistantDraft, fallback = FLEET_DEFAULT_TIMEZONE): Promise<string> {
+  if (draft.vehicleId && !draft.createNewVehicle) {
+    const vehicle = await findVehicleById(draft.vehicleId)
+    if (vehicle?.branchId) return resolveBranchTimezone(vehicle.branchId)
+  }
+  return resolveFleetTimezone(draft.timezone || fallback)
+}
+
+function applyDraftTimezone(draft: ContractAssistantDraft, nextTimezone: string, previousTimezone?: string): void {
+  const fromZone = previousTimezone || draft.timezone || FLEET_DEFAULT_TIMEZONE
+  if (draft.startsAt && fromZone !== nextTimezone) {
+    draft.startsAt = reclockWallTime(draft.startsAt, fromZone, nextTimezone)
+  }
+  if (draft.endsAt && fromZone !== nextTimezone) {
+    draft.endsAt = reclockWallTime(draft.endsAt, fromZone, nextTimezone)
+  }
+  draft.timezone = nextTimezone
 }
 
 function assistantInstantDisplay(value: string | undefined, timeZone: string): string | undefined {
@@ -209,6 +253,112 @@ function assistantInstantDisplay(value: string | undefined, timeZone: string): s
   const time = formatFleetTime(value, timeZone)
   if (!date || !time) return undefined
   return `${date} ${time} (${timeZone})`
+}
+
+function nextStepPrompt(
+  locale: 'en' | 'ar',
+  key: string,
+  draft: ContractAssistantDraft,
+  timeZone: string,
+): string {
+  const ar = locale === 'ar'
+  if (key === 'type') {
+    return ar
+      ? 'الخطوة التالية: اختر نوع العقد من الخيارات أدناه.'
+      : 'Next step: choose the contract type from the options below.'
+  }
+  if (key === 'emirate') {
+    return ar
+      ? 'الخطوة التالية: اختر الإمارة للتقرير الضريبي.'
+      : 'Next step: choose the emirate for the tax report.'
+  }
+  if (key === 'ocr') {
+    return ar
+      ? 'الخطوة التالية: أكّد القيم المستخرجة من المستند أو تجاهلها.'
+      : 'Next step: confirm the extracted document values, or discard them.'
+  }
+  if (key === 'customer') {
+    if (draft.createNewCustomer) {
+      return ar
+        ? 'الخطوة التالية: أدخل اسم العميل الجديد ورقم الجوال، ثم أكّد.'
+        : 'Next step: enter the new customer’s full name and mobile number, then confirm.'
+    }
+    if (draft.customerId) {
+      return ar ? 'الخطوة التالية: أكّد العميل المحدد.' : 'Next step: confirm the selected customer.'
+    }
+    return ar
+      ? 'الخطوة التالية: اختر عميلاً من القائمة، أو ابحث بالاسم أو الهاتف أو رقم العميل، أو أضف عميلاً جديدًا.'
+      : 'Next step: pick a customer from the list, search by name, phone, or customer number, or add a new customer.'
+  }
+  if (key === 'vehicle') {
+    return draft.createNewVehicle
+      ? ar
+        ? 'الخطوة التالية: أدخل بيانات المركبة الجديدة.'
+        : 'Next step: enter the new vehicle details.'
+      : ar
+        ? 'الخطوة التالية: اختر مركبة متاحة من القائمة، أو أضف مركبة جديدة.'
+        : 'Next step: pick an available vehicle from the list, or add a new vehicle.'
+  }
+  if (key === 'identity') {
+    return ar
+      ? 'الخطوة التالية: أدخل رقم الهوية أو جواز السفر، أو ارفع المستند.'
+      : 'Next step: enter the identity or passport number, or upload the document.'
+  }
+  if (key === 'license') {
+    return ar
+      ? 'الخطوة التالية: أدخل رقم رخصة القيادة، أو ارفع الرخصة.'
+      : 'Next step: enter the driving licence number, or upload the licence.'
+  }
+  if (key === 'deliveryDriver') {
+    return ar
+      ? 'الخطوة التالية: اختر سائق التوصيل من موظفي السائقين.'
+      : 'Next step: choose the delivery driver from the staff driver list.'
+  }
+  if (key === 'driver') {
+    return draft.hirerActingAsDriver === false
+      ? ar
+        ? 'الخطوة التالية: أدخل الاسم الكامل للسائق ورقم هاتفه.'
+        : 'Next step: enter the driver’s full name and phone number.'
+      : ar
+        ? 'الخطوة التالية: هل المستأجر هو السائق؟ اختر أحد الخيارين أدناه.'
+        : 'Next step: is the hirer also the driver? Choose one of the options below.'
+  }
+  if (key === 'startsAt' || key === 'endsAt') {
+    return ar
+      ? `الخطوة التالية: اختر تاريخ ووقت الاستلام والإرجاع. الأوقات حسب ${timeZone}.`
+      : `Next step: choose the pickup and return date and time. Times use ${timeZone}.`
+  }
+  if (key === 'rentalPeriod') {
+    return ar
+      ? 'الخطوة التالية: اختر فترة التسعير — يومي، أسبوعي، شهري، أو سنوي.'
+      : 'Next step: choose the rental period — daily, weekly, monthly, or yearly.'
+  }
+  if (key === 'rate') {
+    return ar
+      ? `الخطوة التالية: أدخل أجرة الفترة ${draft.rentalPeriod ?? 'المختارة'} بالدرهم.`
+      : `Next step: enter the ${draft.rentalPeriod ?? 'selected'} rate in AED.`
+  }
+  if (key === 'discount') {
+    return ar
+      ? 'الخطوة التالية: أدخل مبلغ الخصم بالدرهم، أو اختر بدون خصم.'
+      : 'Next step: enter a discount amount in AED, or choose no discount.'
+  }
+  if (key === 'vat') {
+    return ar
+      ? 'الخطوة التالية: اختر طريقة ضريبة القيمة المضافة.'
+      : 'Next step: choose how VAT should apply.'
+  }
+  if (key === 'addons') {
+    return ar
+      ? 'الخطوة التالية: اختر الإضافات ثم أكّد، أو اختر بدون إضافات.'
+      : 'Next step: select add-ons, then confirm — or choose no add-ons.'
+  }
+  if (key === 'payment') {
+    return ar
+      ? 'الخطوة التالية: اختر طريقة الدفع ونوع الدفعة المقدمة.'
+      : 'Next step: choose the payment method and advance type.'
+  }
+  return ar ? 'الخطوة التالية: أكمل البيان المطلوب.' : 'Next step: provide the next required detail.'
 }
 
 function normalizeDraftInstant(
@@ -239,7 +389,7 @@ async function loadVerifiedCustomer(
   if (!draft.customerId) return null
   const customer = await findCustomerById(draft.customerId)
   if (!customer || customer.organizationId !== organizationId || !canAccessCustomer(ctx, customer)) {
-    throw notFound('Customer was not found.')
+    return null
   }
   return {
     id: customer.id,
@@ -269,7 +419,12 @@ async function hydrateCustomerFromRecord(
   }
   const customer = await findCustomerById(draft.customerId)
   if (!customer || customer.organizationId !== organizationId || !canAccessCustomer(ctx, customer)) {
-    throw notFound('Customer was not found.')
+    return {
+      ...draft,
+      customerId: undefined,
+      customerVerified: false,
+      customerPhone: sanitizeCustomerPhone(draft.customerPhone),
+    }
   }
   return applyCustomerRecordToDraft(draft, customer)
 }
@@ -337,13 +492,19 @@ async function resolveSuggestions(
     includeAvailableFleet?: boolean
     includeCustomers?: boolean
     includeAddons?: boolean
+    includeDrivers?: boolean
   },
-): Promise<ContractAssistantTurnResult['suggestions']> {
+): Promise<{
+  suggestions: ContractAssistantTurnResult['suggestions']
+  customerSearch?: CustomerSearchResponse
+}> {
   const customers: ContractAssistantTurnResult['suggestions']['customers'] = []
   const vehicles: ContractAssistantTurnResult['suggestions']['vehicles'] = []
   const addons: ContractAssistantTurnResult['suggestions']['addons'] = []
+  const drivers: ContractAssistantTurnResult['suggestions']['drivers'] = []
   const seenVehicleIds = new Set<string>()
   const seenCustomerIds = new Set<string>()
+  let customerSearch: CustomerSearchResponse | undefined
 
   const pushVehicle = (id: string, label: string) => {
     if (seenVehicleIds.has(id)) return
@@ -358,24 +519,13 @@ async function resolveSuggestions(
   }
 
   if (options?.includeCustomers && hasPermission(ctx, PERMISSIONS.CONTRACT_CREATE)) {
-    const search = customerSearchTerm(draft, options.latestUserText ?? '')
-    if (search) {
-      const page = await listCustomers({
-        organizationId,
-        skip: 0,
-        take: 8,
-        search,
-        sort: 'displayName',
-        order: 'asc',
-      })
-      for (const row of page.items) {
-        if (!canAccessCustomer(ctx, row)) continue
-        pushCustomer(
-          row.id,
-          [row.displayName, row.customerNumber, sanitizeCustomerPhone(row.phone)].filter(Boolean).join(' · '),
-        )
-      }
-    }
+    const search = customerSearchTerm(draft, options.latestUserText ?? '') ?? ''
+    customerSearch = await searchAssistantCustomers(ctx, {
+      organizationId,
+      query: search,
+      contractType: draft.type,
+    })
+    for (const row of customerSuggestionsOf(customerSearch)) pushCustomer(row.id, row.label)
   }
 
   const vehicleSearch =
@@ -392,7 +542,12 @@ async function resolveSuggestions(
   async function considerVehicle(row: Awaited<ReturnType<typeof findVehicleById>>) {
     if (!row) return
     if (unavailableIds.has(row.id)) return
-    if (!(await vehicleCurrentlyAvailable(organizationId, row, draft))) return
+    const availability = await checkAssistantVehicleAvailability({
+      organizationId,
+      vehicleId: row.id,
+    })
+    if (!availability.available) return
+    if (draft.type === 'borrow' && row.ownershipType !== OWNERSHIP_TYPES.BORROWED) return
     pushVehicle(row.id, vehicleLabel(row))
   }
 
@@ -450,7 +605,11 @@ async function resolveSuggestions(
     }
   }
 
-  return { customers, vehicles, addons }
+  if (options?.includeDrivers) {
+    drivers.push(...(await searchAssistantDrivers(ctx, organizationId)))
+  }
+
+  return { suggestions: { customers, vehicles, addons, drivers }, customerSearch }
 }
 
 async function hydrateDraftIds(
@@ -617,10 +776,12 @@ export async function runContractAssistantTurn(
   const latestUserText = lastUserText(input.messages)
   const inferredPlate = extractPlateCandidate(latestUserText)
   const timeZone = resolveAssistantTimezone(input.timezone)
+  const priorTimezone = prior.timezone || timeZone
   const seededPrior = {
     ...(!prior.vehiclePlate && inferredPlate ? { ...prior, vehiclePlate: inferredPlate } : prior),
-    startsAt: normalizeDraftInstant(prior.startsAt, timeZone),
-    endsAt: normalizeDraftInstant(prior.endsAt, timeZone),
+    timezone: priorTimezone,
+    startsAt: normalizeDraftInstant(prior.startsAt, priorTimezone),
+    endsAt: normalizeDraftInstant(prior.endsAt, priorTimezone),
     customerPhone: sanitizeCustomerPhone(prior.customerPhone),
   }
   const priorMissing = missingFieldsOf(seededPrior)
@@ -628,434 +789,336 @@ export async function runContractAssistantTurn(
   const vehicleIsNext =
     priorMissing[0] === 'vehicle' && !seededPrior.createNewVehicle && !seededPrior.vehicleId
   const addonsIsNext = priorMissing[0] === 'addons'
-  const earlySuggestions = await resolveSuggestions(ctx, organizationId, seededPrior, {
-    latestUserText,
-    includeCustomers: customerIsNext,
-    includeAvailableFleet: vehicleIsNext,
-    includeAddons: addonsIsNext,
-  })
   const locale = input.locale === 'ar' ? 'ar' : 'en'
+  try {
+    const early = await resolveSuggestions(ctx, organizationId, seededPrior, {
+      latestUserText,
+      includeCustomers: customerIsNext,
+      includeAvailableFleet: vehicleIsNext,
+      includeAddons: addonsIsNext,
+    })
+    const earlySuggestions = early.suggestions
 
-  const content = await createChatCompletion({
-    responseFormat: 'json_object',
-    temperature: 0.2,
-    messages: [
-      { role: 'system', content: CONTRACT_ASSISTANT_SYSTEM_PROMPT },
-      {
-        role: 'system',
-        content: buildUserContextBlock({
-          nowIso: new Date().toISOString(),
-          organizationId,
-          locale,
-          timezone: timeZone,
-          priorDraft: seededPrior,
-          customerSuggestions: earlySuggestions.customers,
-          vehicleSuggestions: earlySuggestions.vehicles,
-          addonSuggestions: earlySuggestions.addons,
-          missingFields: priorMissing,
-          pickupDisplay: assistantInstantDisplay(seededPrior.startsAt, timeZone),
-          returnDisplay: assistantInstantDisplay(seededPrior.endsAt, timeZone),
-        }),
-      },
-      ...input.messages.map((row) => ({
-        role: row.role,
-        content: row.content,
-      })),
-    ],
-  })
-
-  const model = parseModelPayload(content)
-  const trustedModel = sanitizeModelTrustFlags(seededPrior, sanitizeDraftIds(model.draft ?? {}))
-  let draft = sanitizeDraftIds(mergeDraft(seededPrior, trustedModel))
-  draft = restoreVerifiedFacts(seededPrior, draft)
-  if (seededPrior.customerVerified && seededPrior.customerId) {
-    draft.customerId = seededPrior.customerId
-    draft.customerVerified = true
-    draft.createNewCustomer = false
-  }
-  if (seededPrior.vehicleVerified && seededPrior.vehicleId) {
-    draft.vehicleId = seededPrior.vehicleId
-    draft.vehicleVerified = true
-    draft.createNewVehicle = false
-  }
-  if (!draft.vehiclePlate && inferredPlate) draft.vehiclePlate = inferredPlate
-  const inferredPeriod = normalizeRentalPeriod(model.draft?.rentalPeriod ?? latestUserText)
-  if (!draft.rentalPeriod && inferredPeriod) draft.rentalPeriod = inferredPeriod
-  draft.startsAt = normalizeDraftInstant(draft.startsAt, timeZone, {
-    reinterpretUtcClockAsLocal: true,
-    priorValue: seededPrior.startsAt,
-  })
-  draft.endsAt = normalizeDraftInstant(draft.endsAt, timeZone, {
-    reinterpretUtcClockAsLocal: true,
-    priorValue: seededPrior.endsAt,
-  })
-  const naturalWindow = parseNaturalRentalWindow(latestUserText, new Date(), timeZone)
-  if (naturalWindow.startsAt && naturalWindow.endsAt) {
-    draft.startsAt = naturalWindow.startsAt
-    draft.endsAt = naturalWindow.endsAt
-  } else if (naturalWindow.startsAt && !draft.startsAt) {
-    draft.startsAt = naturalWindow.startsAt
-  } else if (naturalWindow.startsAt && draft.startsAt && !draft.endsAt) {
-    draft.endsAt = naturalWindow.startsAt
-  }
-  if (draft.wantAddons === false) {
-    draft.addonsConfirmed = true
-    draft.selectedAddons = []
-  }
-  draft = applyConversationConfirmations(draft, latestUserText, seededPrior)
-  if (seededPrior.hirerActingAsDriver === false && draft.hirerActingAsDriver !== true) {
-    draft.hirerActingAsDriver = false
-  }
-  draft = await hydrateDraftIds(organizationId, draft)
-  draft = sanitizeDraftIds(draft)
-  if (draft.createNewCustomer) draft.customerId = undefined
-  if (draft.createNewVehicle) draft.vehicleId = undefined
-  const alignedTurn = await alignSelectedAddons(organizationId, draft)
-  draft = alignedTurn.draft
-  const addonCatalog = catalogOf(alignedTurn.catalog)
-
-  draft = preserveProvidedFacts(seededPrior, draft, latestUserText, priorMissing)
-  draft = applyDriverConversation(draft, latestUserText)
-  if (seededPrior.hirerActingAsDriver === false && draft.hirerActingAsDriver !== true) {
-    draft.hirerActingAsDriver = false
-  }
-  draft = await hydrateCustomerFromRecord(ctx, organizationId, draft)
-  draft.customerPhone = sanitizeCustomerPhone(draft.customerPhone)
-  if (draft.customerId) {
-    const verification = await loadVerifiedCustomer(ctx, organizationId, draft)
-    if (verification && (verification.blacklisted || verification.status !== CUSTOMER_STATUSES.ACTIVE)) {
-      draft.customerVerified = false
+    let content = ''
+    let modelFailed = false
+    let modelTimeout = false
+    try {
+      content = await createChatCompletion({
+        responseFormat: 'json_object',
+        temperature: 0.2,
+        messages: [
+          { role: 'system', content: CONTRACT_ASSISTANT_SYSTEM_PROMPT },
+          {
+            role: 'system',
+            content: buildUserContextBlock({
+              nowIso: new Date().toISOString(),
+              organizationId,
+              locale,
+              timezone: timeZone,
+              priorDraft: seededPrior,
+              customerSuggestions: earlySuggestions.customers,
+              vehicleSuggestions: earlySuggestions.vehicles,
+              addonSuggestions: earlySuggestions.addons,
+              missingFields: priorMissing,
+              pickupDisplay: assistantInstantDisplay(seededPrior.startsAt, timeZone),
+              returnDisplay: assistantInstantDisplay(seededPrior.endsAt, timeZone),
+            }),
+          },
+          ...input.messages.map((row) => ({
+            role: row.role,
+            content: row.content,
+          })),
+        ],
+      })
+    } catch (error) {
+      modelFailed = true
+      modelTimeout = error instanceof AppError && error.statusCode === 504
+      logger.warn('Contract assistant model failed; continuing with deterministic lookups', {
+        organizationId,
+        timeout: modelTimeout,
+        error: error instanceof Error ? error.message : 'unknown',
+      })
     }
-  }
-  let selectedVehicleUnavailable = false
-  if (draft.vehicleId && !draft.createNewVehicle) {
-    const available = await vehicleAvailableForDraft(organizationId, draft.vehicleId, draft)
-    if (!available) {
-      draft.vehicleVerified = false
-      selectedVehicleUnavailable = true
-    } else if (seededPrior.vehicleId === draft.vehicleId && seededPrior.vehicleVerified) {
+
+    const model = modelFailed ? { reply: '', draft: {} as ContractAssistantDraft } : parseModelPayload(content)
+    const trustedModel = sanitizeModelTrustFlags(seededPrior, sanitizeDraftIds(model.draft ?? {}))
+    let draft = sanitizeDraftIds(mergeDraft(seededPrior, trustedModel))
+    draft = restoreVerifiedFacts(seededPrior, draft)
+    if (seededPrior.customerVerified && seededPrior.customerId) {
+      draft.customerId = seededPrior.customerId
+      draft.customerVerified = true
+      draft.createNewCustomer = false
+    }
+    if (seededPrior.vehicleVerified && seededPrior.vehicleId) {
+      draft.vehicleId = seededPrior.vehicleId
       draft.vehicleVerified = true
+      draft.createNewVehicle = false
     }
-  }
-
-  const missingFields = missingFieldsOf(draft)
-  const suggestions = await resolveSuggestions(ctx, organizationId, draft, {
-    latestUserText,
-    includeCustomers: missingFields[0] === 'customer' && !draft.createNewCustomer,
-    includeAvailableFleet: missingFields[0] === 'vehicle' && !draft.createNewVehicle,
-    includeAddons: missingFields[0] === 'addons',
-  })
-  const organization = await findOrganizationById(organizationId)
-  const pricing = previewAssistantPricing(draft, organization?.applyProratedRental === true, addonCatalog)
-  const customerVerification = draft.customerId
-    ? await loadVerifiedCustomer(ctx, organizationId, draft)
-    : null
-  const readyToCreate = missingFields.length === 0 && Boolean(draft.vehicleId || draft.createNewVehicle)
-
-  let reply = model.reply.trim()
-  reply = reply
-    .replace(/I'?m unable to provide a list of all existing vehicles[^.]*\./gi, '')
-    .replace(/Please provide the vehicle ID or plate number you wish to use\./gi, '')
-    .replace(/in ISO-?8601 format\.?/gi, '')
-    .replace(/ISO-?8601[^.]*\.?/gi, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-
-  if (readyToCreate) {
-    const createCue =
-      locale === 'ar'
-        ? 'المسودة مكتملة. راجع الملخص ثم احفظ المسودة أو أرسلها للمراجعة.'
-        : 'The draft is complete. Review the summary, then Save draft or Review/Activate.'
-    if (!/Save draft|Review\/Activate|احفظ المسودة/i.test(reply)) {
-      reply = `${reply}\n\n${createCue}`
+    if (!draft.vehiclePlate && inferredPlate) draft.vehiclePlate = inferredPlate
+    const inferredPeriod = normalizeRentalPeriod(model.draft?.rentalPeriod ?? latestUserText)
+    if (!draft.rentalPeriod && inferredPeriod) draft.rentalPeriod = inferredPeriod
+    const workingTimezone = seededPrior.timezone || timeZone
+    draft.startsAt = normalizeDraftInstant(draft.startsAt, workingTimezone, {
+      reinterpretUtcClockAsLocal: true,
+      priorValue: seededPrior.startsAt,
+    })
+    draft.endsAt = normalizeDraftInstant(draft.endsAt, workingTimezone, {
+      reinterpretUtcClockAsLocal: true,
+      priorValue: seededPrior.endsAt,
+    })
+    draft.timezone = workingTimezone
+    const naturalWindow = parseNaturalRentalWindow(latestUserText, new Date(), workingTimezone)
+    if (naturalWindow.startsAt && naturalWindow.endsAt) {
+      draft.startsAt = naturalWindow.startsAt
+      draft.endsAt = naturalWindow.endsAt
+    } else if (naturalWindow.startsAt && !draft.startsAt) {
+      draft.startsAt = naturalWindow.startsAt
+    } else if (naturalWindow.startsAt && draft.startsAt && !draft.endsAt) {
+      draft.endsAt = naturalWindow.startsAt
     }
-  } else {
-    reply = reply
-      .replace(/The draft is complete[^.]*\./gi, '')
-      .replace(/All required details are ready[^.]*\./gi, '')
-      .replace(/المسودة مكتملة[^.]*\./g, '')
-      .replace(/اكتملت البيانات المطلوبة[^.]*\./g, '')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim()
-  }
-
-  if (draft.ocrPending) {
-    const pending = draft.ocrPending
-    const lines = [
-      locale === 'ar'
-        ? 'استخرجت البيانات التالية من المستند. لا تُعتمد حتى تؤكدها:'
-        : 'I extracted the following from the document. These values are not trusted until you confirm them:',
-    ]
-    if (pending.fullName) lines.push(`• ${pending.fullName}`)
-    if (pending.identityNumber) lines.push(`• ${pending.identityNumber}`)
-    if (pending.licenseNumber) lines.push(`• ${pending.licenseNumber}`)
-    reply = `${reply}\n\n${lines.join('\n')}`
-  } else if (
-    !readyToCreate &&
-    missingFields[0] === 'customer' &&
-    !draft.createNewCustomer &&
-    suggestions.customers.length
-  ) {
-    const header =
-      locale === 'ar'
-        ? 'نتائج البحث عن العملاء (اختر عميلاً ثم أكّده):'
-        : 'Customer search results (pick a customer, then confirm):'
-    const alreadyLists = suggestions.customers.some((item) => reply.includes(item.label.split(' · ')[0]!))
-    if (!alreadyLists) {
-      const lines = suggestions.customers.map((item) => `• ${item.label}`).join('\n')
-      reply = `${reply ? `${reply}\n\n` : ''}${header}\n${lines}`
+    if (draft.wantAddons === false) {
+      draft.addonsConfirmed = true
+      draft.selectedAddons = []
     }
-  } else if (
-    !readyToCreate &&
-    missingFields[0] === 'vehicle' &&
-    !draft.createNewVehicle &&
-    suggestions.vehicles.length
-  ) {
-    const header =
-      locale === 'ar'
-        ? 'المركبات المتاحة (اختر من خيارات المحادثة أو أضف مركبة جديدة):'
-        : 'Available vehicles (pick from the chat options, or add a new vehicle):'
-    const alreadyLists = suggestions.vehicles.some((item) =>
-      reply.includes(item.label.split(' · ')[0]!),
+    draft = applyConversationConfirmations(draft, latestUserText, seededPrior)
+    if (seededPrior.hirerActingAsDriver === false && draft.hirerActingAsDriver !== true) {
+      draft.hirerActingAsDriver = false
+    }
+    draft = await hydrateDraftIds(organizationId, draft)
+    draft = sanitizeDraftIds(draft)
+    const resolvedTimezone = await resolveDraftTimezone(draft, timeZone)
+    applyDraftTimezone(draft, resolvedTimezone, draft.timezone || timeZone)
+    if (draft.createNewCustomer) draft.customerId = undefined
+    if (draft.createNewVehicle) draft.vehicleId = undefined
+    const alignedTurn = await alignSelectedAddons(organizationId, draft)
+    draft = alignedTurn.draft
+    const addonCatalog = catalogOf(alignedTurn.catalog)
+
+    draft = preserveProvidedFacts(seededPrior, draft, latestUserText, priorMissing)
+    if (seededPrior.vatMode && !/\b(change|correct|edit|update|instead|wrong|replace|غير|صحح|عدل)\b/i.test(latestUserText)) {
+      draft.vatMode = seededPrior.vatMode
+    }
+    draft = applyDriverConversation(draft, latestUserText)
+    draft = applyStaffDriverConversation(draft, latestUserText)
+    if (seededPrior.hirerActingAsDriver === false && draft.hirerActingAsDriver !== true) {
+      draft.hirerActingAsDriver = false
+    }
+    draft = await hydrateCustomerFromRecord(ctx, organizationId, draft)
+    draft.customerPhone = sanitizeCustomerPhone(draft.customerPhone)
+    if (draft.customerId) {
+      const verification = await loadVerifiedCustomer(ctx, organizationId, draft)
+      if (verification && (verification.blacklisted || verification.status !== CUSTOMER_STATUSES.ACTIVE)) {
+        draft.customerVerified = false
+      }
+    }
+    let selectedVehicleUnavailable = false
+    if (draft.vehicleId && !draft.createNewVehicle) {
+      const available = await vehicleAvailableForDraft(organizationId, draft.vehicleId, draft)
+      if (!available) {
+        draft.vehicleVerified = false
+        selectedVehicleUnavailable = true
+      } else if (seededPrior.vehicleId === draft.vehicleId && seededPrior.vehicleVerified) {
+        draft.vehicleVerified = true
+      }
+    }
+
+    draft = keepConfirmedRentalWindow(
+      seededPrior,
+      draft,
+      latestUserText,
+      new Date(),
+      draft.timezone || timeZone,
     )
-    if (!alreadyLists) {
-      const lines = suggestions.vehicles.map((item) => `• ${item.label}`).join('\n')
-      reply = `${reply ? `${reply}\n\n` : ''}${header}\n${lines}`
-    }
-  } else if (
-    !readyToCreate &&
-    missingFields[0] === 'vehicle' &&
-    !draft.createNewVehicle &&
-    suggestions.vehicles.length === 0
-  ) {
-    const none =
-      locale === 'ar'
-        ? 'لا توجد مركبات متاحة حاليًا. اختر لوحة أخرى أو أضف مركبة جديدة.'
-        : 'No vehicles are available right now. Try another plate, or add a new vehicle.'
-    if (!/No vehicles are available|لا توجد مركبات متاحة/i.test(reply)) {
-      reply = `${reply ? `${reply}\n\n` : ''}${none}`
-    }
-  } else if (!readyToCreate && missingFields[0] === 'addons' && suggestions.addons.length) {
-    const header =
-      locale === 'ar'
-        ? 'الإضافات المتاحة (اختر من خيارات المحادثة، ثم أكّد):'
-        : 'Available add-ons (choose from the chat options, then confirm):'
-    const alreadyLists = suggestions.addons.some((item) => reply.includes(item.id))
-    if (!alreadyLists) {
-      const lines = suggestions.addons.map((item) => `• ${item.label}`).join('\n')
-      reply = `${reply ? `${reply}\n\n` : ''}${header}\n${lines}`
-    }
-  } else if (!readyToCreate && missingFields.length && !/\?/.test(reply)) {
-    const hints: Record<string, { en: string; ar: string }> = {
-      type: {
-        en: 'Which contract type do you want — B2C, B2B, Draft B2C, Draft B2B, LPO, Borrow, Old contract, or Non-revenue?',
-        ar: 'ما نوع العقد المطلوب — أفراد (B2C)، شركات (B2B)، مسودة عقد أفراد، مسودة عقد شركات، LPO، إعارة، عقد قديم، أو غير إيرادي؟',
-      },
-      emirate: {
-        en: 'Which emirate should appear on the tax report?',
-        ar: 'أي إمارة يجب أن تظهر في التقرير الضريبي؟',
-      },
-      ocr: {
-        en: 'Please confirm the extracted document values, or correct anything that is wrong. I will not use unconfirmed OCR results.',
-        ar: 'يرجى تأكيد القيم المستخرجة من المستند أو تصحيح أي خطأ. لن أستخدم نتائج المسح قبل التأكيد.',
-      },
-      customer: {
-        en: draft.createNewCustomer
-          ? 'Please provide the new customer’s full name and mobile number, then confirm.'
-          : 'Search for an existing customer by name, phone, or customer number, or add a new customer.',
-        ar: draft.createNewCustomer
-          ? 'يرجى تزويدي بالاسم الكامل ورقم جوال العميل الجديد ثم التأكيد.'
-          : 'ابحث عن عميل حالي بالاسم أو الهاتف أو رقم العميل، أو أضف عميلاً جديدًا.',
-      },
-      vehicle: {
-        en: draft.createNewVehicle
-          ? 'Please provide the new vehicle plate, make, model, year, category, transmission, and fuel type.'
-          : 'Choose an available vehicle, or add a new vehicle with plate, make, model, and year.',
-        ar: draft.createNewVehicle
-          ? 'يرجى تزويدي بلوحة المركبة الجديدة والماركة والموديل والسنة والفئة وناقل الحركة ونوع الوقود.'
-          : 'اختر مركبة متاحة، أو أضف مركبة جديدة مع اللوحة والماركة والموديل والسنة.',
-      },
-      driver: {
-        en:
-          draft.hirerActingAsDriver === false
-            ? 'Please provide the driver’s full name and phone number.'
-            : 'Is the hirer also the driver? If not, provide the driver name and phone.',
-        ar:
-          draft.hirerActingAsDriver === false
-            ? 'يرجى تزويدي بالاسم الكامل للسائق ورقم هاتفه.'
-            : 'هل المستأجر هو السائق أيضًا؟ إن لم يكن كذلك، زوّدني باسم السائق وهاتفه.',
-      },
-      startsAt: {
-        en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
-        ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
-      },
-      endsAt: {
-        en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
-        ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
-      },
-      rentalPeriod: {
-        en: 'Is the rental charged daily, weekly, monthly, or yearly?',
-        ar: 'هل التسعير يومي أم أسبوعي أم شهري أم سنوي؟',
-      },
-      rate: {
-        en: `What is the ${draft.rentalPeriod ?? 'rental'} rate in AED?`,
-        ar: `ما قيمة الأجرة ${draft.rentalPeriod === 'weekly' ? 'الأسبوعية' : draft.rentalPeriod === 'monthly' ? 'الشهرية' : draft.rentalPeriod === 'yearly' ? 'السنوية' : 'اليومية'} بالدرهم؟`,
-      },
-      discount: {
-        en: 'Is there a discount amount in AED, or none?',
-        ar: 'هل يوجد خصم بالدرهم، أم لا يوجد خصم؟',
-      },
-      vat: {
-        en: 'How should VAT apply to this rate — no VAT, add VAT on top, or amount already includes VAT?',
-        ar: 'كيف تُعامل ضريبة القيمة المضافة لهذه الأجرة — بدون ضريبة، إضافة الضريبة فوق المبلغ، أم المبلغ شامل الضريبة؟',
-      },
-      addons: {
-        en: 'Select any add-ons from the chat options, then confirm — or choose no add-ons.',
-        ar: 'اختر الإضافات من خيارات المحادثة ثم أكّد — أو اختر بدون إضافات.',
-      },
-      payment: {
-        en: 'Please provide the advance payment method, whether the advance is full, custom, or none, and any deposit.',
-        ar: 'يرجى تحديد طريقة الدفعة المقدمة، وهل هي كاملة أم مخصصة أم لا توجد، وأي تأمين.',
-      },
-    }
-    const key = missingFields[0] ?? ''
-    const hint = hints[key]
-    if (hint) reply = `${reply}\n\n${locale === 'ar' ? hint.ar : hint.en}`
-  }
 
-  if (!readyToCreate && missingFields[0]) {
-    const nextKey = missingFields[0]
-    const reaskedCustomer =
-      nextKey !== 'customer' &&
-      Boolean(draft.customerId || draft.customerName) &&
-      /\b(customer|phone|mobile|email|عميل|هاتف|جوال)\b/i.test(reply) &&
-      /\?/.test(reply)
-    const reaskedVehicle =
-      nextKey !== 'vehicle' &&
-      Boolean(draft.vehicleId || draft.vehiclePlate) &&
-      /\b(plate|vehicle|لوحة|مركبة)\b/i.test(reply) &&
-      /\?/.test(reply)
-    const reaskedDates =
-      nextKey !== 'startsAt' &&
-      nextKey !== 'endsAt' &&
-      Boolean(draft.startsAt && draft.endsAt) &&
-      /\b(pickup|return|start date|end date|موعد|الاستلام)\b/i.test(reply) &&
-      /\?/.test(reply)
-    if (reaskedCustomer || reaskedVehicle || reaskedDates) {
-      const followUps: Record<string, { en: string; ar: string }> = {
-        type: { en: 'Which contract type should I use?', ar: 'ما نوع العقد المطلوب؟' },
-        emirate: { en: 'Which emirate should appear on the tax report?', ar: 'أي إمارة يجب أن تظهر في التقرير الضريبي؟' },
-        ocr: { en: 'Please confirm the extracted document values.', ar: 'يرجى تأكيد القيم المستخرجة من المستند.' },
-        customer: { en: 'Please confirm the selected customer.', ar: 'يرجى تأكيد العميل المحدد.' },
-        vehicle: { en: 'Please choose an available vehicle.', ar: 'يرجى اختيار مركبة متاحة.' },
-        driver: {
-          en:
-            draft.hirerActingAsDriver === false
-              ? 'Please provide the driver’s full name and phone number.'
-              : 'Is the hirer also the driver?',
-          ar:
-            draft.hirerActingAsDriver === false
-              ? 'يرجى تزويدي بالاسم الكامل للسائق ورقم هاتفه.'
-              : 'هل المستأجر هو السائق أيضًا؟',
-        },
-        startsAt: {
-          en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
-          ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
-        },
-        endsAt: {
-          en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
-          ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
-        },
-        rentalPeriod: { en: 'Is the rental charged daily, weekly, monthly, or yearly?', ar: 'هل التسعير يومي أم أسبوعي أم شهري أم سنوي؟' },
-        rate: { en: 'What is the rental rate in AED?', ar: 'ما قيمة الأجرة بالدرهم؟' },
-        discount: { en: 'Is there a discount amount, or none?', ar: 'هل يوجد خصم أم لا يوجد خصم؟' },
-        vat: { en: 'How should VAT apply to this rate?', ar: 'كيف تُعامل ضريبة القيمة المضافة لهذه الأجرة؟' },
-        addons: { en: 'Select add-ons, then confirm — or choose no add-ons.', ar: 'اختر الإضافات ثم أكّد — أو اختر بدون إضافات.' },
-        payment: { en: 'Please confirm the payment method and any deposit.', ar: 'يرجى تأكيد طريقة الدفع وأي تأمين.' },
-      }
-      const follow = followUps[nextKey]
-      if (follow) {
-        reply = locale === 'ar' ? follow.ar : follow.en
+    const missingFields = missingFieldsOf(draft)
+    const resolved = await resolveSuggestions(ctx, organizationId, draft, {
+      latestUserText,
+      includeCustomers: missingFields[0] === 'customer' && !draft.createNewCustomer,
+      includeAvailableFleet: missingFields[0] === 'vehicle' && !draft.createNewVehicle,
+      includeAddons: missingFields[0] === 'addons',
+      includeDrivers: missingFields[0] === 'deliveryDriver' || deliveryRequired(draft),
+    })
+    const suggestions = resolved.suggestions
+    const customerSearch = resolved.customerSearch
+    const userSelectedCustomer = /^use customer\b/i.test(latestUserText) || /^استخدم العميل\b/.test(latestUserText)
+    if (
+      customerSearch &&
+      draft.customerId &&
+      draft.customerId !== seededPrior.customerId &&
+      !userSelectedCustomer
+    ) {
+      const allowed = customerSearch.matches.some((row) => row.id === draft.customerId)
+      if (!allowed || customerSearch.status === 'multiple') {
+        draft.customerId = seededPrior.customerId
+        draft.customerVerified = seededPrior.customerVerified
+        draft.customerNumber = seededPrior.customerNumber
+        draft.customerName = seededPrior.customerName
       }
     }
-  }
+    const organization = await findOrganizationById(organizationId)
+    const pricing = priceAssistantDraft(draft, organization?.applyProratedRental === true, addonCatalog)
+    const displayTimezone = draft.timezone || timeZone
+    const customerVerification = draft.customerId
+      ? await loadVerifiedCustomer(ctx, organizationId, draft)
+      : null
+    const validation = validateAssistantContract(draft, missingFields)
+    const readyToCreate = validation.readyToCreate
 
-  if (
-    !readyToCreate &&
-    (missingFields[0] === 'startsAt' || missingFields[0] === 'endsAt') &&
-    (/when does the rental start|when does the rental end|متى يبدأ الإيجار|متى ينتهي الإيجار/i.test(reply) ||
-      !/start and end|بداية ونهاية|10PM/i.test(reply))
-  ) {
-    reply =
-      locale === 'ar'
-        ? 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.'
-        : 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.'
-  }
+    const pickupDisplay = assistantInstantDisplay(draft.startsAt, displayTimezone)
+    const returnDisplay = assistantInstantDisplay(draft.endsAt, displayTimezone)
+    const datesJustCaptured =
+      !rentalWindowIsComplete(seededPrior.startsAt, seededPrior.endsAt) &&
+      rentalWindowIsComplete(draft.startsAt, draft.endsAt)
+    const ack = datesJustCaptured && pickupDisplay && returnDisplay
+      ? locale === 'ar'
+        ? `تم حفظ الاستلام ${pickupDisplay} والإرجاع ${returnDisplay}.`
+        : `Pickup is ${pickupDisplay}. Return is ${returnDisplay}.`
+      : ''
 
-  if (selectedVehicleUnavailable) {
-    const plate = draft.vehiclePlate || draft.vehicleName || 'The selected vehicle'
-    reply =
-      locale === 'ar'
-        ? `${plate} غير متاحة حاليًا أو مستأجرة الآن. اختر مركبة أخرى.`
-        : `${plate} is not currently available or is currently rented. Choose another vehicle.`
-  } else if (
-    !readyToCreate &&
-    missingFields[0] !== 'vehicle' &&
-    Boolean(draft.vehicleId && draft.vehicleVerified) &&
-    /\b(choose an available vehicle|add a new vehicle|vehicle plate|لوحة المركبة|اختر مركبة)\b/i.test(reply)
-  ) {
-    const nextKey = missingFields[0]
-    const followUps: Record<string, { en: string; ar: string }> = {
-      rentalPeriod: {
-        en: 'Is the rental charged daily, weekly, monthly, or yearly?',
-        ar: 'هل التسعير يومي أم أسبوعي أم شهري أم سنوي؟',
-      },
-      rate: { en: 'What is the rental rate in AED?', ar: 'ما قيمة الأجرة بالدرهم؟' },
-      discount: { en: 'Is there a discount amount, or none?', ar: 'هل يوجد خصم أم لا يوجد خصم؟' },
-      vat: { en: 'How should VAT apply to this rate?', ar: 'كيف تُعامل ضريبة القيمة المضافة لهذه الأجرة؟' },
-      addons: { en: 'Select add-ons, then confirm — or choose no add-ons.', ar: 'اختر الإضافات ثم أكّد — أو اختر بدون إضافات.' },
-      payment: { en: 'Please confirm the payment method and any deposit.', ar: 'يرجى تأكيد طريقة الدفع وأي تأمين.' },
-      startsAt: {
-        en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
-        ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
-      },
-      endsAt: {
-        en: 'Please provide the contract start and end date and time. For example: 17 Dec 2026, 10PM to 20 Dec 2026, 10PM.',
-        ar: 'يرجى تزويدي بتاريخ ووقت بداية ونهاية العقد. مثال: 17 Dec 2026, 10PM إلى 20 Dec 2026, 10PM.',
-      },
-      driver: { en: 'Is the hirer also the driver?', ar: 'هل المستأجر هو السائق أيضًا؟' },
+    let reply = ''
+    if (modelFailed) {
+      reply =
+        locale === 'ar'
+          ? 'تعذر إكمال الرد الآلي. المسودة محفوظة. أعد المحاولة أو تابع الاختيار من القائمة.'
+          : 'The assistant could not finish the reply. The draft was kept. Retry, or continue from the list.'
+    } else if (readyToCreate) {
+      reply =
+        locale === 'ar'
+          ? `${ack ? `${ack}\n\n` : ''}المسودة مكتملة. راجع الملخص، ثم احفظ المسودة. لا يتم تفعيل العقد من المساعد.`
+          : `${ack ? `${ack}\n\n` : ''}The draft is complete. Review the summary, then Save draft. The assistant does not activate the contract.`
+    } else if (draft.ocrPending) {
+      const pending = draft.ocrPending
+      const lines = [
+        locale === 'ar'
+          ? 'استخرجت البيانات التالية من المستند. لا تُعتمد حتى تؤكدها:'
+          : 'I extracted the following from the document. These values are not trusted until you confirm them:',
+      ]
+      if (pending.fullName) lines.push(`• ${pending.fullName}`)
+      if (pending.identityNumber) lines.push(`• ${pending.identityNumber}`)
+      if (pending.licenseNumber) lines.push(`• ${pending.licenseNumber}`)
+      lines.push('')
+      lines.push(nextStepPrompt(locale, 'ocr', draft, displayTimezone))
+      reply = lines.join('\n')
+    } else if (selectedVehicleUnavailable) {
+      const plate = draft.vehiclePlate || draft.vehicleName || 'The selected vehicle'
+      reply =
+        locale === 'ar'
+          ? `${plate} غير متاحة حاليًا أو مستأجرة الآن. اختر مركبة أخرى.`
+          : `${plate} is not currently available or is currently rented. Choose another vehicle.`
+    } else if (missingFields[0]) {
+      const prompt = nextStepPrompt(locale, missingFields[0], draft, displayTimezone)
+      const extras: string[] = []
+      if (missingFields[0] === 'customer' && !draft.createNewCustomer && customerSearch?.message) {
+        extras.push(customerSearch.message)
+      } else if (missingFields[0] === 'customer' && !draft.createNewCustomer && !suggestions.customers.length) {
+        extras.push(
+          locale === 'ar'
+            ? 'لا يوجد عملاء مطابقون. جرّب بحثًا آخر أو أضف عميلاً جديدًا.'
+            : 'No matching customers. Try another search, or add a new customer.',
+        )
+      }
+      if (missingFields[0] === 'vehicle' && !draft.createNewVehicle && !suggestions.vehicles.length) {
+        extras.push(
+          locale === 'ar'
+            ? 'لا توجد مركبات متاحة حاليًا. جرّب لوحة أخرى أو أضف مركبة جديدة.'
+            : 'No vehicles are available right now. Try another plate, or add a new vehicle.',
+        )
+      }
+      reply = [ack, prompt, ...extras].filter(Boolean).join('\n\n')
     }
-    const follow = nextKey ? followUps[nextKey] : undefined
-    if (follow) reply = locale === 'ar' ? follow.ar : follow.en
-  }
 
-  if (!readyToCreate && missingFields[0] === 'driver' && draft.hirerActingAsDriver === false) {
-    const askName =
-      locale === 'ar'
-        ? 'يرجى تزويدي بالاسم الكامل للسائق ورقم هاتفه.'
-        : 'Please provide the driver’s full name and phone number.'
-    if (/hirer also the driver|المستأجر هو السائق|هل المستأجر/i.test(reply) || !/driver|سائق/i.test(reply)) {
-      reply = askName
+    if (customerVerification && !draft.customerVerified) {
+      const phone = customerVerification.phone ?? (locale === 'ar' ? 'لا يوجد هاتف' : 'no phone on file')
+      const line =
+        locale === 'ar'
+          ? `تحقق من العميل قبل المتابعة: ${customerVerification.displayName} · ${customerVerification.customerNumber ?? ''} · ${phone} · ${customerVerification.email ?? ''} · ${customerVerification.status}`
+          : `Verify this customer before continuing: ${customerVerification.displayName} · ${customerVerification.customerNumber ?? ''} · ${phone} · ${customerVerification.email ?? ''} · ${customerVerification.status}`
+      reply = `${reply}\n\n${line}`
     }
-  }
 
-  if (customerVerification && !draft.customerVerified) {
-    const phone = customerVerification.phone ?? (locale === 'ar' ? 'لا يوجد هاتف' : 'no phone on file')
-    const line =
-      locale === 'ar'
-        ? `تحقق من العميل قبل المتابعة: ${customerVerification.displayName} · ${customerVerification.customerNumber ?? ''} · ${phone} · ${customerVerification.email ?? ''} · ${customerVerification.status}`
-        : `Verify this customer before continuing: ${customerVerification.displayName} · ${customerVerification.customerNumber ?? ''} · ${phone} · ${customerVerification.email ?? ''} · ${customerVerification.status}`
-    reply = `${reply}\n\n${line}`
-  }
+    const lookupQuery = extractCustomerReference(latestUserText) || customerSearchTerm(draft, latestUserText)
+    const lookup = customerSearch
+      ? {
+          status: modelTimeout ? 'timeout' as const : customerSearch.status,
+          message: modelFailed
+            ? locale === 'ar'
+              ? 'تعذر إكمال الطلب. المسودة محفوظة. أعد المحاولة.'
+              : 'The request could not be completed. The draft was kept. Retry.'
+            : customerSearch.message,
+          retryable:
+            modelFailed ||
+            customerSearch.status === 'empty' ||
+            customerSearch.status === 'error' ||
+            customerSearch.status === 'invalid',
+        }
+      : modelFailed
+        ? {
+            status: modelTimeout ? 'timeout' as const : 'error' as const,
+            message:
+              locale === 'ar'
+                ? 'تعذر إكمال الطلب. المسودة محفوظة. أعد المحاولة.'
+                : 'The request could not be completed. The draft was kept. Retry.',
+            retryable: true,
+          }
+        : undefined
 
-  return {
-    reply: reply.trim(),
-    draft,
-    missingFields,
-    readyToCreate,
-    pricing,
-    customerVerification,
-    suggestions,
+    const result: ContractAssistantTurnResult = {
+      reply: reply.trim() || nextStepPrompt(locale, missingFields[0] || 'customer', draft, displayTimezone),
+      draft,
+      missingFields,
+      readyToCreate,
+      pricing,
+      customerVerification,
+      suggestions,
+      lookup,
+      checklist: validation.checklist,
+    }
+    const parsed = assistantTurnResultSchema.safeParse(result)
+    if (!parsed.success) {
+      logger.warn('Contract assistant turn response failed schema validation', {
+        issues: parsed.error.issues.map((issue) => issue.path.join('.')),
+        query: redactAssistantLogValue(lookupQuery),
+      })
+      return {
+        ...result,
+        reply: locale === 'ar' ? 'تعذر تجهيز الرد. أعد المحاولة، المسودة محفوظة.' : 'The assistant reply could not be prepared. Retry; the draft was kept.',
+        lookup: { status: 'error', message: 'Malformed assistant response.', retryable: true },
+      }
+    }
+    logger.info('Contract assistant turn completed', {
+      organizationId,
+      missing: missingFields[0],
+      lookup: lookup?.status,
+      customerCount: suggestions.customers.length,
+      query: redactAssistantLogValue(lookupQuery),
+    })
+    return result
+  } catch (error) {
+    if (error instanceof AppError && (error.statusCode === 401 || error.statusCode === 403)) throw error
+    logger.warn('Contract assistant turn failed; preserving draft', {
+      organizationId,
+      error: error instanceof Error ? error.message : 'unknown',
+    })
+    const missingFields = missingFieldsOf(seededPrior)
+    const organization = await findOrganizationById(organizationId).catch(() => null)
+    return {
+      reply:
+        locale === 'ar'
+          ? 'تعذر تنفيذ البحث. المسودة والبيانات المؤكدة محفوظة. أعد المحاولة.'
+          : 'The lookup failed. The draft and previously confirmed details were kept. Retry.',
+      draft: seededPrior,
+      missingFields,
+      readyToCreate: false,
+      pricing: priceAssistantDraft(seededPrior, organization?.applyProratedRental === true),
+      customerVerification: null,
+      suggestions: { customers: [], vehicles: [], addons: [], drivers: [] },
+      lookup: {
+        status: error instanceof AppError && error.statusCode === 504 ? 'timeout' : 'error',
+        message: 'Lookup failed. Retry.',
+        retryable: true,
+      },
+      checklist: assistantChecklist(seededPrior, missingFields),
+    }
   }
 }
 
@@ -1161,9 +1224,20 @@ export async function createContractFromAssistantDraft(
   assertPermission(ctx, PERMISSIONS.CONTRACT_CREATE)
   if (input.action === 'review') assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
   const organizationId = resolveContractOrganization(ctx, input.organizationId)
+  const createKey = input.createKey?.trim()
+  if (!createKey) {
+    throw invalidField('createKey', 'A create key is required so draft creation can be retried safely.')
+  }
+  const existing = await findContractByCreateKey(organizationId, createKey)
+  if (existing) {
+    logger.info('Contract assistant create replayed', { organizationId, createKey: '[redacted]', contractId: existing.id })
+    return getContract(ctx, existing.id)
+  }
   let draft = sanitizeDraftIds({ ...input.draft })
-  draft.startsAt = normalizeDraftInstant(draft.startsAt, FLEET_DEFAULT_TIMEZONE)
-  draft.endsAt = normalizeDraftInstant(draft.endsAt, FLEET_DEFAULT_TIMEZONE)
+  const createTimezone = draft.timezone || FLEET_DEFAULT_TIMEZONE
+  draft.startsAt = normalizeDraftInstant(draft.startsAt, createTimezone)
+  draft.endsAt = normalizeDraftInstant(draft.endsAt, createTimezone)
+  draft.timezone = createTimezone
   draft = await hydrateDraftIds(organizationId, draft)
   draft = await hydrateCustomerFromRecord(ctx, organizationId, draft)
   draft = sanitizeDraftIds(draft)
@@ -1181,12 +1255,25 @@ export async function createContractFromAssistantDraft(
   if (draft.ocrPending) {
     throw invalidField('draft.ocrPending', 'Confirm extracted document values before creating the contract.')
   }
+  if (deliveryRequired(draft) && !draft.staffDriverEmployeeId) {
+    throw invalidField('draft.staffDriverEmployeeId', 'Assign a delivery driver before saving the draft.')
+  }
+  if (draft.staffDriverEmployeeId) {
+    const drivers = await searchAssistantDrivers(ctx, organizationId)
+    const assigned = drivers.find((row) => row.id === draft.staffDriverEmployeeId)
+    if (!assigned) {
+      throw invalidField('draft.staffDriverEmployeeId', 'The delivery driver is not available for assignment.')
+    }
+    draft.staffDriverName = assigned.label
+  }
 
   await assertCustomerReady(ctx, organizationId, draft)
   draft = await ensureVehicleForDraft(ctx, meta, organizationId, draft)
   if (!draft.vehicleId) {
     throw invalidField('draft.vehicleId', 'A vehicle is required to create the contract.')
   }
+  const branchTimezone = await resolveDraftTimezone(draft, draft.timezone || FLEET_DEFAULT_TIMEZONE)
+  applyDraftTimezone(draft, branchTimezone, draft.timezone)
   if (!(await vehicleAvailableForDraft(organizationId, draft.vehicleId, draft))) {
     throw conflict('That vehicle is not currently available or is currently rented.')
   }
@@ -1234,11 +1321,15 @@ export async function createContractFromAssistantDraft(
       driverName: body.driverName,
       notes: body.notes,
       details: body.details,
-      createKey: input.createKey,
+      createKey,
     },
     meta,
-    options,
-  )
+    { ...options, keepDraft: true },
+  ).catch(async (error) => {
+    const replay = await findContractByCreateKey(organizationId, createKey)
+    if (replay) return getContract(ctx, replay.id)
+    throw error
+  })
 
   try {
     if (created.status === 'active' || created.type === 'draft_b2c' || created.type === 'draft_b2b') {
@@ -1253,7 +1344,7 @@ export async function createContractFromAssistantDraft(
     const { abortContractCreate } = await import('../../contracts/contract.service.js')
     await abortContractCreate(
       ctx,
-      { organizationId, createKey: input.createKey, contractId: created.id },
+      { organizationId, createKey, contractId: created.id },
       meta,
     ).catch(() => undefined)
     throw error

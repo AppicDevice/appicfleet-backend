@@ -49,6 +49,8 @@ import {
 } from '../accounting/operational-accounting.service.js'
 import { canTransitionPayment, decidePaymentIdempotency } from './finance-rules.js'
 import { toPaymentDetail, toPaymentResource, toReceiptResource } from './finance.mapper.js'
+import { runFinancialOperation } from './financial-operation.service.js'
+import { FINANCIAL_OPERATION_TYPES } from './financial-operation-rules.js'
 
 type CreatePaymentBody = {
   organizationId?: string
@@ -294,15 +296,103 @@ export async function createPayment(ctx: AccessContext, body: CreatePaymentBody,
 export async function completePayment(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.PAYMENT_COMPLETE)
   const existing = await loadAccessiblePayment(ctx, id)
-  if (!canTransitionPayment(existing.status, PAYMENT_STATUSES.COMPLETED)) {
+  return runFinancialOperation({
+    ctx,
+    meta,
+    organizationId: existing.organizationId,
+    legalEntityId: existing.legalEntityId,
+    branchId: existing.branchId,
+    operationType: FINANCIAL_OPERATION_TYPES.PAYMENT_COMPLETE,
+    sourceId: existing.id,
+    payload: { id: existing.id, amount: existing.amount },
+    recover: async () => {
+      const current = await loadAccessiblePayment(ctx, id)
+      if (current.status === PAYMENT_STATUSES.COMPLETED && current.accountingJournalId) return detail(current)
+      return null
+    },
+    execute: () => executeCompletePayment(ctx, id, meta),
+    resultOf: (value) => ({
+      documentId: value.id,
+      documentNumber: value.paymentNumber,
+      documentStatus: value.status,
+      journalId: value.accountingJournalId,
+    }),
+  })
+}
+
+async function finishCompletedPaymentJournal(
+  ctx: AccessContext,
+  existing: PaymentRecord,
+  meta: RequestMeta,
+) {
+  const existingReceipt = await findReceiptByPaymentId(existing.id)
+  if (!existingReceipt) {
+    const receiptNumber = await allocateDocumentNumber(existing.organizationId, 'receipt')
+    await insertReceipt({
+      organizationId: existing.organizationId,
+      legalEntityId: existing.legalEntityId,
+      branchId: existing.branchId,
+      receiptNumber,
+      paymentId: existing.id,
+      customerId: existing.customerId,
+      customerDisplayName: existing.customerDisplayName,
+      currency: existing.currency,
+      amount: existing.amount,
+      method: existing.method,
+      issuedAt: new Date(),
+      status: DOC_STATUSES.POSTED,
+      createdBy: ctx.userId,
+    })
+  }
+  const paymentJournal = await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: existing.organizationId,
+      legalEntityId: existing.legalEntityId,
+      branchId: existing.branchId,
+      sourceModule: 'finance',
+      sourceType: 'PAYMENT',
+      sourceId: existing.id,
+      eventType: 'payment.completed',
+      entityType: 'payment',
+      amount: existing.amount,
+      currency: existing.currency,
+      description: `Payment ${existing.paymentNumber ?? existing.id}`,
+      accountingDate: existing.completedAt ?? new Date(),
+      idempotencyKey: `payment.completed:${existing.id}`,
+      customerId: existing.customerId,
+      paymentId: existing.id,
+      useBank: paymentMethodUsesBank(existing.method),
+      extraPayload: { paymentNumber: existing.paymentNumber, method: existing.method },
+    },
+    meta,
+  )
+  const withJournal = await setPaymentAccountingJournal(existing.id, paymentJournal.journalId)
+  return detail(withJournal ?? existing)
+}
+
+async function executeCompletePayment(ctx: AccessContext, id: string, meta: RequestMeta) {
+  const existing = await loadAccessiblePayment(ctx, id)
+  if (existing.status === PAYMENT_STATUSES.COMPLETED) {
+    if (existing.accountingJournalId) return detail(existing)
+  } else if (!canTransitionPayment(existing.status, PAYMENT_STATUSES.COMPLETED)) {
     throw invalidField('status', `A payment cannot move from ${toPublicEnum(existing.status)} to completed`)
+  }
+  if (existing.status === PAYMENT_STATUSES.COMPLETED) {
+    return finishCompletedPaymentJournal(ctx, existing, meta)
   }
   const paymentNumber = existing.paymentNumber ?? (await allocateDocumentNumber(existing.organizationId, 'payment'))
   const completed = await transitionPayment(existing.id, existing.status, PAYMENT_STATUSES.COMPLETED, {
     paymentNumber,
     completedAt: new Date(),
   })
-  if (!completed) throw conflict('Payment could not be completed.')
+  if (!completed) {
+    const current = await loadAccessiblePayment(ctx, id)
+    if (current.status === PAYMENT_STATUSES.COMPLETED) {
+      return finishCompletedPaymentJournal(ctx, current, meta)
+    }
+    throw conflict('Payment could not be completed.')
+  }
   await recordFinanceStatusEvent({
     entityType: 'payment',
     entityId: completed.id,

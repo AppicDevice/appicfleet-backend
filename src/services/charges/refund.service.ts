@@ -33,6 +33,8 @@ import {
 import { DEPOSIT_EVENT_KINDS, DEPOSIT_LIABILITY_KINDS, DEPOSIT_STATUSES } from '../../constants/finance.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { linkOperationalDocumentToAccounting } from '../accounting/operational-accounting.service.js'
+import { runFinancialOperation } from '../finance/financial-operation.service.js'
+import { FINANCIAL_OPERATION_TYPES } from '../finance/financial-operation-rules.js'
 import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
 import { addMoney, compareMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { computeCustomerCreditExposure } from '../customers/credit-exposure.service.js'
@@ -368,7 +370,92 @@ export async function rejectRefund(ctx: AccessContext, id: string, reason: strin
 export async function executeRefund(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.REFUND_EXECUTE)
   const existing = await loadAccessibleRefund(ctx, id)
+  return runFinancialOperation({
+    ctx,
+    meta,
+    organizationId: existing.organizationId,
+    legalEntityId: existing.legalEntityId,
+    branchId: existing.branchId,
+    operationType: FINANCIAL_OPERATION_TYPES.REFUND_EXECUTE,
+    sourceId: existing.id,
+    payload: { id: existing.id, amount: existing.amount },
+    recover: async () => {
+      const current = await loadAccessibleRefund(ctx, id)
+      if (current.status === REFUND_STATUSES.COMPLETED || current.status === REFUND_STATUSES.PROCESSING) {
+        return finishProcessingRefund(ctx, current, meta)
+      }
+      return null
+    },
+    execute: () => executeRefundWork(ctx, id, meta),
+    resultOf: (value) => ({
+      documentId: value.id,
+      documentNumber: value.documentNumber,
+      documentStatus: value.status,
+    }),
+  })
+}
+
+async function finishProcessingRefund(ctx: AccessContext, existing: RefundRecord, meta: RequestMeta) {
+  const completed =
+    existing.status === REFUND_STATUSES.COMPLETED
+      ? existing
+      : await transitionRefund(existing.id, REFUND_STATUSES.PROCESSING, REFUND_STATUSES.COMPLETED, {
+          executedBy: ctx.userId,
+          executedAt: new Date(),
+          externalReference: existing.externalReference ?? `LOCAL-${existing.documentNumber ?? existing.id}`,
+        })
+  if (!completed) throw conflict('Refund could not be completed.')
+  if (completed.sourceKind === REFUND_SOURCES.ADJUSTMENT) {
+    const reserved = await findCustomerCreditMovementByRefund(completed.id, 'REFUND_RESERVED')
+    const executed = await findCustomerCreditMovementByRefund(completed.id, 'REFUND_EXECUTED')
+    if (reserved && !executed) {
+      const adjustment = await findFinancialAdjustmentByRefundId(completed.id)
+      await consumeReservedCustomerCredit({
+        organizationId: completed.organizationId,
+        legalEntityId: completed.legalEntityId,
+        customerId: completed.customerId,
+        currency: completed.currency,
+        amount: completed.amount,
+        actorUserId: ctx.userId,
+        adjustmentId: adjustment?.id,
+        refundId: completed.id,
+      })
+    }
+  }
+  const isDepositRefund = completed.sourceKind === REFUND_SOURCES.DEPOSIT
+  await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: completed.organizationId,
+      legalEntityId: completed.legalEntityId,
+      branchId: completed.branchId,
+      sourceModule: 'charges',
+      sourceType: isDepositRefund ? 'DEPOSIT_REFUND' : 'REFUND',
+      sourceId: completed.id,
+      eventType: 'refund.executed',
+      entityType: 'refund',
+      amount: completed.amount,
+      currency: completed.currency,
+      description: `Refund ${completed.documentNumber ?? completed.id}`,
+      accountingDate: completed.executedAt ?? new Date(),
+      idempotencyKey: `refund.executed:${completed.id}`,
+      customerId: completed.customerId,
+      extraPayload: {
+        depositId: completed.depositId,
+        externalReference: completed.externalReference,
+      },
+    },
+    meta,
+  )
+  return detail(completed)
+}
+
+async function executeRefundWork(ctx: AccessContext, id: string, meta: RequestMeta) {
+  const existing = await loadAccessibleRefund(ctx, id)
   if (existing.status === REFUND_STATUSES.COMPLETED) return detail(existing)
+  if (existing.status === REFUND_STATUSES.PROCESSING) {
+    return finishProcessingRefund(ctx, existing, meta)
+  }
   if (!canTransitionRefund(existing.status, REFUND_STATUSES.PROCESSING) && existing.status !== REFUND_STATUSES.FAILED) {
     throw invalidField('status', `Refund cannot be executed from ${toPublicEnum(existing.status)}`)
   }

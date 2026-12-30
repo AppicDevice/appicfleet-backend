@@ -9,6 +9,7 @@ import { CUSTOMER_STATUSES } from '../../constants/customers.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { toPublicEnum, VEHICLE_STATUSES } from '../../constants/vehicles.js'
 import { findBranchById } from '../../repositories/branches/branch.repository.js'
+import { resolveBranchTimezone } from '../contracts/contract-timezone.js'
 import {
   allocateBookingNumber,
   attachClaim,
@@ -291,6 +292,7 @@ export async function createDraft(
     vehiclePlate: vehicle.plateNumber,
     startsAt: input.startsAt,
     endsAt: input.endsAt,
+    timezone: await resolveBranchTimezone(branchId),
     status: BOOKING_STATUSES.DRAFT,
     source: input.source ?? BOOKING_SOURCES.ADMIN,
     sourceChannel: input.sourceChannel,
@@ -445,6 +447,7 @@ export async function updateDraft(
     legalEntityId: vehicle?.legalEntityId ?? customer.legalEntityId,
     startsAt,
     endsAt,
+    timezone: await resolveBranchTimezone(branchId),
     notes: input.notes === undefined ? undefined : input.notes,
     emirate: input.emirate === undefined ? undefined : input.emirate,
     addVat: input.addVat,
@@ -1002,6 +1005,7 @@ export async function intakeBooking(
           vehiclePlate: vehicle.plateNumber,
           startsAt: input.startsAt,
           endsAt: input.endsAt,
+          timezone: await resolveBranchTimezone(vehicle.branchId),
           status: BOOKING_STATUSES.HOLD,
           source: input.source,
           sourceChannel: input.sourceChannel,

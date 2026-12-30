@@ -27,6 +27,7 @@ import { findOrganizationById } from '../../repositories/organizations/organizat
 import type { AccessContext } from '../../types/access.js'
 import type { RequestMeta } from '../../types/http.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
+import { addMoney } from '../../utils/money.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertAnyPermission, assertPermission } from '../authorization/authorization.service.js'
@@ -34,7 +35,6 @@ import { loadAccessibleInvoice } from '../finance/finance-access.js'
 import { canTransitionEInvoice, isRetryableEInvoiceStatus } from '../tax/tax-rules.js'
 import { loadAccessibleEInvoice, resolveTaxOrganization } from '../tax/tax-access.js'
 import { toEInvoiceResource, toEInvoiceSubmissionResource } from '../tax/tax.mapper.js'
-import { calculateTaxDocument } from '../tax/tax-calc.js'
 import { getEInvoiceProvider, type InternalEInvoiceModel } from './einvoice-provider.js'
 import { validateInternalEInvoice } from './einvoice-validation.js'
 
@@ -150,20 +150,25 @@ async function buildInternalModel(invoice: {
   taxAmount: string
   totalAmount: string
 }): Promise<{ model: InternalEInvoiceModel; config: Record<string, unknown> | null }> {
-  const lines = await listInvoiceLines(invoice.id)
-  const calculated = calculateTaxDocument(
-    lines.map((line) => ({
-      description: String(line.description),
-      quantity: Number(line.quantity),
-      unitPrice: String(line.unitPrice),
-      discountAmount: String(line.discountAmount ?? '0.00'),
-      taxRatePercent: String(line.taxRatePercent ?? '0.00'),
-      taxCode: line.taxCode ? String(line.taxCode) : undefined,
-      taxTreatment: line.taxTreatment as never,
-      pricingMode: line.pricingMode as never,
-    })),
-  )
+  const { loadProjectedInvoiceLines } = await import('../tax/tax-engine.service.js')
+  const lines = await loadProjectedInvoiceLines(invoice)
   const { config, supplier } = await resolveSupplierParty(invoice.organizationId, invoice.legalEntityId)
+  const summary = new Map<string, { taxCode: string; taxRatePercent: string; taxableAmount: string; taxAmount: string }>()
+  for (const line of lines) {
+    const taxCode = line.taxCode ? String(line.taxCode).toUpperCase() : 'UNCODED'
+    const key = `${taxCode}|${line.taxRatePercent}`
+    const current = summary.get(key) ?? {
+      taxCode,
+      taxRatePercent: String(line.taxRatePercent),
+      taxableAmount: '0.00',
+      taxAmount: '0.00',
+    }
+    summary.set(key, {
+      ...current,
+      taxableAmount: addMoney(current.taxableAmount, String(line.taxableAmount)),
+      taxAmount: addMoney(current.taxAmount, String(line.taxAmount)),
+    })
+  }
   const model: InternalEInvoiceModel = {
     documentNumber: invoice.documentNumber ?? '',
     issueDate: invoice.documentDate.toISOString(),
@@ -172,22 +177,17 @@ async function buildInternalModel(invoice: {
     customer: {
       name: invoice.customerDisplayName,
     },
-    lines: calculated.lines.map((line) => ({
-      description: line.description,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      taxableAmount: line.taxableAmount,
-      taxRatePercent: line.taxRatePercent,
-      taxAmount: line.taxAmount,
-      lineTotal: line.lineTotal,
-      taxCode: line.taxCode,
+    lines: lines.map((line) => ({
+      description: String(line.description),
+      quantity: Number(line.quantity),
+      unitPrice: String(line.unitPrice),
+      taxableAmount: String(line.taxableAmount),
+      taxRatePercent: String(line.taxRatePercent),
+      taxAmount: String(line.taxAmount),
+      lineTotal: String(line.lineTotal),
+      taxCode: line.taxCode ? String(line.taxCode).toUpperCase() : undefined,
     })),
-    taxSummary: calculated.summaryByCode.map((row) => ({
-      taxCode: row.taxCode,
-      taxRatePercent: row.taxRatePercent,
-      taxableAmount: row.taxableAmount,
-      taxAmount: row.taxAmount,
-    })),
+    taxSummary: [...summary.values()],
     totals: {
       taxableAmount: invoice.taxableAmount,
       taxAmount: invoice.taxAmount,
@@ -527,18 +527,22 @@ export async function generateEInvoiceFromCreditNote(ctx: AccessContext, creditN
     return toEInvoiceResource(existing)
   }
   const lines = await listCreditNoteLines(note.id)
-  const calculated = calculateTaxDocument(
-    lines.map((line) => ({
-      description: String(line.description),
-      quantity: Number(line.quantity),
-      unitPrice: String(line.unitPrice),
-      discountAmount: String(line.discountAmount ?? '0.00'),
+  const summary = new Map<string, { taxCode: string; taxRatePercent: string; taxableAmount: string; taxAmount: string }>()
+  for (const line of lines) {
+    const taxCode = line.taxCode ? String(line.taxCode).toUpperCase() : 'UNCODED'
+    const key = `${taxCode}|${String(line.taxRatePercent ?? '0.00')}`
+    const current = summary.get(key) ?? {
+      taxCode,
       taxRatePercent: String(line.taxRatePercent ?? '0.00'),
-      taxCode: line.taxCode ? String(line.taxCode) : undefined,
-      taxTreatment: line.taxTreatment as never,
-      pricingMode: line.pricingMode as never,
-    })),
-  )
+      taxableAmount: '0.00',
+      taxAmount: '0.00',
+    }
+    summary.set(key, {
+      ...current,
+      taxableAmount: addMoney(current.taxableAmount, String(line.taxableAmount ?? '0.00')),
+      taxAmount: addMoney(current.taxAmount, String(line.taxAmount ?? '0.00')),
+    })
+  }
   const { config, supplier } = await resolveSupplierParty(note.organizationId, note.legalEntityId)
   const model: InternalEInvoiceModel = {
     documentNumber: note.documentNumber ?? '',
@@ -546,17 +550,17 @@ export async function generateEInvoiceFromCreditNote(ctx: AccessContext, creditN
     currency: note.currency,
     supplier,
     customer: { name: note.customerDisplayName },
-    lines: calculated.lines.map((line) => ({
-      description: line.description,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      taxableAmount: line.taxableAmount,
-      taxRatePercent: line.taxRatePercent,
-      taxAmount: line.taxAmount,
-      lineTotal: line.lineTotal,
-      taxCode: line.taxCode,
+    lines: lines.map((line) => ({
+      description: String(line.description),
+      quantity: Number(line.quantity),
+      unitPrice: String(line.unitPrice),
+      taxableAmount: String(line.taxableAmount),
+      taxRatePercent: String(line.taxRatePercent ?? '0.00'),
+      taxAmount: String(line.taxAmount),
+      lineTotal: String(line.lineTotal),
+      taxCode: line.taxCode ? String(line.taxCode).toUpperCase() : undefined,
     })),
-    taxSummary: calculated.summaryByCode.map((row) => ({
+    taxSummary: [...summary.values()].map((row) => ({
       taxCode: row.taxCode,
       taxRatePercent: row.taxRatePercent,
       taxableAmount: row.taxableAmount,

@@ -5,9 +5,11 @@ import { listAddons } from '../../repositories/addons/addon.repository.js'
 import {
   findChargeBySource,
   insertCharge,
+  listCharges,
+  updateChargeTaxAmounts,
   type ContractRecord,
 } from '../../repositories/contracts/contract.repository.js'
-import { addMoney, multiplyMoney, normalizeMoney } from '../../utils/money.js'
+import { addMoney, compareMoney, multiplyMoney, normalizeMoney, percentOfMoney, subtractMoney } from '../../utils/money.js'
 import { conflict } from '../../utils/httpErrors.js'
 import { resolveAddonFeeString } from '../addons/addon-period-fee.js'
 import {
@@ -18,8 +20,10 @@ import {
   rentalDurationDays,
   resolveCustomPeriodDays,
   resolveRentalPeriod as resolveBillingPeriod,
+  vatFlagsFromDetails,
   type RentalPeriod,
 } from '../pricing/rental-pricing.service.js'
+import { splitInclusive } from '../tax/tax-calc.js'
 import { extensionRentalAmount } from './contract-pricing.js'
 
 type CustomAddonRow = { enabled?: boolean; fee?: string; qty?: string; oneTime?: boolean }
@@ -36,6 +40,80 @@ function moneyOf(value: unknown): string {
   } catch {
     return '0.00'
   }
+}
+
+/** Same VAT rule as the contract invoice: contract flags, then the configured VAT rate. */
+export async function resolveContractChargeTax(contract: ContractRecord): Promise<{
+  ratePercent: string
+  inclusive: boolean
+}> {
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  const flags = vatFlagsFromDetails(details)
+  if (!flags.addVat && !flags.amountContainsVat) {
+    return { ratePercent: '0.00', inclusive: false }
+  }
+  try {
+    const { resolveApplicableTax } = await import('../tax/tax-engine.service.js')
+    const resolved = await resolveApplicableTax({
+      organizationId: contract.organizationId,
+      legalEntityId: contract.legalEntityId,
+      at: contract.startsAt,
+      vatApplicable: true,
+      pricingMode: flags.amountContainsVat ? 'INCLUSIVE' : 'EXCLUSIVE',
+      transactionType: 'CONTRACT_CHARGE',
+    })
+    return {
+      ratePercent: normalizeMoney(resolved.taxRatePercent),
+      inclusive: flags.amountContainsVat,
+    }
+  } catch {
+    return { ratePercent: DEFAULT_TAX_RATE, inclusive: flags.amountContainsVat }
+  }
+}
+
+export function contractChargeTaxAmounts(
+  lineAmount: string,
+  ratePercent: string,
+  inclusive: boolean,
+): { taxAmount: string; totalAmount: string } {
+  const amount = normalizeMoney(lineAmount)
+  const rate = normalizeMoney(ratePercent || '0')
+  if (rate === '0.00') return { taxAmount: '0.00', totalAmount: amount }
+  if (inclusive) {
+    const split = splitInclusive(amount, rate)
+    return { taxAmount: split.taxAmount, totalAmount: amount }
+  }
+  const taxAmount = percentOfMoney(amount, rate)
+  return { taxAmount, totalAmount: addMoney(amount, taxAmount) }
+}
+
+function storedChargeNet(charge: {
+  unitAmount?: unknown
+  quantityDays?: unknown
+  totalAmount?: unknown
+  taxAmount?: unknown
+}): string {
+  const unit = moneyOf(charge.unitAmount)
+  const quantityRaw = Number(charge.quantityDays)
+  const quantity = Number.isInteger(quantityRaw) && quantityRaw > 0 ? quantityRaw : 1
+  let product = unit
+  try {
+    product = multiplyMoney(unit, quantity)
+  } catch {
+    product = unit
+  }
+  const storedTotal = moneyOf(charge.totalAmount)
+  const taxAmount = moneyOf(charge.taxAmount)
+  const storedLooksExclusive =
+    compareMoney(storedTotal, product) === 0 || compareMoney(storedTotal, unit) === 0
+  if (!storedLooksExclusive && taxAmount !== '0.00') {
+    try {
+      return subtractMoney(storedTotal, taxAmount, true)
+    } catch {
+      return storedTotal
+    }
+  }
+  return storedTotal !== '0.00' ? storedTotal : product
 }
 
 function resolveRentalPeriod(details: Record<string, unknown>): RentalPeriod {
@@ -65,8 +143,8 @@ function taxOn(amount: string, ratePercent: string): { taxAmount: string; totalW
 export async function syncContractProtectionCharges(
   contract: ContractRecord,
   actorUserId: string,
-  taxRatePercent = DEFAULT_TAX_RATE,
-): Promise<{ created: number; skipped: number }> {
+  taxRatePercent?: string,
+): Promise<{ created: number; skipped: number; updated: number }> {
   const details = (contract.details ?? {}) as Record<string, unknown>
   const protection = Array.isArray(details.protection)
     ? details.protection.map((row) => String(row).toUpperCase())
@@ -86,6 +164,11 @@ export async function syncContractProtectionCharges(
 
   let created = 0
   let skipped = 0
+  let updated = 0
+  const taxPolicy = taxRatePercent
+    ? { ratePercent: normalizeMoney(taxRatePercent), inclusive: false }
+    : await resolveContractChargeTax(contract)
+  const existingCharges = await listCharges(contract.id)
   const periodStart = contract.startsAt
   const periodEnd = contract.endsAt
   const days = Math.max(1, rentalDurationDays(periodStart, periodEnd) || 1)
@@ -105,13 +188,30 @@ export async function syncContractProtectionCharges(
     liabilityKind: 'NONE' | 'WAIVER' | 'SECURITY_DEPOSIT'
   }) {
     const existing = await findChargeBySource(contract.id, input.kind, input.sourceId)
+    const unit = normalizeMoney(input.unitAmount)
+    const lineAmount = multiplyMoney(unit, input.quantityDays)
     if (existing) {
-      skipped += 1
+      const current = existingCharges.find((row) => String(row._id) === existing.id)
+      const existingNet = current ? storedChargeNet(current) : lineAmount
+      const taxed = contractChargeTaxAmounts(existingNet, taxPolicy.ratePercent, taxPolicy.inclusive)
+      const sameTax =
+        current &&
+        normalizeMoney(String(current.taxRatePercent ?? '0')) === taxPolicy.ratePercent &&
+        normalizeMoney(String(current.taxAmount ?? '0')) === taxed.taxAmount &&
+        normalizeMoney(String(current.totalAmount ?? '0')) === taxed.totalAmount
+      if (!sameTax) {
+        await updateChargeTaxAmounts(existing.id, {
+          taxRatePercent: taxPolicy.ratePercent,
+          taxAmount: taxed.taxAmount,
+          totalAmount: taxed.totalAmount,
+        })
+        updated += 1
+      } else {
+        skipped += 1
+      }
       return
     }
-    const unit = normalizeMoney(input.unitAmount)
-    const lineNet = multiplyMoney(unit, input.quantityDays)
-    const { taxAmount, totalWithTax } = taxOn(lineNet, taxRatePercent)
+    const taxed = contractChargeTaxAmounts(lineAmount, taxPolicy.ratePercent, taxPolicy.inclusive)
     try {
       await insertCharge({
         contractId: contract.id,
@@ -121,9 +221,9 @@ export async function syncContractProtectionCharges(
         currency: (contract.currency || DEFAULT_CURRENCY).toUpperCase(),
         unitAmount: unit,
         quantityDays: input.quantityDays,
-        totalAmount: totalWithTax,
-        taxRatePercent: normalizeMoney(taxRatePercent),
-        taxAmount,
+        totalAmount: taxed.totalAmount,
+        taxRatePercent: taxPolicy.ratePercent,
+        taxAmount: taxed.taxAmount,
         liabilityKind: input.liabilityKind,
         rateType: chargeRateType,
         periodStart,
@@ -297,7 +397,7 @@ export async function syncContractProtectionCharges(
     })
   }
 
-  return { created, skipped }
+  return { created, skipped, updated }
 }
 
 export type ExtensionAddonLine = {

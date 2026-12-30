@@ -85,6 +85,8 @@ import {
 import { reservedCreditsForInvoice, reservedCreditsForInvoiceLine } from './credit-capacity.service.js'
 import { toAdjustmentDetail, toAdjustmentResource } from './financial-adjustment.mapper.js'
 import { allocateDocumentNumber } from '../../repositories/finance/finance.repository.js'
+import { runFinancialOperation } from './financial-operation.service.js'
+import { FINANCIAL_OPERATION_TYPES } from './financial-operation-rules.js'
 
 type LineInput = {
   description: string
@@ -471,14 +473,16 @@ async function resolveCreditLines(
     if (compareMoney(creditAmount, remaining) > 0) {
       throw invalidField('currentCreditAmount', `Credit cannot exceed remaining creditable amount (${remaining}).`)
     }
+    const { sourceTaxForInvoiceLine } = await import('../tax/tax-engine.service.js')
+    const sourceTax = await sourceTaxForInvoiceLine(invoiceId, original)
     prepared.push({
       description: line.description || original.description,
       quantity: 1,
       unitPrice: creditAmount,
       discountAmount: '0.00',
-      taxRatePercent: original.taxRatePercent,
-      taxCode: original.taxCode,
-      taxTreatment: original.taxTreatment,
+      taxRatePercent: sourceTax.taxRatePercent,
+      taxCode: sourceTax.taxCode,
+      taxTreatment: sourceTax.taxTreatment,
       taxCategory: original.taxCategory,
       pricingMode: 'INCLUSIVE',
       originalInvoiceLineId: original.id,
@@ -653,19 +657,29 @@ export async function createAdjustment(ctx: AccessContext, body: CreateAdjustmen
     if (duplicate) return detailOf(duplicate)
   }
 
-  const totals = calculateInvoice(
-    preparedLines.map((line) => ({
-      description: line.description,
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      discountAmount: line.discountAmount,
-      taxRatePercent: line.taxRatePercent,
-      taxCode: line.taxCode,
-      taxTreatment: line.taxTreatment,
-      taxCategory: line.taxCategory,
-      pricingMode: line.pricingMode,
-    })),
-  )
+  const preparedInputs = preparedLines.map((line) => ({
+    description: line.description,
+    quantity: line.quantity,
+    unitPrice: line.unitPrice,
+    discountAmount: line.discountAmount,
+    taxRatePercent: line.taxRatePercent,
+    taxCode: line.taxCode,
+    taxTreatment: line.taxTreatment,
+    taxCategory: line.taxCategory,
+    pricingMode: line.pricingMode,
+  }))
+  const stampedInputs = isCreditAdjustmentType(adjustmentType)
+    ? preparedInputs
+    : await (await import('../tax/tax-engine.service.js')).stampDocumentTaxLines(
+        {
+          organizationId,
+          legalEntityId,
+          at: body.issueDate ?? new Date(),
+          transactionType: 'FINANCIAL_ADJUSTMENT',
+        },
+        preparedInputs,
+      )
+  const totals = calculateInvoice(stampedInputs)
 
   if (originalDocumentId && originalDocumentType === 'invoice' && mapping.issuedDocumentType === 'credit_note') {
     const invoice = await findInvoiceById(originalDocumentId)
@@ -831,19 +845,29 @@ export async function updateAdjustmentDraft(
     if (existing.adjustmentType === ADJUSTMENT_TYPES.CUSTOMER_DEBIT_NOTE) {
       await assertDebitDoesNotDuplicateInvoiceLines(existing.originalDocumentId, prepared)
     }
-    const totals = calculateInvoice(
-      prepared.map((line) => ({
-        description: line.description,
-        quantity: line.quantity,
-        unitPrice: line.unitPrice,
-        discountAmount: line.discountAmount,
-        taxRatePercent: line.taxRatePercent,
-        taxCode: line.taxCode,
-        taxTreatment: line.taxTreatment,
-        taxCategory: line.taxCategory,
-        pricingMode: line.pricingMode,
-      })),
-    )
+    const preparedInputs = prepared.map((line) => ({
+      description: line.description,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      discountAmount: line.discountAmount,
+      taxRatePercent: line.taxRatePercent,
+      taxCode: line.taxCode,
+      taxTreatment: line.taxTreatment,
+      taxCategory: line.taxCategory,
+      pricingMode: line.pricingMode,
+    }))
+    const stampedInputs = isCreditAdjustmentType(existing.adjustmentType)
+      ? preparedInputs
+      : await (await import('../tax/tax-engine.service.js')).stampDocumentTaxLines(
+          {
+            organizationId: existing.organizationId,
+            legalEntityId: existing.legalEntityId,
+            at: existing.issueDate ?? new Date(),
+            transactionType: 'FINANCIAL_ADJUSTMENT',
+          },
+          preparedInputs,
+        )
+    const totals = calculateInvoice(stampedInputs)
     if (
       existing.originalDocumentId &&
       existing.originalDocumentType === 'invoice' &&
@@ -1238,10 +1262,49 @@ export async function issueAdjustment(ctx: AccessContext, id: string, meta: Requ
 export async function postAdjustment(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.FINANCIAL_ADJUSTMENT_POST)
   const existing = await loadAccessibleAdjustment(ctx, id)
+  return runFinancialOperation({
+    ctx,
+    meta,
+    organizationId: existing.organizationId,
+    legalEntityId: existing.legalEntityId,
+    branchId: existing.branchId,
+    operationType: FINANCIAL_OPERATION_TYPES.ADJUSTMENT_POST,
+    sourceId: existing.id,
+    payload: { id: existing.id, totalAmount: existing.totalAmount },
+    recover: async () => {
+      const current = await loadAccessibleAdjustment(ctx, id)
+      if (
+        current.postingStatus === ADJUSTMENT_POSTING_STATUSES.POSTED ||
+        current.status === ADJUSTMENT_STATUSES.POSTED
+      ) {
+        return detailOf(current)
+      }
+      return null
+    },
+    execute: () => executePostAdjustment(ctx, id, meta),
+    resultOf: (value) => {
+      const row = value as { id?: string; adjustmentNumber?: string; status?: string; accountingJournalId?: string }
+      return {
+        documentId: row.id,
+        documentNumber: row.adjustmentNumber,
+        documentStatus: row.status,
+        journalId: row.accountingJournalId,
+      }
+    },
+  })
+}
+
+async function executePostAdjustment(ctx: AccessContext, id: string, meta: RequestMeta) {
+  const existing = await loadAccessibleAdjustment(ctx, id)
+  if (
+    existing.postingStatus === ADJUSTMENT_POSTING_STATUSES.POSTED ||
+    existing.status === ADJUSTMENT_STATUSES.POSTED
+  ) {
+    return detailOf(existing)
+  }
   if (existing.status !== ADJUSTMENT_STATUSES.ISSUED) {
     throw invalidField('status', 'Only issued adjustments can be posted.')
   }
-  if (existing.postingStatus === ADJUSTMENT_POSTING_STATUSES.POSTED) return detailOf(existing)
 
   let journalId: string | undefined
   let appliedToOriginalInvoice = '0.00'
@@ -1326,6 +1389,8 @@ export async function postAdjustment(ctx: AccessContext, id: string, meta: Reque
   })
   if (!posted) throw conflict('Adjustment could not be posted.')
   if (existing.issuedDocumentType === 'credit_note' && existing.originalDocumentId && compareMoney(appliedToOriginalInvoice, '0.00') > 0) {
+    const existingAllocations = await listAdjustmentAllocations(posted.id)
+    if (existingAllocations.length === 0) {
     await insertAdjustmentAllocation({
       adjustmentId: posted.id,
       organizationId: posted.organizationId,
@@ -1336,6 +1401,7 @@ export async function postAdjustment(ctx: AccessContext, id: string, meta: Reque
       allocationStatus: 'POSTED',
       allocatedBy: ctx.userId,
     })
+    }
   }
   const postedRecord = posted
 

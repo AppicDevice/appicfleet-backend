@@ -5,6 +5,7 @@ import { JOURNAL_STATUSES } from '../../src/constants/accounting.js'
 import {
   buildContractFinancialSummary,
   chargeAmountsFromStoredCharge,
+  originalRentalWasRewritten,
   reconcileContractFinancials,
 } from '../../src/services/contracts/contract-financial-summary.js'
 
@@ -247,6 +248,223 @@ describe('buildContractFinancialSummary', () => {
     assert.equal(summary.outstandingBalance, '210.00')
   })
 
+  it('AFV2-001: AED 210 original + AED 210 extension = AED 420', () => {
+    const summary = buildContractFinancialSummary({
+      flags: exclusiveVat,
+      charges: [
+        {
+          id: 'rental-1',
+          kind: CHARGE_KINDS.RENTAL,
+          unitAmount: '100.00',
+          quantityDays: 2,
+          totalAmount: '200.00',
+          taxAmount: '10.00',
+          billingStatus: 'INVOICED',
+        },
+        {
+          id: 'ext-1',
+          kind: CHARGE_KINDS.EXTENSION,
+          unitAmount: '100.00',
+          quantityDays: 2,
+          totalAmount: '200.00',
+          taxAmount: '10.00',
+          billingStatus: 'INVOICED',
+        },
+      ],
+      invoices: [
+        {
+          id: 'inv-26',
+          documentNumber: 'INV-000026',
+          status: 'POSTED',
+          totalAmount: '210.00',
+          taxAmount: '10.00',
+          paidAmount: '0.00',
+          creditedAmount: '0.00',
+          outstandingAmount: '210.00',
+        },
+        {
+          id: 'inv-27',
+          documentNumber: 'INV-000027',
+          status: 'POSTED',
+          totalAmount: '210.00',
+          taxAmount: '10.00',
+          paidAmount: '0.00',
+          creditedAmount: '0.00',
+          outstandingAmount: '210.00',
+        },
+      ],
+      creditNotes: [],
+      debitNotes: [],
+      issuedOriginalRental: {
+        chargeId: 'rental-1',
+        taxableAmount: '200.00',
+        taxAmount: '10.00',
+        lineTotal: '210.00',
+      },
+    })
+    assert.equal(summary.originalContractAmount, '200.00')
+    assert.equal(summary.originalVatAmount, '10.00')
+    assert.equal(summary.extensionRentalCharges, '210.00')
+    assert.equal(summary.contractNet, '400.00')
+    assert.equal(summary.contractVat, '20.00')
+    assert.equal(summary.contractGrandTotal, '420.00')
+    assert.equal(summary.postedInvoiceTotals, '420.00')
+    assert.equal(summary.outstandingBalance, '420.00')
+  })
+
+  it('AFV2-001: a second AED 210 extension makes the contract AED 630 without rewriting the original', () => {
+    const summary = buildContractFinancialSummary({
+      flags: exclusiveVat,
+      charges: [
+        {
+          id: 'rental-1',
+          kind: CHARGE_KINDS.RENTAL,
+          unitAmount: '100.00',
+          quantityDays: 2,
+          totalAmount: '200.00',
+          taxAmount: '10.00',
+          billingStatus: 'INVOICED',
+        },
+        {
+          id: 'ext-1',
+          kind: CHARGE_KINDS.EXTENSION,
+          unitAmount: '100.00',
+          quantityDays: 2,
+          totalAmount: '200.00',
+          taxAmount: '10.00',
+          billingStatus: 'INVOICED',
+        },
+        {
+          id: 'ext-2',
+          kind: CHARGE_KINDS.EXTENSION,
+          unitAmount: '100.00',
+          quantityDays: 2,
+          totalAmount: '200.00',
+          taxAmount: '10.00',
+          billingStatus: 'INVOICED',
+        },
+      ],
+      invoices: [
+        { id: 'inv-26', status: 'POSTED', totalAmount: '210.00', paidAmount: '0.00', creditedAmount: '0.00', outstandingAmount: '210.00' },
+        { id: 'inv-27', status: 'POSTED', totalAmount: '210.00', paidAmount: '0.00', creditedAmount: '0.00', outstandingAmount: '210.00' },
+        { id: 'inv-28', status: 'POSTED', totalAmount: '210.00', paidAmount: '0.00', creditedAmount: '0.00', outstandingAmount: '210.00' },
+      ],
+      creditNotes: [],
+      debitNotes: [],
+    })
+    assert.equal(summary.originalContractAmount, '200.00')
+    assert.equal(summary.extensionRentalCharges, '420.00')
+    assert.equal(summary.contractGrandTotal, '630.00')
+    assert.equal(summary.postedInvoiceTotals, '630.00')
+  })
+
+  it('does not double-count a rewritten original rental when the issued invoice line is intact', () => {
+    const summary = buildContractFinancialSummary({
+      flags: exclusiveVat,
+      charges: [
+        {
+          id: 'rental-1',
+          kind: CHARGE_KINDS.RENTAL,
+          unitAmount: '100.00',
+          quantityDays: 4,
+          totalAmount: '400.00',
+          taxAmount: '20.00',
+          billingStatus: 'INVOICED',
+        },
+        {
+          id: 'ext-1',
+          kind: CHARGE_KINDS.EXTENSION,
+          unitAmount: '100.00',
+          quantityDays: 2,
+          totalAmount: '200.00',
+          taxAmount: '10.00',
+          billingStatus: 'INVOICED',
+        },
+      ],
+      invoices: [
+        { id: 'inv-26', status: 'POSTED', totalAmount: '210.00', paidAmount: '0.00', creditedAmount: '0.00', outstandingAmount: '210.00' },
+        { id: 'inv-27', status: 'POSTED', totalAmount: '210.00', paidAmount: '0.00', creditedAmount: '0.00', outstandingAmount: '210.00' },
+      ],
+      creditNotes: [],
+      debitNotes: [],
+      issuedOriginalRental: {
+        chargeId: 'rental-1',
+        taxableAmount: '200.00',
+        taxAmount: '10.00',
+        lineTotal: '210.00',
+      },
+    })
+    assert.equal(summary.originalContractAmount, '200.00')
+    assert.equal(summary.extensionRentalCharges, '210.00')
+    assert.equal(summary.contractGrandTotal, '420.00')
+  })
+
+  it('keeps VAT-inclusive original and extension charges additive', () => {
+    const inclusive = { addVat: true, amountContainsVat: true }
+    const summary = buildContractFinancialSummary({
+      flags: inclusive,
+      charges: [
+        {
+          kind: CHARGE_KINDS.RENTAL,
+          unitAmount: '210.00',
+          quantityDays: 1,
+          totalAmount: '210.00',
+          taxAmount: '10.00',
+          billingStatus: 'INVOICED',
+        },
+        {
+          kind: CHARGE_KINDS.EXTENSION,
+          unitAmount: '210.00',
+          quantityDays: 1,
+          totalAmount: '210.00',
+          taxAmount: '10.00',
+          billingStatus: 'INVOICED',
+        },
+      ],
+      invoices: [
+        { id: 'inv-1', status: 'POSTED', totalAmount: '210.00', paidAmount: '210.00', creditedAmount: '0.00', outstandingAmount: '0.00' },
+        { id: 'inv-2', status: 'POSTED', totalAmount: '210.00', paidAmount: '0.00', creditedAmount: '0.00', outstandingAmount: '210.00' },
+      ],
+      creditNotes: [],
+      debitNotes: [],
+    })
+    assert.equal(summary.originalContractAmount, '200.00')
+    assert.equal(summary.extensionRentalCharges, '210.00')
+    assert.equal(summary.contractGrandTotal, '420.00')
+    assert.equal(summary.outstandingBalance, '210.00')
+  })
+
+  it('does not treat draft or unbilled amounts as posted receivables', () => {
+    const summary = buildContractFinancialSummary({
+      flags: exclusiveVat,
+      charges: [
+        {
+          kind: CHARGE_KINDS.RENTAL,
+          unitAmount: '200.00',
+          quantityDays: 1,
+          totalAmount: '200.00',
+          taxAmount: '10.00',
+          billingStatus: 'PENDING',
+        },
+      ],
+      invoices: [
+        {
+          id: 'inv-draft',
+          status: 'DRAFT',
+          totalAmount: '210.00',
+          paidAmount: '0.00',
+          creditedAmount: '0.00',
+          outstandingAmount: '210.00',
+        },
+      ],
+      creditNotes: [],
+      debitNotes: [],
+    })
+    assert.equal(summary.contractGrandTotal, '210.00')
+    assert.equal(summary.draftInvoiceTotals, '210.00')
+    assert.equal(summary.outstandingBalance, '0.00')
+  })
+
   it('counts posted notes and ignores drafts in posted totals', () => {
     const summary = buildContractFinancialSummary({
       flags: exclusiveVat,
@@ -394,5 +612,25 @@ describe('reconcileContractFinancials', () => {
     })
     assert.equal(report.invoicesMatchJournals, false)
     assert.equal(report.mismatches[0]?.code, 'invoice_journal_amount')
+  })
+
+  it('flags a rewritten original rental against the issued invoice line', () => {
+    assert.equal(
+      originalRentalWasRewritten(
+        [
+          {
+            id: 'rental-1',
+            kind: CHARGE_KINDS.RENTAL,
+            unitAmount: '100.00',
+            quantityDays: 4,
+            totalAmount: '400.00',
+            taxAmount: '20.00',
+          },
+        ],
+        exclusiveVat,
+        { chargeId: 'rental-1', taxableAmount: '200.00', taxAmount: '10.00', lineTotal: '210.00' },
+      ),
+      true,
+    )
   })
 })

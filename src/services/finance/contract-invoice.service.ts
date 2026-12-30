@@ -103,6 +103,41 @@ export function rentalChargeTax(
   }
 }
 
+/** Charge-side VAT uses the legal-entity tax engine when configuration is available. */
+export async function rentalChargeTaxForContract(
+  contract: ContractRecord,
+  rentalTotal: string,
+): Promise<{ taxRatePercent: string; taxAmount: string }> {
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  const flags = vatFlagsFromDetails(details)
+  if (!flags.addVat && !flags.amountContainsVat) {
+    return { taxRatePercent: '0.00', taxAmount: '0.00' }
+  }
+  try {
+    const { resolveApplicableTax } = await import('../tax/tax-engine.service.js')
+    const resolved = await resolveApplicableTax({
+      organizationId: contract.organizationId,
+      legalEntityId: contract.legalEntityId,
+      at: contract.startsAt,
+      vatApplicable: true,
+      pricingMode: flags.amountContainsVat ? 'INCLUSIVE' : 'EXCLUSIVE',
+      transactionType: 'CONTRACT_CHARGE',
+    })
+    if (flags.amountContainsVat) {
+      return {
+        taxRatePercent: resolved.taxRatePercent,
+        taxAmount: splitInclusive(rentalTotal, resolved.taxRatePercent).taxAmount,
+      }
+    }
+    return {
+      taxRatePercent: resolved.taxRatePercent,
+      taxAmount: percentOfMoney(rentalTotal, resolved.taxRatePercent),
+    }
+  } catch {
+    return rentalChargeTax(details, rentalTotal)
+  }
+}
+
 /**
  * Ensures a RENTAL charge exists from contract.details.dailyRate when missing
  * (B2C forms store rate in details; booking convert already inserts RENTAL).
@@ -112,7 +147,7 @@ export function rentalChargeTax(
 export async function ensureRentalCharge(contract: ContractRecord, actorUserId: string) {
   const priced = resolveRentalChargeAmounts(contract)
   if (!priced) return
-  const tax = rentalChargeTax((contract.details ?? {}) as Record<string, unknown>, priced.totalAmount)
+  const tax = await rentalChargeTaxForContract(contract, priced.totalAmount)
 
   const existing = await findChargeBySource(contract.id, CHARGE_KINDS.RENTAL, contract.id)
   if (existing) {
@@ -125,6 +160,27 @@ export async function ensureRentalCharge(contract: ContractRecord, actorUserId: 
           !row.supersededBy),
     )
     if (!current || current.supersededBy) return
+
+    // Issued original rental is immutable. Recalculating against the live
+    // contract window would absorb later extensions and double-count revenue.
+    const billingStatus = String(current.billingStatus ?? '').toUpperCase()
+    if (billingStatus === 'INVOICED' || billingStatus === 'CREDITED') return
+    const issuedLine = await findInvoiceLineBySource(
+      contract.organizationId,
+      INVOICE_LINE_SOURCES.CONTRACT_CHARGE,
+      existing.id,
+    )
+    if (issuedLine) return
+    const hasExtensionCharge = rows.some(
+      (row) => String(row.kind) === CHARGE_KINDS.EXTENSION && !row.supersededBy,
+    )
+    if (hasExtensionCharge) return
+    if (
+      contract.originalEndsAt &&
+      contract.endsAt.getTime() !== contract.originalEndsAt.getTime()
+    ) {
+      return
+    }
 
     const sameUnit = normalizeMoney(String(current.unitAmount ?? '0')) === priced.unitAmount
     const sameQty = Number(current.quantityDays) === priced.quantity
@@ -140,7 +196,7 @@ export async function ensureRentalCharge(contract: ContractRecord, actorUserId: 
       totalAmount: priced.totalAmount,
       rateType: priced.rateType,
       periodStart: contract.startsAt,
-      periodEnd: contract.endsAt,
+      periodEnd: contract.originalEndsAt ?? contract.endsAt,
       taxRatePercent: tax.taxRatePercent,
       taxAmount: tax.taxAmount,
     })
@@ -676,8 +732,10 @@ export async function repairMissingContractAddonInvoice(
     return
   }
 
-  const { syncContractProtectionCharges } = await import('../contracts/contract-charges.service.js')
-  await syncContractProtectionCharges(contract, ctx.userId)
+  const { resolveContractChargeTax, syncContractProtectionCharges } = await import(
+    '../contracts/contract-charges.service.js'
+  )
+  const synced = await syncContractProtectionCharges(contract, ctx.userId)
   await ensureRentalCharge(contract, ctx.userId)
 
   const page = await listInvoices({
@@ -692,6 +750,83 @@ export async function repairMissingContractAddonInvoice(
   if (live.length === 0) {
     await ensureInvoiceOnContractActivation(ctx, contract, meta)
     return
+  }
+
+  const taxPolicy = await resolveContractChargeTax(contract)
+  const primaryForVat = live[0]
+  const invoiceTax = normalizeMoney(String(primaryForVat?.taxAmount ?? '0'))
+  const shouldApplyVat = taxPolicy.ratePercent !== '0.00'
+  const vatMismatch = Boolean(
+    primaryForVat && (shouldApplyVat ? invoiceTax === '0.00' : invoiceTax !== '0.00'),
+  )
+  const unpaidPostedForVat =
+    primaryForVat?.status === DOC_STATUSES.POSTED &&
+    live.length === 1 &&
+    compareMoney(normalizeMoney(primaryForVat.outstandingAmount), normalizeMoney(primaryForVat.totalAmount)) === 0 &&
+    compareMoney(normalizeMoney(primaryForVat.paidAmount ?? '0.00'), '0.00') === 0
+
+  async function refreshVatDocuments(invoiceId?: string) {
+    try {
+      const { generateContractPdfDocument, generateInvoicePdfDocument } = await import(
+        '../pdf/operational-documents.service.js'
+      )
+      await generateContractPdfDocument(ctx, contract, meta, { reason: 'vat_repaired' })
+      if (!invoiceId) return
+      const invoice = await findInvoiceById(invoiceId)
+      if (invoice && invoice.status !== DOC_STATUSES.VOIDED) {
+        await generateInvoicePdfDocument(ctx, contract, invoice, meta, { reason: 'vat_repaired' })
+      }
+    } catch {
+      // Totals are repaired even if PDF regeneration fails.
+    }
+  }
+
+  if (
+    vatMismatch &&
+    primaryForVat?.status === DOC_STATUSES.DRAFT &&
+    hasPermission(ctx, PERMISSIONS.INVOICE_EDIT)
+  ) {
+    const draftCharges = (await listCharges(contract.id)).filter((row) => !row.supersededBy)
+    const chargeIds = draftCharges.map((row) => String(row._id))
+    if (chargeIds.length > 0) {
+      await rebuildDraftInvoiceFromCharges(ctx, primaryForVat.id, chargeIds, meta)
+      try {
+        const posted = await postInvoice(ctx, primaryForVat.id, meta, { trustOperationalCaller: true })
+        await refreshVatDocuments(posted.id)
+        return
+      } catch (error) {
+        await recordAuditEvent({
+          action: AUDIT_ACTIONS.INVOICE_POST,
+          entityType: AUDIT_ENTITY_TYPES.INVOICE,
+          entityId: primaryForVat.id,
+          actorUserId: ctx.userId,
+          organizationId: contract.organizationId,
+          branchId: contract.branchId,
+          metadata: {
+            autoPostFailed: true,
+            error: error instanceof Error ? error.message : 'post_failed',
+            contractId: contract.id,
+            reason: 'vat_repaired',
+          },
+          meta,
+        })
+      }
+    }
+  }
+
+  if (
+    vatMismatch &&
+    unpaidPostedForVat &&
+    hasPermission(ctx, PERMISSIONS.INVOICE_VOID) &&
+    hasPermission(ctx, PERMISSIONS.INVOICE_CREATE)
+  ) {
+    await voidInvoice(ctx, primaryForVat.id, 'Reissue invoice with the contract VAT', meta)
+    await deleteInvoiceLines(primaryForVat.id)
+    const reissued = await ensureInvoiceOnContractActivation(ctx, contract, meta)
+    await refreshVatDocuments(reissued.invoiceId)
+    if (reissued.invoiceId) return
+  } else if (synced.updated > 0) {
+    await refreshVatDocuments(primaryForVat?.id)
   }
 
   const charges = (await listCharges(contract.id)).filter((row) => !row.supersededBy)

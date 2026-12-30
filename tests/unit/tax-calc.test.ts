@@ -21,6 +21,26 @@ import {
 import { validateInternalEInvoice } from '../../src/services/einvoice/einvoice-validation.js'
 
 describe('tax exclusive / inclusive calculation', () => {
+  it('calculates AED 200 exclusive at configured 5% as AED 210', () => {
+    const line = calculateTaxLine({
+      description: 'Rental',
+      quantity: 1,
+      unitPrice: '200.00',
+      taxRatePercent: '5.00',
+      taxCode: 'STANDARD',
+      pricingMode: 'EXCLUSIVE',
+    })
+    assert.equal(line.taxableAmount, '200.00')
+    assert.equal(line.taxAmount, '10.00')
+    assert.equal(line.lineTotal, '210.00')
+  })
+
+  it('splits AED 210 VAT-inclusive into AED 200 net and AED 10 VAT', () => {
+    const split = splitInclusive('210.00', '5.00')
+    assert.equal(split.taxableAmount, '200.00')
+    assert.equal(split.taxAmount, '10.00')
+  })
+
   it('calculates exclusive VAT with half-up cents', () => {
     const line = calculateTaxLine({
       description: 'Rental',

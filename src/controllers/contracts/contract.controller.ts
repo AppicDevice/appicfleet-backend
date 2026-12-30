@@ -41,7 +41,12 @@ import {
 } from '../../services/contracts/contract.service.js'
 import { downloadAgreementHistoryPdf } from '../../services/contracts/contract-agreement-history.service.js'
 import { reconcileContractRentalInvoices } from '../../services/finance/rental-invoice-reconciliation.service.js'
-import { reconcileContractFinancialReport } from '../../services/contracts/contract-financial-summary.service.js'
+import {
+  listExtensionFinancialDiscrepancies,
+  listReplacementFinancialDiscrepancies,
+  reconcileContractFinancialReport,
+} from '../../services/contracts/contract-financial-summary.service.js'
+import { listContractTimezoneReview } from '../../services/contracts/contract-timezone-review.service.js'
 import {
   createContractDamage,
   downloadContractDamageImage,
@@ -273,6 +278,24 @@ export const getContractFinancialReconciliationHandler = asyncHandler(async (req
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
   const report = await reconcileContractFinancialReport(requireAccess(req), params.id)
   sendSuccess(res, 'Contract financial reconciliation loaded.', report)
+})
+
+export const listExtensionFinancialDiscrepanciesHandler = asyncHandler(async (req, res) => {
+  const organizationId = typeof req.query.organizationId === 'string' ? req.query.organizationId : undefined
+  const report = await listExtensionFinancialDiscrepancies(requireAccess(req), organizationId)
+  sendSuccess(res, 'Extension financial discrepancy report loaded.', report)
+})
+
+export const listReplacementFinancialDiscrepanciesHandler = asyncHandler(async (req, res) => {
+  const organizationId = typeof req.query.organizationId === 'string' ? req.query.organizationId : undefined
+  const report = await listReplacementFinancialDiscrepancies(requireAccess(req), organizationId)
+  sendSuccess(res, 'Replacement financial discrepancy report loaded.', report)
+})
+
+export const listContractTimezoneReviewHandler = asyncHandler(async (req, res) => {
+  const organizationId = typeof req.query.organizationId === 'string' ? req.query.organizationId : undefined
+  const report = await listContractTimezoneReview(requireAccess(req), { organizationId })
+  sendSuccess(res, 'Contract timezone review loaded.', report)
 })
 
 export const updateContractHandler = asyncHandler(async (req, res) => {

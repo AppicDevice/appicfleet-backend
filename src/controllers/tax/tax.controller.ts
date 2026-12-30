@@ -24,6 +24,7 @@ import {
   getVatReport,
   updateTaxConfiguration,
 } from '../../services/tax/tax-config.service.js'
+import { getTaxCodeMismatchReport } from '../../services/tax/tax-mismatch.service.js'
 import {
   createTaxPeriodRecord,
   listTaxPeriodDirectory,
@@ -122,6 +123,11 @@ export const updateTaxConfigHandler = asyncHandler(async (req, res) => {
 export const vatReportHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, { organizationId?: string; legalEntityId: string; taxPeriodId?: string }>>(req)
   sendSuccess(res, 'VAT report loaded.', await getVatReport(requireAccess(req), query))
+})
+
+export const taxMismatchReportHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, { organizationId?: string; legalEntityId: string }>>(req)
+  sendSuccess(res, 'Tax code mismatch report loaded.', await getTaxCodeMismatchReport(requireAccess(req), query))
 })
 
 export const listEInvoicesHandler = asyncHandler(async (req, res) => {

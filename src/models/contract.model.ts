@@ -45,6 +45,8 @@ const contractSchema = new Schema(
     currentVin: { type: String, trim: true, maxlength: 32 },
     startsAt: { type: Date, required: true },
     endsAt: { type: Date, required: true },
+    /** IANA timezone of the rental branch at the time the contract terms were agreed. */
+    timezone: { type: String, trim: true, maxlength: 64 },
     /** Set at activation. Extensions do not change it. */
     originalEndsAt: { type: Date },
     currency: { type: String, trim: true, uppercase: true, maxlength: 3 },
@@ -205,6 +207,10 @@ const extensionSchema = new Schema(
     contractId: { type: Schema.Types.ObjectId, ref: 'Contract', required: true },
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
     assignmentId: { type: Schema.Types.ObjectId, ref: 'VehicleAssignment', required: true },
+    /** Human reference unique per contract, e.g. EXT-01. */
+    extensionReference: { type: String, trim: true, maxlength: 24 },
+    previousEndsAt: { type: Date },
+    newEndsAt: { type: Date },
     startsAt: { type: Date, required: true },
     endsAt: { type: Date, required: true },
     currency: { type: String, required: true },
@@ -212,6 +218,16 @@ const extensionSchema = new Schema(
     quantityDays: { type: Number, required: true },
     totalAmount: { type: String, required: true },
     rateType: { type: String, required: true },
+    rentalPeriod: { type: String, trim: true, maxlength: 24 },
+    pricingPolicy: { type: String, trim: true, maxlength: 40 },
+    discountAmount: { type: String, trim: true, maxlength: 20, default: '0.00' },
+    netAmount: { type: String, trim: true, maxlength: 20 },
+    vatCode: { type: String, trim: true, uppercase: true, maxlength: 32 },
+    taxRatePercent: { type: String, trim: true, maxlength: 12 },
+    vatAmount: { type: String, trim: true, maxlength: 20 },
+    grossAmount: { type: String, trim: true, maxlength: 20 },
+    invoiceId: { type: Schema.Types.ObjectId, ref: 'Invoice' },
+    financialEventId: { type: String, trim: true, maxlength: 64 },
     idempotencyKey: { type: String, trim: true, maxlength: 80 },
     /** D037 — stored consent; invoice alone must never create this row. */
     renewalConsent: { type: Boolean, required: true, default: true },
@@ -225,6 +241,11 @@ extensionSchema.index(
   { contractId: 1, idempotencyKey: 1 },
   { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } },
 )
+extensionSchema.index(
+  { contractId: 1, extensionReference: 1 },
+  { unique: true, partialFilterExpression: { extensionReference: { $type: 'string' } } },
+)
+extensionSchema.index({ organizationId: 1, createdAt: 1 })
 
 const replacementSchema = new Schema(
   {
@@ -267,6 +288,9 @@ const replacementSchema = new Schema(
     billingMethod: { type: String, maxlength: 40 },
     /** Authoritative allocation snapshot (days, amounts, delta, vat). */
     billingSnapshot: { type: Schema.Types.Mixed },
+    invoiceId: { type: Schema.Types.ObjectId, ref: 'Invoice' },
+    creditNoteId: { type: Schema.Types.ObjectId, ref: 'CreditNote' },
+    financialEventId: { type: String, trim: true, maxlength: 64 },
     expectedReturnAt: { type: Date },
     previousVehicleStatus: { type: String, maxlength: 32 },
     idempotencyKey: { type: String, trim: true, maxlength: 80 },

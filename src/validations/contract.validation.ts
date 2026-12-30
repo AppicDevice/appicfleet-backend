@@ -507,6 +507,7 @@ const contractAssistantDraftSchema = z.object({
   vehicleVerified: z.boolean().optional(),
   startsAt: z.string().trim().min(1).max(40).optional(),
   endsAt: z.string().trim().min(1).max(40).optional(),
+  timezone: z.string().trim().min(1).max(80).optional(),
   dailyRate: optionalText(20),
   rentalPeriod: z.enum(['daily', 'weekly', 'monthly', 'yearly', 'custom']).optional(),
   vatMode: z.enum(['none', 'add', 'included']).optional(),
@@ -566,6 +567,8 @@ const contractAssistantDraftSchema = z.object({
   depositMethod: optionalText(40),
   depositAmount: optionalText(20),
   paymentConfirmed: z.boolean().optional(),
+  staffDriverEmployeeId: optionalDraftObjectId,
+  staffDriverName: optionalText(200),
 })
 
 export const contractAssistantTurnBodySchema = z.object({
@@ -589,7 +592,7 @@ export const contractAssistantCreateBodySchema = z.object({
   signerName: optionalText(200),
   action: z.enum(['draft', 'review']).optional(),
   draft: contractAssistantDraftSchema,
-  createKey: z.string().trim().min(8).max(80).optional(),
+  createKey: z.string().trim().min(8).max(80),
 })
 
 export const abortContractCreateBodySchema = z

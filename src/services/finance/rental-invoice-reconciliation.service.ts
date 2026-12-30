@@ -62,7 +62,8 @@ export async function reconcileContractRentalInvoices(
 
 export async function buildReconciliation(contract: ContractRecord): Promise<RentalInvoiceReconciliation> {
   const details = (contract.details ?? {}) as Record<string, unknown>
-  const expected = calculateContractRental(details, contract.startsAt, contract.endsAt, '0.00')
+  const originalEndsAt = contract.originalEndsAt ?? contract.endsAt
+  const expected = calculateContractRental(details, contract.startsAt, originalEndsAt, '0.00')
   const charges = await listCharges(contract.id)
   const rentalCharge = charges.find(
     (row) => String(row.kind) === CHARGE_KINDS.RENTAL && !row.supersededBy,

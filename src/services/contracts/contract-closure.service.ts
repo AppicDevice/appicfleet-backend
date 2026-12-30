@@ -29,6 +29,8 @@ import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/au
 import { assertPermission } from '../authorization/authorization.service.js'
 import { selectBillableCharges } from './contract-rules.js'
 import { loadAccessibleContract } from './contract-access.js'
+import { runFinancialOperation } from '../finance/financial-operation.service.js'
+import { FINANCIAL_OPERATION_TYPES } from '../finance/financial-operation-rules.js'
 
 export type ClosureResource = {
   operationalStatus: string
@@ -282,6 +284,30 @@ export async function updateContractClosure(
 export async function issueFinalStatement(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
   const contract = await loadAccessibleContract(ctx, id)
+  return runFinancialOperation({
+    ctx,
+    meta,
+    organizationId: contract.organizationId,
+    legalEntityId: contract.legalEntityId,
+    branchId: contract.branchId,
+    operationType: FINANCIAL_OPERATION_TYPES.CONTRACT_CLOSE,
+    sourceId: contract.id,
+    payload: { id: contract.id },
+    recover: async () => {
+      const existing = await findIssuedFinalStatement(contract.id)
+      return existing ? toSettlementResource(existing) : null
+    },
+    execute: () => executeIssueFinalStatement(ctx, id, meta),
+    resultOf: (value) => ({
+      documentId: value.id,
+      documentNumber: value.statementNumber,
+      documentStatus: 'issued',
+    }),
+  })
+}
+
+async function executeIssueFinalStatement(ctx: AccessContext, id: string, meta: RequestMeta) {
+  const contract = await loadAccessibleContract(ctx, id)
   const existing = await findIssuedFinalStatement(contract.id)
   if (existing) return toSettlementResource(existing)
 
@@ -298,6 +324,19 @@ export async function issueFinalStatement(ctx: AccessContext, id: string, meta: 
   }
 
   const charges = await listCharges(contract.id)
+  let issuedOriginal: { chargeId: string; taxableAmount: string } | null = null
+  try {
+    const { loadContractFinancials } = await import('./contract-financial-summary.service.js')
+    const financials = await loadContractFinancials(contract)
+    issuedOriginal = financials.issuedOriginalRental
+      ? {
+          chargeId: financials.issuedOriginalRental.chargeId,
+          taxableAmount: financials.issuedOriginalRental.taxableAmount,
+        }
+      : null
+  } catch {
+    issuedOriginal = null
+  }
   const mapped = charges.map((row) => {
     const doc = row as {
       _id: { toString(): string }
@@ -306,12 +345,16 @@ export async function issueFinalStatement(ctx: AccessContext, id: string, meta: 
       supersededBy?: string
       totalAmount: string
     }
+    const id = String(doc._id)
     return {
-      id: String(doc._id),
+      id,
       kind: String(doc.kind),
       sourceId: String(doc.sourceId),
       supersededBy: doc.supersededBy ? String(doc.supersededBy) : undefined,
-      totalAmount: String(doc.totalAmount),
+      totalAmount:
+        issuedOriginal && id === issuedOriginal.chargeId
+          ? issuedOriginal.taxableAmount
+          : String(doc.totalAmount),
     }
   })
   const billableIds = new Set(selectBillableCharges(mapped).map((row) => row.id))

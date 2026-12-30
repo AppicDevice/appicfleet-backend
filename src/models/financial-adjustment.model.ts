@@ -258,11 +258,16 @@ const customerCreditMovementSchema = new Schema(
     adjustmentId: { type: Schema.Types.ObjectId, ref: 'FinancialAdjustment' },
     invoiceId: { type: Schema.Types.ObjectId, ref: 'Invoice' },
     refundId: { type: Schema.Types.ObjectId },
+    sourceId: { type: String, trim: true, maxlength: 64 },
     actorUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'customer_credit_movements' },
 )
 customerCreditMovementSchema.index({ organizationId: 1, customerId: 1, createdAt: -1 })
+customerCreditMovementSchema.index(
+  { organizationId: 1, kind: 1, sourceId: 1 },
+  { unique: true, partialFilterExpression: { sourceId: { $type: 'string' } } },
+)
 
 const supplierAdjustmentSchema = new Schema(
   {

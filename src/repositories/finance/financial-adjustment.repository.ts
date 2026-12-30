@@ -433,7 +433,30 @@ export async function applyCustomerCreditDelta(input: {
   adjustmentId?: string
   invoiceId?: string
   refundId?: string
+  sourceId?: string
 }) {
+  if (input.sourceId) {
+    try {
+      await CustomerCreditMovement.create({
+        organizationId: oid(input.organizationId),
+        customerId: oid(input.customerId),
+        legalEntityId: oid(input.legalEntityId),
+        currency: input.currency,
+        kind: input.kind,
+        amount: input.delta,
+        adjustmentId: oid(input.adjustmentId),
+        invoiceId: oid(input.invoiceId),
+        refundId: oid(input.refundId),
+        sourceId: input.sourceId,
+        actorUserId: oid(input.actorUserId),
+      })
+    } catch (error) {
+      if (error && typeof error === 'object' && (error as { code?: number }).code === 11000) {
+        return getCustomerCreditBalance(input).then((row) => row.availableAmount)
+      }
+      throw error
+    }
+  }
   const current = await getCustomerCreditBalance(input)
   const next =
     compareMoney(input.delta, '0.00') >= 0
@@ -455,18 +478,20 @@ export async function applyCustomerCreditDelta(input: {
     },
     { upsert: true },
   )
-  await CustomerCreditMovement.create({
-    organizationId: oid(input.organizationId),
-    customerId: oid(input.customerId),
-    legalEntityId: oid(input.legalEntityId),
-    currency: input.currency,
-    kind: input.kind,
-    amount: input.delta,
-    adjustmentId: oid(input.adjustmentId),
-    invoiceId: oid(input.invoiceId),
-    refundId: oid(input.refundId),
-    actorUserId: oid(input.actorUserId),
-  })
+  if (!input.sourceId) {
+    await CustomerCreditMovement.create({
+      organizationId: oid(input.organizationId),
+      customerId: oid(input.customerId),
+      legalEntityId: oid(input.legalEntityId),
+      currency: input.currency,
+      kind: input.kind,
+      amount: input.delta,
+      adjustmentId: oid(input.adjustmentId),
+      invoiceId: oid(input.invoiceId),
+      refundId: oid(input.refundId),
+      actorUserId: oid(input.actorUserId),
+    })
+  }
   return next
 }
 

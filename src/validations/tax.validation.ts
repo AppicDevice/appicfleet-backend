@@ -122,6 +122,11 @@ export const vatReportQuerySchema = z.object({
   taxPeriodId: objectIdSchema.optional(),
 })
 
+export const taxMismatchQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  legalEntityId: objectIdSchema,
+})
+
 export const listEInvoicesQuerySchema = paginationQuerySchema.extend({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema.optional(),

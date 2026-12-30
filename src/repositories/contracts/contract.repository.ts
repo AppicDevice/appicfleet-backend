@@ -77,6 +77,7 @@ export type ContractRecord = {
   currentVin?: string
   startsAt: Date
   endsAt: Date
+  timezone?: string
   originalEndsAt?: Date
   currency?: string
   driverName?: string
@@ -146,6 +147,7 @@ type Persistable = {
   currentVin?: string
   startsAt: Date
   endsAt: Date
+  timezone?: string
   originalEndsAt?: Date
   currency?: string
   driverName?: string
@@ -234,6 +236,7 @@ function toContract(doc: Persistable): ContractRecord {
     currentVin: doc.currentVin,
     startsAt: doc.startsAt,
     endsAt: doc.endsAt,
+    timezone: doc.timezone,
     originalEndsAt: doc.originalEndsAt,
     currency: doc.currency,
     driverName: doc.driverName,
@@ -300,6 +303,7 @@ export async function insertContract(input: {
   currentVin?: string
   startsAt: Date
   endsAt: Date
+  timezone?: string
   currency?: string
   driverName?: string
   authorizedContactName?: string
@@ -899,6 +903,19 @@ export async function insertExtension(input: {
   renewalConsentBy: string
   createdBy: string
   idempotencyKey?: string
+  extensionReference?: string
+  previousEndsAt?: Date
+  newEndsAt?: Date
+  rentalPeriod?: string
+  pricingPolicy?: string
+  discountAmount?: string
+  netAmount?: string
+  vatCode?: string
+  taxRatePercent?: string
+  vatAmount?: string
+  grossAmount?: string
+  invoiceId?: string
+  financialEventId?: string
 }) {
   return ContractExtension.create({
     contractId: toObjectId(input.contractId),
@@ -915,7 +932,45 @@ export async function insertExtension(input: {
     renewalConsentBy: toObjectId(input.renewalConsentBy),
     createdBy: toObjectId(input.createdBy),
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+    ...(input.extensionReference ? { extensionReference: input.extensionReference } : {}),
+    ...(input.previousEndsAt ? { previousEndsAt: input.previousEndsAt } : {}),
+    ...(input.newEndsAt ? { newEndsAt: input.newEndsAt } : {}),
+    ...(input.rentalPeriod ? { rentalPeriod: input.rentalPeriod } : {}),
+    ...(input.pricingPolicy ? { pricingPolicy: input.pricingPolicy } : {}),
+    ...(input.discountAmount ? { discountAmount: input.discountAmount } : {}),
+    ...(input.netAmount ? { netAmount: input.netAmount } : {}),
+    ...(input.vatCode ? { vatCode: input.vatCode } : {}),
+    ...(input.taxRatePercent ? { taxRatePercent: input.taxRatePercent } : {}),
+    ...(input.vatAmount ? { vatAmount: input.vatAmount } : {}),
+    ...(input.grossAmount ? { grossAmount: input.grossAmount } : {}),
+    ...(input.invoiceId ? { invoiceId: toObjectId(input.invoiceId) } : {}),
+    ...(input.financialEventId ? { financialEventId: input.financialEventId } : {}),
   })
+}
+
+export async function updateExtensionFinanceLinks(
+  extensionId: string,
+  patch: { invoiceId?: string; financialEventId?: string },
+) {
+  const id = toObjectId(extensionId)
+  if (!id) return null
+  return ContractExtension.findOneAndUpdate(
+    { _id: id },
+    {
+      $set: {
+        ...(patch.invoiceId ? { invoiceId: toObjectId(patch.invoiceId) } : {}),
+        ...(patch.financialEventId ? { financialEventId: patch.financialEventId } : {}),
+      },
+    },
+    { new: true },
+  ).lean()
+}
+
+export async function listExtensionContractIds(organizationId: string): Promise<string[]> {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return []
+  const ids = await ContractExtension.distinct('contractId', { organizationId: orgId })
+  return ids.map((id) => String(id))
 }
 
 export async function findExtensionByIdempotency(contractId: string, idempotencyKey: string) {
@@ -1037,6 +1092,64 @@ export async function listReplacements(contractId: string) {
   const id = toObjectId(contractId)
   if (!id) return []
   return ContractReplacement.find({ contractId: id }).sort({ occurredAt: 1 }).lean()
+}
+
+export async function listReplacementContractIds(organizationId: string): Promise<string[]> {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return []
+  const ids = await ContractReplacement.distinct('contractId', { organizationId: orgId })
+  return ids.map((id) => String(id))
+}
+
+export async function updateReplacementBillingSnapshot(
+  replacementId: string,
+  billingSnapshot: Record<string, unknown>,
+) {
+  const id = toObjectId(replacementId)
+  if (!id) return null
+  return ContractReplacement.findOneAndUpdate(
+    { _id: id },
+    { $set: { billingSnapshot } },
+    { new: true },
+  ).lean()
+}
+
+export async function updateChargeTaxAmounts(
+  chargeId: string,
+  input: { taxRatePercent: string; taxAmount: string; totalAmount: string },
+) {
+  const id = toObjectId(chargeId)
+  if (!id) return null
+  return ContractCharge.findOneAndUpdate(
+    { _id: id, supersededBy: { $exists: false } },
+    {
+      $set: {
+        taxRatePercent: input.taxRatePercent,
+        taxAmount: input.taxAmount,
+        totalAmount: input.totalAmount,
+      },
+    },
+    { new: true },
+  ).lean()
+}
+
+export async function updatePendingChargeAmounts(
+  chargeId: string,
+  input: { unitAmount: string; totalAmount: string; taxAmount?: string },
+) {
+  const id = toObjectId(chargeId)
+  if (!id) return null
+  return ContractCharge.findOneAndUpdate(
+    { _id: id, billingStatus: 'PENDING', supersededBy: { $exists: false } },
+    {
+      $set: {
+        unitAmount: input.unitAmount,
+        totalAmount: input.totalAmount,
+        ...(input.taxAmount != null ? { taxAmount: input.taxAmount } : {}),
+      },
+    },
+    { new: true },
+  ).lean()
 }
 
 export async function setReplacementHoldAssignment(input: {

@@ -1,4 +1,6 @@
-import { TAX_PRICING_MODES, TAX_SOURCE_TYPES, TAX_TREATMENTS } from '../../constants/tax.js'
+import { TAX_PRICING_MODES, TAX_SOURCE_TYPES } from '../../constants/tax.js'
+import { invalidField } from '../../utils/httpErrors.js'
+import { issuedSnapshotFromLine } from './tax-engine-rules.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   findOpenTaxPeriodForDate,
@@ -60,6 +62,12 @@ export async function recordTaxSnapshots(input: {
   const period = await findOpenTaxPeriodForDate(input.organizationId, input.legalEntityId, input.transactionDate)
   const byCode = new Map<string, SnapshotLine>()
   for (const line of input.lines) {
+    if (!line.taxCode?.trim() || !line.taxTreatment?.trim()) {
+      throw invalidField(
+        'taxCode',
+        'Tax classification is missing. A tax transaction cannot be recorded without the issued tax code and treatment.',
+      )
+    }
     const key = `${line.taxCode}|${line.taxRatePercent}|${line.taxTreatment}`
     const current = byCode.get(key)
     if (!current) {
@@ -90,7 +98,7 @@ export async function recordTaxSnapshots(input: {
       taxCodeId: line.taxCodeId,
       taxCode: line.taxCode.toUpperCase(),
       taxRatePercent: line.taxRatePercent,
-      taxTreatment: (line.taxTreatment || TAX_TREATMENTS.STANDARD_RATED).toUpperCase(),
+      taxTreatment: line.taxTreatment.toUpperCase(),
       taxableAmount: line.taxableAmount,
       taxAmount: line.taxAmount,
       grossAmount: line.grossAmount,
@@ -152,15 +160,36 @@ export async function recordInvoiceTaxSnapshots(invoice: {
     transactionDate: invoice.documentDate,
     currency: invoice.currency,
     actorUserId: invoice.actorUserId,
-    lines: invoice.lines.map((line) => ({
-      taxCode: line.taxCode || 'STANDARD',
-      taxCodeId: line.taxCodeId,
-      taxRatePercent: line.taxRatePercent,
-      taxTreatment: line.taxTreatment || TAX_TREATMENTS.STANDARD_RATED,
-      taxableAmount: line.taxableAmount,
-      taxAmount: line.taxAmount,
-      grossAmount: line.lineTotal,
-      pricingMode: line.pricingMode,
-    })),
+    lines: invoice.lines.map((line) => {
+      try {
+        const snapshot = issuedSnapshotFromLine({
+          taxCode: line.taxCode,
+          taxCodeId: line.taxCodeId,
+          taxTreatment: line.taxTreatment,
+          taxRatePercent: line.taxRatePercent,
+          pricingMode: line.pricingMode,
+          taxableAmount: line.taxableAmount,
+          taxAmount: line.taxAmount,
+          lineTotal: line.lineTotal,
+        })
+        return {
+          taxCode: snapshot.taxCode,
+          taxCodeId: snapshot.taxCodeId,
+          taxRatePercent: snapshot.taxRatePercent,
+          taxTreatment: snapshot.taxTreatment,
+          taxableAmount: snapshot.taxableAmount,
+          taxAmount: snapshot.taxAmount,
+          grossAmount: snapshot.grossAmount,
+          pricingMode: snapshot.pricingMode,
+        }
+      } catch (error) {
+        throw invalidField(
+          'taxCode',
+          error instanceof Error
+            ? error.message
+            : 'Tax classification is missing. The tax register cannot default a missing code to STANDARD.',
+        )
+      }
+    }),
   })
 }

@@ -147,6 +147,17 @@ export async function listTaxTransactions(filter: Record<string, unknown>, skip:
   return { items: items.map(mapDoc), total }
 }
 
+export async function listTaxTransactionsBySource(organizationId: string, sourceType: string, sourceId: string) {
+  const rows = await TaxTransaction.find({
+    organizationId,
+    sourceType: sourceType.toUpperCase(),
+    sourceId,
+  })
+    .sort({ createdAt: 1 })
+    .lean()
+  return rows.map(mapDoc)
+}
+
 export async function aggregateTaxReport(organizationId: string, legalEntityId: string, taxPeriodId?: string) {
   const match: Record<string, unknown> = { organizationId: new Types.ObjectId(organizationId), legalEntityId: new Types.ObjectId(legalEntityId) }
   if (taxPeriodId) match.taxPeriodId = new Types.ObjectId(taxPeriodId)

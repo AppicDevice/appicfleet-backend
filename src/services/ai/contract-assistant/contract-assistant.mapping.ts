@@ -76,7 +76,11 @@ export type AssistantCustomerRecord = {
   individual?: { nationality?: string; dateOfBirth?: Date | string } | null
   identityDocumentType?: string
   identityNumber?: string
+  identityIssuedOn?: Date | string
+  identityExpiresOn?: Date | string
   licenseNumber?: string
+  licenseIssuedOn?: Date | string
+  licenseExpiresOn?: Date | string
 }
 
 /** Copy structured customer-record fields onto the assistant draft. Never use CUS- as a phone. */
@@ -101,6 +105,10 @@ export function applyCustomerRecordToDraft(
   }
   if (customer.identityNumber && !next.identityNumber) next.identityNumber = customer.identityNumber
   if (customer.licenseNumber && !next.licenseNumber) next.licenseNumber = customer.licenseNumber
+  if (customer.identityIssuedOn && !next.identityIssuedOn) next.identityIssuedOn = String(customer.identityIssuedOn).slice(0, 10)
+  if (customer.identityExpiresOn && !next.identityExpiresOn) next.identityExpiresOn = String(customer.identityExpiresOn).slice(0, 10)
+  if (customer.licenseIssuedOn && !next.licenseIssuedOn) next.licenseIssuedOn = String(customer.licenseIssuedOn).slice(0, 10)
+  if (customer.licenseExpiresOn && !next.licenseExpiresOn) next.licenseExpiresOn = String(customer.licenseExpiresOn).slice(0, 10)
   if (customer.identityDocumentType) {
     const key = customer.identityDocumentType.toUpperCase()
     if (key.includes('PASSPORT')) next.identityDocumentType = 'passport'
@@ -133,6 +141,11 @@ const PRESERVED_FACT_KEYS: Array<keyof ContractAssistantDraft> = [
   'driverName',
   'driverPhone',
   'hirerActingAsDriver',
+  'identityNumber',
+  'licenseNumber',
+  'staffDriverEmployeeId',
+  'staffDriverName',
+  'timezone',
   'advanceMethod',
   'advanceType',
   'advanceAmount',
@@ -383,6 +396,9 @@ export function missingFieldsOf(draft: ContractAssistantDraft): string[] {
     Boolean(sanitizeCustomerPhone(draft.customerPhone)) &&
     (!isCorporateContract(draft.type) || Boolean(draft.companyName?.trim() || draft.customerName?.trim()))
   if (!existingReady && !newReady) missing.push('customer')
+  if ((existingReady || newReady) && !isCorporateContract(draft.type) && !draft.identityNumber?.trim()) {
+    missing.push('identity')
+  }
 
   if (draft.type === 'borrow' && draft.createNewVehicle) {
     missing.push('vehicle')
@@ -393,6 +409,7 @@ export function missingFieldsOf(draft: ContractAssistantDraft): string[] {
   }
 
   if (draft.driverConfirmed !== true || !draft.driverName?.trim()) missing.push('driver')
+  if (draft.driverConfirmed === true && !draft.licenseNumber?.trim()) missing.push('license')
   if (!draft.startsAt || !isValidAssistantInstant(draft.startsAt)) missing.push('startsAt')
   if (!draft.endsAt || !isValidAssistantInstant(draft.endsAt)) missing.push('endsAt')
   if (
@@ -412,6 +429,9 @@ export function missingFieldsOf(draft: ContractAssistantDraft): string[] {
 
   if (draft.wantAddons === undefined || !draft.addonsConfirmed) missing.push('addons')
   if (draft.paymentConfirmed !== true) missing.push('payment')
+  if (draft.selectedAddons?.some((row) => row.code.trim().toUpperCase() === 'DELIVER') && !draft.staffDriverEmployeeId) {
+    missing.push('deliveryDriver')
+  }
   return missing
 }
 
@@ -455,6 +475,22 @@ export function applyUserDocumentEdits(
     next.licenseNumber = licenseMatch[1]
     next.ocrConfirmed = true
   }
+  return next
+}
+
+export function applyStaffDriverConversation(
+  draft: ContractAssistantDraft,
+  userText: string,
+): ContractAssistantDraft {
+  const next = { ...draft }
+  const selected = userText.match(/\b(?:use|select|choose|اختر)\s+(?:delivery\s+)?driver\s+(.+)$/i)
+    ?? userText.match(/^driver\s+(.+)$/i)
+  if (!selected?.[1]) return next
+  const parts = selected[1].split(' · ').map((part) => part.trim()).filter(Boolean)
+  const id = parts.find((part) => /^[a-f\d]{24}$/i.test(part))
+  const name = parts.find((part) => !/^[a-f\d]{24}$/i.test(part))
+  if (id) next.staffDriverEmployeeId = id
+  if (name) next.staffDriverName = name
   return next
 }
 
@@ -639,6 +675,11 @@ export function buildContractDetails(
   if (draft.depositMethod) details.depositMethod = draft.depositMethod
   if (draft.depositAmount) details.depositAmount = coerceMoney(draft.depositAmount) ?? draft.depositAmount
   if (draft.vehiclePlate) details.plateNumber = draft.vehiclePlate
+  if (draft.staffDriverEmployeeId) {
+    details.staffDriver = draft.staffDriverEmployeeId
+    details.staffDriverEmployeeId = draft.staffDriverEmployeeId
+    if (draft.staffDriverName) details.staffDriverName = draft.staffDriverName
+  }
 
   const customAddons: Record<
     string,
@@ -856,6 +897,17 @@ const NON_SEARCH_PHRASES = new Set([
   'umm al quwain',
   'add new customer',
   'confirm customer',
+  'show customers',
+  'list customers',
+  'search customers',
+  'hirer is the driver',
+  'different driver',
+  'no discount',
+  'no add-ons',
+  'confirm add-ons',
+  'إضافة عميل جديد',
+  'تأكيد العميل',
+  'عرض العملاء',
 ])
 
 const PLATE_STOP_WORDS = new Set([
@@ -976,6 +1028,7 @@ function collectRentalPoints(textValue: string): ParsedRentalPoint[] {
     String.raw`\b(${RENTAL_MONTH_PATTERN})\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s*(\d{4})?${time}`,
     'gi',
   )
+  const isoPoint = /\b(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::\d{2})?)?\b/g
   for (const match of textValue.matchAll(dayFirst)) {
     const month = RENTAL_MONTHS[match[2]!.toLowerCase()]
     if (month == null) continue
@@ -999,6 +1052,21 @@ function collectRentalPoints(textValue: string): ParsedRentalPoint[] {
       month,
       day: Number.parseInt(match[2]!, 10),
       year: match[3] ? Number.parseInt(match[3], 10) : undefined,
+      ...clock,
+    })
+  }
+  for (const match of textValue.matchAll(isoPoint)) {
+    const index = match.index ?? 0
+    if (points.some((point) => Math.abs(point.index - index) < 3)) continue
+    const month = Number.parseInt(match[2]!, 10) - 1
+    const day = Number.parseInt(match[3]!, 10)
+    if (month < 0 || month > 11 || day < 1 || day > 31) continue
+    const clock = parseRentalClock(match[4], match[5], undefined)
+    points.push({
+      index,
+      year: Number.parseInt(match[1]!, 10),
+      month,
+      day,
       ...clock,
     })
   }
@@ -1026,19 +1094,47 @@ export function parseNaturalRentalWindow(
   }
 }
 
+export function rentalWindowIsComplete(startsAt?: string, endsAt?: string): boolean {
+  return (
+    isValidAssistantInstant(startsAt) &&
+    isValidAssistantInstant(endsAt) &&
+    new Date(endsAt!) > new Date(startsAt!)
+  )
+}
+
+/** Keep a confirmed pickup/return window unless this reply supplies a new complete window. */
+export function keepConfirmedRentalWindow(
+  prior: ContractAssistantDraft,
+  next: ContractAssistantDraft,
+  latestUserText: string,
+  now: Date,
+  timeZone: string,
+): ContractAssistantDraft {
+  const parsed = parseNaturalRentalWindow(latestUserText, now, timeZone)
+  if (parsed.startsAt && parsed.endsAt && rentalWindowIsComplete(parsed.startsAt, parsed.endsAt)) {
+    return { ...next, startsAt: parsed.startsAt, endsAt: parsed.endsAt }
+  }
+  if (rentalWindowIsComplete(next.startsAt, next.endsAt)) return next
+  if (rentalWindowIsComplete(prior.startsAt, prior.endsAt)) {
+    return { ...next, startsAt: prior.startsAt, endsAt: prior.endsAt }
+  }
+  return next
+}
+
 export function customerSearchTerm(
   draft: ContractAssistantDraft,
   latestUserText: string,
 ): string | undefined {
+  const query = latestUserText.trim()
+  const reference = query.toUpperCase().match(/\bCUS-\d+\b/)?.[0]
+  if (reference) return reference
+  if (query.length >= 2 && !NON_SEARCH_PHRASES.has(query.toLowerCase()) && !/^use customer\b/i.test(query) && !/^استخدم العميل\b/.test(query)) {
+    return query
+  }
   const fromDraft =
     text(draft.customerNumber) ||
     sanitizeCustomerPhone(draft.customerPhone) ||
     text(draft.customerName) ||
     text(draft.companyName)
-  if (fromDraft) return fromDraft
-  const query = latestUserText.trim()
-  if (query.length < 2) return undefined
-  if (NON_SEARCH_PHRASES.has(query.toLowerCase())) return undefined
-  if (/^use customer\b/i.test(query) || /^استخدم العميل\b/.test(query)) return undefined
-  return query
+  return fromDraft
 }

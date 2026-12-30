@@ -35,4 +35,5 @@ export type RequestMeta = {
   correlationId?: string
   ip?: string
   userAgent?: string
+  idempotencyKey?: string
 }

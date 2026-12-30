@@ -18,6 +18,7 @@ import {
 const DEFAULT_VAT_RATE = '5.00'
 
 export type FinancialChargeInput = {
+  id?: string
   kind: string
   sourceId?: string
   supersededBy?: string
@@ -26,6 +27,14 @@ export type FinancialChargeInput = {
   totalAmount?: unknown
   taxAmount?: unknown
   billingStatus?: unknown
+}
+
+/** Posted original invoice line for the primary RENTAL charge. */
+export type IssuedOriginalRental = {
+  chargeId: string
+  taxableAmount: string
+  taxAmount: string
+  lineTotal: string
 }
 
 export type FinancialInvoiceInput = {
@@ -99,6 +108,8 @@ export type ContractFinancialMismatch = {
     | 'journal_unbalanced'
     | 'missing_journal'
     | 'note_journal_unbalanced'
+    | 'original_rental_rewritten'
+    | 'contract_total_vs_posted'
   documentId?: string
   documentNumber?: string
   expected: string
@@ -224,21 +235,97 @@ function isActiveCharge(charge: FinancialChargeInput): boolean {
   return !charge.supersededBy
 }
 
+function issuedOriginalAmounts(issued: IssuedOriginalRental): ChargeMoney {
+  return {
+    net: moneyOf(issued.taxableAmount),
+    vat: moneyOf(issued.taxAmount),
+    gross: moneyOf(issued.lineTotal),
+  }
+}
+
+function isOriginalRentalCharge(charge: FinancialChargeInput, issued?: IssuedOriginalRental | null): boolean {
+  if (kindOf(charge.kind) !== CHARGE_KINDS.RENTAL || !isActiveCharge(charge)) return false
+  if (!issued?.chargeId) return true
+  return !charge.id || charge.id === issued.chargeId
+}
+
+function amountsForCharge(
+  charge: FinancialChargeInput,
+  flags: ContractVatFlags,
+  issued?: IssuedOriginalRental | null,
+): ChargeMoney {
+  if (issued && isOriginalRentalCharge(charge, issued)) return issuedOriginalAmounts(issued)
+  return chargeAmountsFromStoredCharge(charge, flags)
+}
+
+function sumCanonicalCharges(
+  charges: readonly FinancialChargeInput[],
+  flags: ContractVatFlags,
+  predicate: (charge: FinancialChargeInput) => boolean,
+  issued?: IssuedOriginalRental | null,
+): ChargeMoney {
+  return charges.filter(predicate).reduce<ChargeMoney>(
+    (sum, charge) => {
+      const amounts = amountsForCharge(charge, flags, issued)
+      return {
+        net: addMoney(sum.net, amounts.net),
+        vat: addMoney(sum.vat, amounts.vat),
+        gross: addMoney(sum.gross, amounts.gross),
+      }
+    },
+    { net: '0.00', vat: '0.00', gross: '0.00' },
+  )
+}
+
+/** Restore original rental amounts from the issued invoice line when the stored charge was rewritten. */
+export function canonicalizeOriginalRentalCharges(
+  charges: readonly FinancialChargeInput[],
+  issued?: IssuedOriginalRental | null,
+): FinancialChargeInput[] {
+  if (!issued) return charges.map((charge) => ({ ...charge }))
+  return charges.map((charge) => {
+    if (!isOriginalRentalCharge(charge, issued)) return { ...charge }
+    return {
+      ...charge,
+      quantityDays: 1,
+      unitAmount: issued.taxableAmount,
+      totalAmount: issued.taxableAmount,
+      taxAmount: issued.taxAmount,
+    }
+  })
+}
+
+export function originalRentalWasRewritten(
+  charges: readonly FinancialChargeInput[],
+  flags: ContractVatFlags,
+  issued?: IssuedOriginalRental | null,
+): boolean {
+  if (!issued) return false
+  const original = charges.find((charge) => isOriginalRentalCharge(charge, issued))
+  if (!original) return false
+  const stored = chargeAmountsFromStoredCharge(original, flags)
+  return compareMoney(stored.gross, moneyOf(issued.lineTotal)) !== 0
+}
+
 export function buildContractFinancialSummary(input: {
   charges: readonly FinancialChargeInput[]
   invoices: readonly FinancialInvoiceInput[]
   creditNotes: readonly FinancialNoteInput[]
   debitNotes: readonly FinancialNoteInput[]
   flags?: ContractVatFlags
+  issuedOriginalRental?: IssuedOriginalRental | null
 }): ContractFinancialSummary {
   const flags = input.flags ?? { addVat: false, amountContainsVat: false }
-  const charges = input.charges
-  const originalRental = charges.find((charge) => kindOf(charge.kind) === CHARGE_KINDS.RENTAL)
-  const originalAmounts = originalRental
-    ? chargeAmountsFromStoredCharge(originalRental, flags)
-    : { net: '0.00', vat: '0.00', gross: '0.00' }
+  const issued = input.issuedOriginalRental ?? null
+  const charges = canonicalizeOriginalRentalCharges(input.charges, issued)
+  const originalRental = charges.find((charge) => isOriginalRentalCharge(charge, issued))
+  const originalAmounts = issued
+    ? issuedOriginalAmounts(issued)
+    : originalRental
+      ? chargeAmountsFromStoredCharge(originalRental, flags)
+      : { net: '0.00', vat: '0.00', gross: '0.00' }
 
-  const additionalBase = sumCharges(
+  const additionalBase = sumCanonicalCharges(
     charges,
     flags,
     (charge) =>
@@ -251,28 +338,31 @@ export function buildContractFinancialSummary(input: {
         CHARGE_KINDS.FINE_RECOVERY,
         CHARGE_KINDS.TOLL_RECOVERY,
       ].includes(kindOf(charge.kind) as (typeof CHARGE_KINDS)[keyof typeof CHARGE_KINDS]),
+    issued,
   )
   const amendment = charges.find(
     (charge) => isActiveCharge(charge) && kindOf(charge.kind) === CHARGE_KINDS.AMENDMENT,
   )
   const amendmentDelta = amendment
-    ? subtractMoney(chargeAmountsFromStoredCharge(amendment, flags).gross, originalAmounts.gross, true)
+    ? subtractMoney(amountsForCharge(amendment, flags, issued).gross, originalAmounts.gross, true)
     : '0.00'
   const additional = {
     ...additionalBase,
     gross: addMoney(additionalBase.gross, amendmentDelta),
   }
-  const replacement = sumCharges(
+  const replacement = sumCanonicalCharges(
     charges,
     flags,
     (charge) => isActiveCharge(charge) && kindOf(charge.kind) === CHARGE_KINDS.VEHICLE_ADJUSTMENT,
+    issued,
   )
-  const extension = sumCharges(
+  const extension = sumCanonicalCharges(
     charges,
     flags,
     (charge) => isActiveCharge(charge) && kindOf(charge.kind) === CHARGE_KINDS.EXTENSION,
+    issued,
   )
-  const active = sumCharges(charges, flags, isActiveCharge)
+  const active = sumCanonicalCharges(charges, flags, isActiveCharge, issued)
 
   const postedInvoices = input.invoices.filter((row) => isPosted(row.status))
   const draftInvoices = input.invoices.filter((row) => isDraft(row.status))
@@ -299,10 +389,11 @@ export function buildContractFinancialSummary(input: {
   const draftCreditNotes = draftCredits.reduce((sum, row) => addMoney(sum, moneyOf(row.totalAmount)), '0.00')
   const draftDebitNotes = draftDebits.reduce((sum, row) => addMoney(sum, moneyOf(row.totalAmount)), '0.00')
 
-  const pendingCharges = sumCharges(
+  const pendingCharges = sumCanonicalCharges(
     charges,
     flags,
     (charge) => isActiveCharge(charge) && billingStatusOf(charge.billingStatus) === 'PENDING',
+    issued,
   )
   const pendingAdjustments = addMoney(
     addMoney(pendingCharges.gross, draftInvoiceTotals),
@@ -320,7 +411,7 @@ export function buildContractFinancialSummary(input: {
     debitNotes,
     postedInvoiceTotals,
     pendingAdjustments,
-    outstandingBalance: hasPostedInvoices ? outstandingBalance : active.gross,
+    outstandingBalance: hasPostedInvoices ? outstandingBalance : '0.00',
     contractNet: active.net,
     contractVat: active.vat,
     contractGrandTotal: active.gross,
@@ -396,6 +487,18 @@ export function reconcileContractFinancials(input: {
       code: 'outstanding_vs_posted',
       expected: expectedOutstanding,
       actual: outstandingFromInvoices,
+    })
+  }
+
+  if (
+    postedInvoices.length > 0 &&
+    compareMoney(input.summary.contractGrandTotal, input.summary.postedInvoiceTotals) !== 0 &&
+    isZeroMoney(input.summary.pendingChargeTotals)
+  ) {
+    mismatches.push({
+      code: 'contract_total_vs_posted',
+      expected: input.summary.postedInvoiceTotals,
+      actual: input.summary.contractGrandTotal,
     })
   }
 

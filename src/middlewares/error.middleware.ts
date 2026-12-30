@@ -90,7 +90,10 @@ export const errorMiddleware: ErrorRequestHandler = (error, req, res, _next) => 
     correlationId: req.correlationId,
   }
 
-  if (!env.isProduction && normalized.details !== undefined) {
+  if (
+    normalized.details !== undefined &&
+    (!env.isProduction || normalized.code === ERROR_CODES.OPERATION_IN_PROGRESS)
+  ) {
     body.error.details = normalized.details
   }
 

@@ -22,6 +22,7 @@ import {
   updateTaxCodeHandler,
   updateTaxConfigHandler,
   validateTaxPeriodHandler,
+  taxMismatchReportHandler,
   vatReportHandler,
 } from '../controllers/tax/tax.controller.js'
 import { authenticate, requirePermission } from '../middlewares/auth.middleware.js'
@@ -42,6 +43,7 @@ import {
   taxConfigQuerySchema,
   updateTaxCodeBodySchema,
   updateTaxConfigBodySchema,
+  taxMismatchQuerySchema,
   vatReportQuerySchema,
 } from '../validations/tax.validation.js'
 
@@ -65,6 +67,7 @@ taxRouter.post('/periods/:id/reopen', requirePermission(PERMISSIONS.TAX_MANAGE_P
 
 taxRouter.get('/transactions', requirePermission(PERMISSIONS.TAX_VIEW), validate({ query: listTaxTransactionsQuerySchema }), listTaxTransactionsHandler)
 taxRouter.get('/reports/vat', requirePermission(PERMISSIONS.TAX_VIEW_REPORTS), validate({ query: vatReportQuerySchema }), vatReportHandler)
+taxRouter.get('/reports/code-mismatches', requirePermission(PERMISSIONS.TAX_VIEW_REPORTS), validate({ query: taxMismatchQuerySchema }), taxMismatchReportHandler)
 
 taxRouter.get('/configuration', requirePermission(PERMISSIONS.TAX_VIEW), validate({ query: taxConfigQuerySchema }), getTaxConfigHandler)
 taxRouter.put('/configuration', requirePermission(PERMISSIONS.EINVOICE_MANAGE_SETTINGS), validate({ body: updateTaxConfigBodySchema }), updateTaxConfigHandler)

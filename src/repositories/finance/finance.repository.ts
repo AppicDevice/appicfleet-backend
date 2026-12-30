@@ -115,8 +115,12 @@ export type InvoiceLineRecord = {
   taxRatePercent: string
   taxCode?: string
   taxCodeId?: string
+  taxCodeName?: string
+  taxDescription?: string
   taxTreatment?: string
   taxCategory?: string
+  taxRuleVersion?: string
+  taxSnapshotAt?: Date
   pricingMode?: string
   lineSubtotal: string
   taxableAmount: string
@@ -298,8 +302,12 @@ function toLine(doc: LeanDoc): InvoiceLineRecord {
     taxRatePercent: String(doc.taxRatePercent),
     taxCode: doc.taxCode ? String(doc.taxCode) : undefined,
     taxCodeId: doc.taxCodeId ? strId(doc.taxCodeId) : undefined,
+    taxCodeName: doc.taxCodeName ? String(doc.taxCodeName) : undefined,
+    taxDescription: doc.taxDescription ? String(doc.taxDescription) : undefined,
     taxTreatment: doc.taxTreatment ? String(doc.taxTreatment) : undefined,
     taxCategory: doc.taxCategory ? String(doc.taxCategory) : undefined,
+    taxRuleVersion: doc.taxRuleVersion ? String(doc.taxRuleVersion) : undefined,
+    taxSnapshotAt: doc.taxSnapshotAt as Date | undefined,
     pricingMode: doc.pricingMode ? String(doc.pricingMode) : undefined,
     lineSubtotal: String(doc.lineSubtotal),
     taxableAmount: String(doc.taxableAmount),
@@ -554,10 +562,14 @@ export async function listPostedInvoices(input: {
   organizationId: string
   branchIds?: string[]
   legalEntityIds?: string[]
+  includeVoided?: boolean
 }): Promise<InvoiceRecord[]> {
   const organizationId = toObjectId(input.organizationId)
   if (!organizationId) return []
-  const filter: FilterQuery<unknown> = { organizationId, status: DOC_STATUSES.POSTED }
+  const filter: FilterQuery<unknown> = {
+    organizationId,
+    status: input.includeVoided ? { $in: [DOC_STATUSES.POSTED, DOC_STATUSES.VOIDED] } : DOC_STATUSES.POSTED,
+  }
   if (input.branchIds) filter.branchId = { $in: input.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
   if (input.legalEntityIds) {
     filter.legalEntityId = { $in: input.legalEntityIds.map((id) => toObjectId(id)).filter(Boolean) }
@@ -1082,7 +1094,12 @@ export async function replaceCreditNoteLines(
     originalLineAmount?: string
     previouslyCreditedAmount?: string
     taxCode?: string
+    taxCodeId?: string
+    taxCodeName?: string
+    taxDescription?: string
     taxTreatment?: string
+    taxRuleVersion?: string
+    taxSnapshotAt?: Date
     pricingMode?: string
   }>,
 ) {
@@ -1106,6 +1123,19 @@ export async function listCreditNoteLines(creditNoteId: string) {
   const id = toObjectId(creditNoteId)
   if (!id) return []
   return CreditNoteLine.find({ creditNoteId: id }).sort({ sortOrder: 1 }).lean()
+}
+
+export async function sumPostedDebitsForInvoice(invoiceId: string): Promise<string> {
+  const id = toObjectId(invoiceId)
+  if (!id) return '0.00'
+  const rows = await DebitNote.find({ invoiceId: id, status: DOC_STATUSES.POSTED }).select('totalAmount').lean()
+  let total = 0n
+  for (const row of rows) {
+    const [w = '0', f = '00'] = String(row.totalAmount).split('.')
+    total += BigInt(w) * 100n + BigInt(f.padEnd(2, '0').slice(0, 2))
+  }
+  const frac = (total % 100n).toString().padStart(2, '0')
+  return `${total / 100n}.${frac}`
 }
 
 export async function sumPostedCreditsForInvoice(invoiceId: string): Promise<string> {
@@ -1243,6 +1273,14 @@ export async function replaceDebitNoteLines(
     unitPrice: string
     discountAmount: string
     taxRatePercent: string
+    taxCode?: string
+    taxCodeId?: string
+    taxCodeName?: string
+    taxDescription?: string
+    taxTreatment?: string
+    taxRuleVersion?: string
+    taxSnapshotAt?: Date
+    pricingMode?: string
     lineSubtotal: string
     taxableAmount: string
     taxAmount: string

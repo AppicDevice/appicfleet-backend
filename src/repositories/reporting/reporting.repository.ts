@@ -1738,19 +1738,43 @@ export async function listSalesReport(
         }).lean(),
   ])
 
-  const invoiceByContract = new Map<string, (typeof invoices)[number]>()
+  const invoiceByContract = new Map<
+    string,
+    { totalAmount: string; taxableAmount: string; paidAmount: string; creditedAmount: string; currency?: string }
+  >()
   for (const invoice of invoices) {
+    if (String(invoice.status) !== DOC_STATUSES.POSTED) continue
     const key = String(invoice.contractId)
-    const existing = invoiceByContract.get(key)
-    if (!existing || String(invoice.status) === DOC_STATUSES.POSTED) {
-      invoiceByContract.set(key, invoice)
+    const existing = invoiceByContract.get(key) ?? {
+      totalAmount: '0.00',
+      taxableAmount: '0.00',
+      paidAmount: '0.00',
+      creditedAmount: '0.00',
     }
+    invoiceByContract.set(key, {
+      totalAmount: addMoney(existing.totalAmount, normalizeMoney(String(invoice.totalAmount ?? '0'))),
+      taxableAmount: addMoney(
+        existing.taxableAmount,
+        normalizeMoney(String(invoice.taxableAmount || invoice.subtotal || '0')),
+      ),
+      paidAmount: addMoney(existing.paidAmount, normalizeMoney(String(invoice.paidAmount ?? '0'))),
+      creditedAmount: addMoney(existing.creditedAmount, normalizeMoney(String(invoice.creditedAmount ?? '0'))),
+      currency: invoice.currency ? String(invoice.currency) : existing.currency,
+    })
   }
 
   const rentalChargeByContract = new Map<string, string>()
+  const extensionChargeByContract = new Map<string, string>()
   for (const charge of charges) {
-    if (String(charge.kind) !== CHARGE_KINDS.RENTAL) continue
-    rentalChargeByContract.set(String(charge.contractId), normalizeMoney(String(charge.totalAmount ?? '0')))
+    const kind = String(charge.kind)
+    const key = String(charge.contractId)
+    if (kind === CHARGE_KINDS.RENTAL) {
+      rentalChargeByContract.set(key, normalizeMoney(String(charge.totalAmount ?? '0')))
+    }
+    if (kind === CHARGE_KINDS.EXTENSION) {
+      const current = extensionChargeByContract.get(key) ?? '0.00'
+      extensionChargeByContract.set(key, addMoney(current, normalizeMoney(String(charge.totalAmount ?? '0'))))
+    }
   }
 
   const items: SalesReportRow[] = docs.map((doc) => {
@@ -1762,13 +1786,20 @@ export async function listSalesReport(
         ? details.rentalDays
         : rentalDayCount(startsAt, endsAt)
     const dailyRate = detailMoney(details, 'dailyRate')
+    const rentFromCharges = rentalChargeByContract.get(doc._id.toString()) ?? '0.00'
+    const extensionRent = extensionChargeByContract.get(doc._id.toString()) ?? '0.00'
+    const originalRent = detailMoney(details, 'originalNetAmount')
     const rentFromDetails =
-      detailMoney(details, 'amountOverride', 'netAmount') ||
-      (dailyRate !== '0.00' ? roundMoneyNumber(moneyNumber(dailyRate) * days) : '0.00')
+      originalRent !== '0.00'
+        ? addMoney(originalRent, extensionRent)
+        : detailMoney(details, 'amountOverride', 'netAmount') ||
+          (dailyRate !== '0.00' ? roundMoneyNumber(moneyNumber(dailyRate) * days) : '0.00')
     const rent =
-      rentFromDetails !== '0.00'
+      originalRent !== '0.00'
         ? rentFromDetails
-        : rentalChargeByContract.get(doc._id.toString()) ?? '0.00'
+        : rentFromCharges !== '0.00'
+          ? addMoney(rentFromCharges, extensionRent)
+          : rentFromDetails
 
     const deliveryCharge = detailFlag(details, 'deliver')
       ? detailMoney(details, 'deliveryFee', 'pickupCharge')
@@ -1831,10 +1862,8 @@ export async function listSalesReport(
     let amountWithVat = commercial
     let amountWithoutVat = commercial
     if (invoice) {
-      amountWithVat = normalizeMoney(String(invoice.totalAmount ?? commercial))
-      amountWithoutVat = normalizeMoney(
-        String(invoice.taxableAmount || invoice.subtotal || commercial),
-      )
+      amountWithVat = invoice.totalAmount
+      amountWithoutVat = invoice.taxableAmount
     } else if (containsVat) {
       const vat = roundMoneyNumber(moneyNumber(commercial) * VAT_PORTION)
       amountWithVat = commercial
@@ -1890,11 +1919,9 @@ export async function listSalesReport(
       addonTotal,
       amountWithoutVat,
       amountWithVat,
-      invoiceAmount: invoice ? normalizeMoney(String(invoice.totalAmount ?? '0')) : amountWithVat,
-      paidAmount: invoice
-        ? normalizeMoney(String(invoice.paidAmount ?? '0'))
-        : detailMoney(details, 'paidTotal', 'advancePaid'),
-      creditAmount: invoice ? normalizeMoney(String(invoice.creditedAmount ?? '0')) : '0.00',
+      invoiceAmount: invoice ? invoice.totalAmount : amountWithVat,
+      paidAmount: invoice ? invoice.paidAmount : detailMoney(details, 'paidTotal', 'advancePaid'),
+      creditAmount: invoice ? invoice.creditedAmount : '0.00',
       salesAgent: detailText(details, 'salesAgentName'),
       staffDriver: detailText(details, 'staffDriverName') || detailText(details, 'driverName'),
       currency: String(doc.currency || invoice?.currency || details.currency || 'AED'),
@@ -1916,7 +1943,19 @@ export async function listSalesReport(
           contractId: { $in: allIds },
           status: DOC_STATUSES.POSTED,
         }).lean()
-  const postedByContract = new Map(summaryInvoices.map((row) => [String(row.contractId), row]))
+  const postedByContract = new Map<string, { totalAmount: string; taxableAmount: string; currency?: string }>()
+  for (const invoice of summaryInvoices) {
+    const key = String(invoice.contractId)
+    const existing = postedByContract.get(key) ?? { totalAmount: '0.00', taxableAmount: '0.00' }
+    postedByContract.set(key, {
+      totalAmount: addMoney(existing.totalAmount, normalizeMoney(String(invoice.totalAmount ?? '0'))),
+      taxableAmount: addMoney(
+        existing.taxableAmount,
+        normalizeMoney(String(invoice.taxableAmount || invoice.subtotal || '0')),
+      ),
+      currency: invoice.currency ? String(invoice.currency) : existing.currency,
+    })
+  }
 
   let totalWithVat = '0.00'
   let totalWithoutVat = '0.00'
@@ -1969,9 +2008,9 @@ export async function listSalesReport(
     let withVat = commercial
     let withoutVat = commercial
     if (invoice) {
-      withVat = normalizeMoney(String(invoice.totalAmount ?? commercial))
-      withoutVat = normalizeMoney(String(invoice.taxableAmount || invoice.subtotal || commercial))
-      currency = currency || (invoice.currency ? String(invoice.currency) : null)
+      withVat = invoice.totalAmount
+      withoutVat = invoice.taxableAmount
+      currency = currency || invoice.currency || null
     } else if (detailFlag(details, 'amountContainsVat')) {
       const vat = roundMoneyNumber(moneyNumber(commercial) * VAT_PORTION)
       withVat = commercial

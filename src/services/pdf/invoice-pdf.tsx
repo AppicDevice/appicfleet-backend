@@ -20,6 +20,7 @@ export type InvoicePdfLine = {
   taxAmount: string
   balanceAfterTax: string
   taxRatePercent?: string
+  taxCode?: string
   pricingMode?: string
 }
 
@@ -46,6 +47,7 @@ export type InvoicePdfData = {
   taxableAmount?: string
   taxAmount?: string
   vatRatePercent?: string
+  vatTaxCode?: string
   securityDeposit: string
   invoiceAmount: string
   paidAmount: string
@@ -578,7 +580,7 @@ export function InvoicePdfDocument({
               </View>
               <View style={[s.tableHeadCell, s.colTax]}>
                 <Text style={[s.tableHeadEn, s.cellRight]}>
-                  Tax{data.vatRatePercent ? ` ${data.vatRatePercent}%` : ''}
+                  Tax{data.vatTaxCode ? ` ${data.vatTaxCode}` : ''}{data.vatRatePercent ? ` ${data.vatRatePercent}%` : ''}
                 </Text>
                 <Text style={[s.tableHeadAr, s.cellRight]}>الضريبة</Text>
               </View>
@@ -655,7 +657,7 @@ export function InvoicePdfDocument({
                 value={moneyWithCurrency(currency, data.taxableAmount)}
               />
               <SummaryRow
-                labelEn={`VAT${data.vatRatePercent ? ` ${data.vatRatePercent}%` : ''}`}
+                labelEn={`VAT${data.vatTaxCode ? ` ${data.vatTaxCode}` : ''}${data.vatRatePercent ? ` ${data.vatRatePercent}%` : ''}`}
                 labelAr="ضريبة القيمة المضافة"
                 value={moneyWithCurrency(currency, data.taxAmount)}
               />
