@@ -8,7 +8,7 @@ import type { AccessContext } from '../../../types/access.js'
 import { hasPermission } from '../../authorization/authorization.service.js'
 import { requiredCustomerType } from '../../contracts/contract-rules.js'
 import { canAccessCustomer, isOrganizationWide } from '../../customers/customer-access.js'
-import { previewAssistantPricing, sanitizeCustomerPhone, text, toContractType } from './contract-assistant.mapping.js'
+import { previewAssistantPricing, sanitizeCustomerPhone, sanitizeVehiclePlate, text, toContractType } from './contract-assistant.mapping.js'
 import type {
   ContractAssistantDraft,
   ContractAssistantPricingPreview,
@@ -256,6 +256,9 @@ export async function checkAssistantVehicleAvailability(input: {
   }
   if (!parsed.data.vehicleId && !parsed.data.plate) {
     return { status: 'invalid', available: false, message: 'Provide a vehicle id or plate.' }
+  }
+  if (parsed.data.plate && !sanitizeVehiclePlate(parsed.data.plate)) {
+    return { status: 'invalid', available: false, message: 'Provide a vehicle registration, not a customer reference.' }
   }
   try {
     const { findVehicleById, findVehicleByPlateInOrganization } = await import(

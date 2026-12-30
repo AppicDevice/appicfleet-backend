@@ -12,16 +12,19 @@ import { findCustomerById } from '../../repositories/customers/customer.reposito
 import {
   allocateDocumentNumber,
   applyInvoicePaidDelta,
+  assignPaymentNumber,
   attachIdempotencyPayment,
   claimIdempotencyKey,
   claimWebhookEvent,
   findReceiptByPaymentId,
   hashFinanceRequest,
+  findAllocation,
   findInvoiceById,
   insertAllocation,
   insertPayment,
   insertReceipt,
   listAllocationsByPayment,
+  markAllocationsReversed,
   listFinanceStatusEvents,
   listPayments,
   recordFinanceStatusEvent,
@@ -46,11 +49,13 @@ import {
 import {
   linkOperationalDocumentToAccounting,
   paymentMethodUsesBank,
+  reverseOperationalJournal,
 } from '../accounting/operational-accounting.service.js'
 import { canTransitionPayment, decidePaymentIdempotency } from './finance-rules.js'
 import { toPaymentDetail, toPaymentResource, toReceiptResource } from './finance.mapper.js'
 import { runFinancialOperation } from './financial-operation.service.js'
 import { FINANCIAL_OPERATION_TYPES } from './financial-operation-rules.js'
+import { withMongoTransaction } from '../../database/with-transaction.js'
 
 type CreatePaymentBody = {
   organizationId?: string
@@ -124,7 +129,7 @@ async function audit(
 
 async function detail(payment: PaymentRecord) {
   const [allocations, receipt, history] = await Promise.all([
-    listAllocationsByPayment(payment.id),
+    listAllocationsByPayment(payment.id, true),
     findReceiptByPaymentId(payment.id),
     listFinanceStatusEvents('payment', payment.id),
   ])
@@ -177,47 +182,77 @@ async function allocateToInvoices(
   allocations: Array<{ invoiceId: string; amount: string }>,
   meta: RequestMeta,
 ) {
-  let runningAllocated = payment.allocatedAmount
-  let runningUnallocated = payment.unallocatedAmount
-  for (const item of allocations) {
-    const amount = normalizeMoney(item.amount)
-    if (compareMoney(amount, '0.00') <= 0) throw invalidField('allocations', 'Allocation amount must be positive.')
-    if (compareMoney(amount, runningUnallocated) > 0) {
-      throw invalidField('allocations', 'Allocated amount cannot exceed the unallocated payment balance.')
+  return withMongoTransaction(async (session) => {
+    let runningAllocated = payment.allocatedAmount
+    let runningUnallocated = payment.unallocatedAmount
+    for (const item of allocations) {
+      const amount = normalizeMoney(item.amount)
+      if (compareMoney(amount, '0.00') <= 0) throw invalidField('allocations', 'Allocation amount must be positive.')
+      if (compareMoney(amount, runningUnallocated) > 0) {
+        throw invalidField('allocations', 'Allocated amount cannot exceed the unallocated payment balance.')
+      }
+      const existingAllocation = await findAllocation(payment.id, item.invoiceId)
+      if (existingAllocation && !existingAllocation.reversedAt) {
+        if (normalizeMoney(String(existingAllocation.amount)) === amount) {
+          continue
+        }
+        throw conflict('This payment is already allocated to the selected invoice.')
+      }
+      const invoice = await loadAccessibleInvoice(ctx, item.invoiceId)
+      if (invoice.status !== DOC_STATUSES.POSTED) {
+        throw invalidField('allocations', 'Payments can only be allocated to posted invoices.')
+      }
+      if (invoice.customerId !== payment.customerId) {
+        throw invalidField('allocations', 'Invoice customer must match the payment customer.')
+      }
+      if (invoice.currency !== payment.currency) {
+        throw invalidField('allocations', 'Invoice currency must match the payment currency.')
+      }
+      if (compareMoney(amount, invoice.outstandingAmount) > 0) {
+        throw invalidField('allocations', 'Allocated amount cannot exceed invoice outstanding.')
+      }
+      await insertAllocation(
+        {
+          paymentId: payment.id,
+          invoiceId: invoice.id,
+          organizationId: payment.organizationId,
+          amount,
+          createdBy: ctx.userId,
+        },
+        session,
+      )
+      const newPaid = addMoney(invoice.paidAmount, amount)
+      const newOutstanding = subtractMoney(invoice.outstandingAmount, amount)
+      if (compareMoney(newOutstanding, '0.00') < 0) {
+        throw invalidField('allocations', 'Allocated amount cannot exceed invoice outstanding.')
+      }
+      const updatedInvoice = await applyInvoicePaidDelta(
+        invoice.id,
+        amount,
+        newOutstanding,
+        newPaid,
+        {
+          paidAmount: invoice.paidAmount,
+          outstandingAmount: invoice.outstandingAmount,
+        },
+        session,
+      )
+      if (!updatedInvoice) throw conflict('Invoice balance could not be updated.')
+      runningAllocated = addMoney(runningAllocated, amount)
+      runningUnallocated = subtractMoney(runningUnallocated, amount)
     }
-    const invoice = await loadAccessibleInvoice(ctx, item.invoiceId)
-    if (invoice.status !== DOC_STATUSES.POSTED) {
-      throw invalidField('allocations', 'Payments can only be allocated to posted invoices.')
-    }
-    if (invoice.customerId !== payment.customerId) {
-      throw invalidField('allocations', 'Invoice customer must match the payment customer.')
-    }
-    if (invoice.currency !== payment.currency) {
-      throw invalidField('allocations', 'Invoice currency must match the payment currency.')
-    }
-    if (compareMoney(amount, invoice.outstandingAmount) > 0) {
-      throw invalidField('allocations', 'Allocated amount cannot exceed invoice outstanding.')
-    }
-    await insertAllocation({
-      paymentId: payment.id,
-      invoiceId: invoice.id,
-      organizationId: payment.organizationId,
-      amount,
-      createdBy: ctx.userId,
+    const updatedPayment = await updatePaymentAllocationTotals(
+      payment.id,
+      runningAllocated,
+      runningUnallocated,
+      session,
+    )
+    if (!updatedPayment) throw conflict('Payment allocation totals could not be updated.')
+    await audit(AUDIT_ACTIONS.PAYMENT_ALLOCATE, updatedPayment, ctx.userId, meta, {
+      allocations: allocations.length,
     })
-    const newPaid = addMoney(invoice.paidAmount, amount)
-    const newOutstanding = subtractMoney(invoice.outstandingAmount, amount)
-    const updatedInvoice = await applyInvoicePaidDelta(invoice.id, amount, newOutstanding, newPaid)
-    if (!updatedInvoice) throw conflict('Invoice balance could not be updated.')
-    runningAllocated = addMoney(runningAllocated, amount)
-    runningUnallocated = subtractMoney(runningUnallocated, amount)
-  }
-  const updatedPayment = await updatePaymentAllocationTotals(payment.id, runningAllocated, runningUnallocated)
-  if (!updatedPayment) throw conflict('Payment allocation totals could not be updated.')
-  await audit(AUDIT_ACTIONS.PAYMENT_ALLOCATE, updatedPayment, ctx.userId, meta, {
-    allocations: allocations.length,
+    return updatedPayment
   })
-  return updatedPayment
 }
 
 export async function createPayment(ctx: AccessContext, body: CreatePaymentBody, meta: RequestMeta) {
@@ -255,24 +290,29 @@ export async function createPayment(ctx: AccessContext, body: CreatePaymentBody,
   if (!customer || customer.organizationId !== organizationId || !canAccessCustomer(ctx, customer)) {
     throw notFound('Customer was not found.')
   }
-  const payment = await insertPayment({
-    organizationId,
-    legalEntityId: customer.legalEntityId,
-    branchId: customer.branchId,
-    customerId: customer.id,
-    customerDisplayName: customer.displayName,
-    currency: (body.currency ?? DEFAULT_CURRENCY).toUpperCase(),
-    amount,
-    allocatedAmount: '0.00',
-    unallocatedAmount: amount,
-    method,
-    paymentDate: body.paymentDate,
-    status: PAYMENT_STATUSES.PENDING,
-    externalReference: body.externalReference,
-    provider: body.provider,
-    notes: body.notes,
-    createdBy: ctx.userId,
-  })
+  const payment = await withMongoTransaction(async (session) =>
+    insertPayment(
+      {
+        organizationId,
+        legalEntityId: customer.legalEntityId,
+        branchId: customer.branchId,
+        customerId: customer.id,
+        customerDisplayName: customer.displayName,
+        currency: (body.currency ?? DEFAULT_CURRENCY).toUpperCase(),
+        amount,
+        allocatedAmount: '0.00',
+        unallocatedAmount: amount,
+        method,
+        paymentDate: body.paymentDate,
+        status: PAYMENT_STATUSES.PENDING,
+        externalReference: body.externalReference,
+        provider: body.provider,
+        notes: body.notes,
+        createdBy: ctx.userId,
+      },
+      session,
+    ),
+  )
   if (body.idempotencyKey) {
     await attachIdempotencyPayment(organizationId, body.idempotencyKey, payment.id)
   }
@@ -320,6 +360,84 @@ export async function completePayment(ctx: AccessContext, id: string, meta: Requ
   })
 }
 
+async function paymentAllocationLinks(paymentId: string) {
+  const allocations = await listAllocationsByPayment(paymentId)
+  const invoiceIds: string[] = []
+  const invoiceNumbers: string[] = []
+  const journalAllocations: Array<{ invoiceId: string; amount: string }> = []
+  for (const row of allocations) {
+    const invoiceId = String(row.invoiceId)
+    const amount = normalizeMoney(String(row.amount))
+    journalAllocations.push({ invoiceId, amount })
+    if (!invoiceIds.includes(invoiceId)) invoiceIds.push(invoiceId)
+    const invoice = await findInvoiceById(invoiceId)
+    if (invoice?.documentNumber) invoiceNumbers.push(invoice.documentNumber)
+  }
+  return { invoiceIds, invoiceNumbers, journalAllocations }
+}
+
+async function validatePaymentForAccounting(ctx: AccessContext, payment: PaymentRecord) {
+  if (compareMoney(payment.amount, '0.00') <= 0) {
+    throw invalidField('amount', 'Payment amount must be positive.')
+  }
+  const allocations = await listAllocationsByPayment(payment.id)
+  for (const row of allocations) {
+    const invoice = await loadAccessibleInvoice(ctx, String(row.invoiceId))
+    if (invoice.status !== DOC_STATUSES.POSTED) {
+      throw invalidField('allocations', 'Payments can only be completed against posted invoices.')
+    }
+    if (invoice.customerId !== payment.customerId) {
+      throw invalidField('allocations', 'Invoice customer must match the payment customer.')
+    }
+    if (invoice.currency !== payment.currency) {
+      throw invalidField('allocations', 'Invoice currency must match the payment currency.')
+    }
+  }
+}
+
+async function postPaymentJournal(ctx: AccessContext, payment: PaymentRecord, meta: RequestMeta) {
+  await validatePaymentForAccounting(ctx, payment)
+  const links = await paymentAllocationLinks(payment.id)
+  const invoiceLabel = links.invoiceNumbers.length ? ` for ${links.invoiceNumbers.join(', ')}` : ''
+  const paymentJournal = await linkOperationalDocumentToAccounting(
+    ctx,
+    {
+      organizationId: payment.organizationId,
+      legalEntityId: payment.legalEntityId,
+      branchId: payment.branchId,
+      sourceModule: 'finance',
+      sourceType: 'PAYMENT',
+      sourceId: payment.id,
+      eventType: 'payment.completed',
+      entityType: 'payment',
+      amount: payment.amount,
+      currency: payment.currency,
+      description: `Payment ${payment.paymentNumber ?? payment.id}${invoiceLabel}`,
+      reference: links.invoiceNumbers[0] ?? payment.paymentNumber ?? payment.id,
+      accountingDate: payment.completedAt ?? payment.paymentDate ?? new Date(),
+      idempotencyKey: `payment.completed:${payment.id}`,
+      customerId: payment.customerId,
+      paymentId: payment.id,
+      invoiceId: links.invoiceIds.length === 1 ? links.invoiceIds[0] : undefined,
+      allocations: links.journalAllocations,
+      useBank: paymentMethodUsesBank(payment.method),
+      extraPayload: {
+        paymentNumber: payment.paymentNumber,
+        method: payment.method,
+        invoiceIds: links.invoiceIds,
+        invoiceNumbers: links.invoiceNumbers,
+      },
+    },
+    meta,
+  )
+  if (!paymentJournal.journalId || String(paymentJournal.status).toUpperCase() !== 'POSTED') {
+    throw conflict('Payment journal was not posted.')
+  }
+  const withJournal = await setPaymentAccountingJournal(payment.id, paymentJournal.journalId)
+  if (!withJournal?.accountingJournalId) throw conflict('Payment journal could not be linked.')
+  return withJournal
+}
+
 async function finishCompletedPaymentJournal(
   ctx: AccessContext,
   existing: PaymentRecord,
@@ -344,47 +462,58 @@ async function finishCompletedPaymentJournal(
       createdBy: ctx.userId,
     })
   }
-  const paymentJournal = await linkOperationalDocumentToAccounting(
-    ctx,
-    {
-      organizationId: existing.organizationId,
-      legalEntityId: existing.legalEntityId,
-      branchId: existing.branchId,
-      sourceModule: 'finance',
-      sourceType: 'PAYMENT',
-      sourceId: existing.id,
-      eventType: 'payment.completed',
-      entityType: 'payment',
-      amount: existing.amount,
-      currency: existing.currency,
-      description: `Payment ${existing.paymentNumber ?? existing.id}`,
-      accountingDate: existing.completedAt ?? new Date(),
-      idempotencyKey: `payment.completed:${existing.id}`,
-      customerId: existing.customerId,
-      paymentId: existing.id,
-      useBank: paymentMethodUsesBank(existing.method),
-      extraPayload: { paymentNumber: existing.paymentNumber, method: existing.method },
-    },
-    meta,
-  )
-  const withJournal = await setPaymentAccountingJournal(existing.id, paymentJournal.journalId)
-  return detail(withJournal ?? existing)
+  return detail(await postPaymentJournal(ctx, existing, meta))
 }
 
 async function executeCompletePayment(ctx: AccessContext, id: string, meta: RequestMeta) {
   const existing = await loadAccessiblePayment(ctx, id)
   if (existing.status === PAYMENT_STATUSES.COMPLETED) {
     if (existing.accountingJournalId) return detail(existing)
-  } else if (!canTransitionPayment(existing.status, PAYMENT_STATUSES.COMPLETED)) {
-    throw invalidField('status', `A payment cannot move from ${toPublicEnum(existing.status)} to completed`)
-  }
-  if (existing.status === PAYMENT_STATUSES.COMPLETED) {
     return finishCompletedPaymentJournal(ctx, existing, meta)
   }
+  if (!canTransitionPayment(existing.status, PAYMENT_STATUSES.COMPLETED)) {
+    throw invalidField('status', `A payment cannot move from ${toPublicEnum(existing.status)} to completed`)
+  }
   const paymentNumber = existing.paymentNumber ?? (await allocateDocumentNumber(existing.organizationId, 'payment'))
-  const completed = await transitionPayment(existing.id, existing.status, PAYMENT_STATUSES.COMPLETED, {
-    paymentNumber,
-    completedAt: new Date(),
+  const numbered =
+    existing.paymentNumber != null
+      ? existing
+      : ((await assignPaymentNumber(existing.id, paymentNumber)) ?? { ...existing, paymentNumber })
+  const withJournal = await postPaymentJournal(ctx, numbered, meta)
+  const completedAt = new Date()
+  const completed = await withMongoTransaction(async (session) => {
+    const transitioned = await transitionPayment(
+      existing.id,
+      existing.status,
+      PAYMENT_STATUSES.COMPLETED,
+      { paymentNumber, completedAt },
+      session,
+    )
+    if (!transitioned) return null
+    const existingReceipt = await findReceiptByPaymentId(transitioned.id)
+    if (!existingReceipt) {
+      const receiptNumber = await allocateDocumentNumber(transitioned.organizationId, 'receipt')
+      await insertReceipt(
+        {
+          organizationId: transitioned.organizationId,
+          legalEntityId: transitioned.legalEntityId,
+          branchId: transitioned.branchId,
+          receiptNumber,
+          paymentId: transitioned.id,
+          customerId: transitioned.customerId,
+          customerDisplayName: transitioned.customerDisplayName,
+          currency: transitioned.currency,
+          amount: transitioned.amount,
+          method: transitioned.method,
+          issuedAt: completedAt,
+          status: DOC_STATUSES.POSTED,
+          createdBy: ctx.userId,
+        },
+        session,
+      )
+      await audit(AUDIT_ACTIONS.RECEIPT_ISSUE, transitioned, ctx.userId, meta, { receiptNumber })
+    }
+    return transitioned
   })
   if (!completed) {
     const current = await loadAccessiblePayment(ctx, id)
@@ -403,52 +532,8 @@ async function executeCompletePayment(ctx: AccessContext, id: string, meta: Requ
     reason: 'completed',
     actorUserId: ctx.userId,
   })
-  const existingReceipt = await findReceiptByPaymentId(completed.id)
-  if (!existingReceipt) {
-    const receiptNumber = await allocateDocumentNumber(completed.organizationId, 'receipt')
-    await insertReceipt({
-      organizationId: completed.organizationId,
-      legalEntityId: completed.legalEntityId,
-      branchId: completed.branchId,
-      receiptNumber,
-      paymentId: completed.id,
-      customerId: completed.customerId,
-      customerDisplayName: completed.customerDisplayName,
-      currency: completed.currency,
-      amount: completed.amount,
-      method: completed.method,
-      issuedAt: new Date(),
-      status: DOC_STATUSES.POSTED,
-      createdBy: ctx.userId,
-    })
-    await audit(AUDIT_ACTIONS.RECEIPT_ISSUE, completed, ctx.userId, meta, { receiptNumber })
-  }
   await audit(AUDIT_ACTIONS.PAYMENT_COMPLETE, completed, ctx.userId, meta, { paymentNumber })
-  const paymentJournal = await linkOperationalDocumentToAccounting(
-    ctx,
-    {
-      organizationId: completed.organizationId,
-      legalEntityId: completed.legalEntityId,
-      branchId: completed.branchId,
-      sourceModule: 'finance',
-      sourceType: 'PAYMENT',
-      sourceId: completed.id,
-      eventType: 'payment.completed',
-      entityType: 'payment',
-      amount: completed.amount,
-      currency: completed.currency,
-      description: `Payment ${completed.paymentNumber ?? completed.id}`,
-      accountingDate: completed.completedAt ?? new Date(),
-      idempotencyKey: `payment.completed:${completed.id}`,
-      customerId: completed.customerId,
-      paymentId: completed.id,
-      useBank: paymentMethodUsesBank(completed.method),
-      extraPayload: { paymentNumber: completed.paymentNumber, method: completed.method },
-    },
-    meta,
-  )
-  const withJournal = await setPaymentAccountingJournal(completed.id, paymentJournal.journalId)
-  return detail(withJournal ?? completed)
+  return detail({ ...completed, accountingJournalId: withJournal.accountingJournalId, paymentNumber })
 }
 
 export async function failPayment(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {
@@ -504,20 +589,44 @@ export async function reversePayment(ctx: AccessContext, id: string, reason: str
   if (!canTransitionPayment(existing.status, PAYMENT_STATUSES.REVERSED)) {
     throw invalidField('status', `A payment cannot move from ${toPublicEnum(existing.status)} to reversed`)
   }
-  const allocations = await listAllocationsByPayment(existing.id)
-  for (const row of allocations) {
-    const invoice = await loadAccessibleInvoice(ctx, String(row.invoiceId))
-    const amount = normalizeMoney(String(row.amount))
-    const newPaid = subtractMoney(invoice.paidAmount, amount)
-    const newOutstanding = addMoney(invoice.outstandingAmount, amount)
-    const updated = await applyInvoicePaidDelta(invoice.id, amount, newOutstanding, newPaid)
-    if (!updated) throw conflict('Invoice balance could not be reversed.')
+  if (existing.accountingJournalId) {
+    await reverseOperationalJournal(ctx, existing.accountingJournalId, reason, meta)
   }
-  const reversed = await transitionPayment(existing.id, existing.status, PAYMENT_STATUSES.REVERSED, {
-    reversedAt: new Date(),
+  const reversed = await withMongoTransaction(async (session) => {
+    const allocations = await listAllocationsByPayment(existing.id)
+    for (const row of allocations) {
+      const invoice = await loadAccessibleInvoice(ctx, String(row.invoiceId))
+      const amount = normalizeMoney(String(row.amount))
+      const newPaid = subtractMoney(invoice.paidAmount, amount)
+      const newOutstanding = addMoney(invoice.outstandingAmount, amount)
+      if (compareMoney(newPaid, '0.00') < 0) {
+        throw conflict('Invoice paid amount cannot go negative on reversal.')
+      }
+      const updated = await applyInvoicePaidDelta(
+        invoice.id,
+        amount,
+        newOutstanding,
+        newPaid,
+        {
+          paidAmount: invoice.paidAmount,
+          outstandingAmount: invoice.outstandingAmount,
+        },
+        session,
+      )
+      if (!updated) throw conflict('Invoice balance could not be reversed.')
+    }
+    await markAllocationsReversed(existing.id, session)
+    const transitioned = await transitionPayment(
+      existing.id,
+      existing.status,
+      PAYMENT_STATUSES.REVERSED,
+      { reversedAt: new Date() },
+      session,
+    )
+    if (!transitioned) throw conflict('Payment could not be reversed.')
+    await updatePaymentAllocationTotals(transitioned.id, '0.00', transitioned.amount, session)
+    return transitioned
   })
-  if (!reversed) throw conflict('Payment could not be reversed.')
-  await updatePaymentAllocationTotals(reversed.id, '0.00', reversed.amount)
   await recordFinanceStatusEvent({
     entityType: 'payment',
     entityId: reversed.id,

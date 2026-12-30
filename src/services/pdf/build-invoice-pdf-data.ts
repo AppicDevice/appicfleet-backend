@@ -65,7 +65,11 @@ export function buildInvoicePdfData(input: {
   const { invoice, invoiceLines, trn } = input
   const starts = moneyDate(invoice.rentalStartsAt)
   const ends = moneyDate(invoice.rentalEndsAt)
-  const paymentStatus = invoicePaymentStatus(invoice.totalAmount, invoice.paidAmount).toLowerCase()
+  const paymentStatus = invoicePaymentStatus(
+    invoice.totalAmount,
+    invoice.paidAmount,
+    invoice.outstandingAmount,
+  ).toLowerCase()
 
   return {
     trn,

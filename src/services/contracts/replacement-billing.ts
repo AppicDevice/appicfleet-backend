@@ -84,6 +84,7 @@ export type ReplacementBillingQuote = {
   replacementUnitRate: string
   elapsedRentalAmount: string
   remainingRentalAmount: string
+  taxRatePercent: string
 }
 
 export function chargeableDaysBetween(startsAt: Date, endsAt: Date): number {
@@ -92,7 +93,7 @@ export function chargeableDaysBetween(startsAt: Date, endsAt: Date): number {
 
 function resolveTaxRate(input: ReplacementBillingInput): string {
   if (input.amountContainsVat || input.addVat) {
-    return normalizeMoney(input.taxRatePercent || '5.00')
+    return normalizeMoney(input.taxRatePercent || '0.00')
   }
   return '0.00'
 }
@@ -437,6 +438,7 @@ export function quoteReplacementBilling(input: ReplacementBillingInput): Replace
     replacementUnitRate: replacementRate,
     elapsedRentalAmount: elapsedRental,
     remainingRentalAmount: remainingRental,
+    taxRatePercent: taxRate,
   }
 }
 

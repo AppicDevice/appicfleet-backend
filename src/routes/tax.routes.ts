@@ -7,6 +7,7 @@ import {
   createTaxPeriodHandler,
   generateEInvoiceHandler,
   getEInvoiceHandler,
+  getApplicableTaxHandler,
   getTaxConfigHandler,
   listEInvoicesHandler,
   listTaxCodesHandler,
@@ -25,7 +26,7 @@ import {
   taxMismatchReportHandler,
   vatReportHandler,
 } from '../controllers/tax/tax.controller.js'
-import { authenticate, requirePermission } from '../middlewares/auth.middleware.js'
+import { authenticate, requireAnyPermission, requirePermission } from '../middlewares/auth.middleware.js'
 import { validate } from '../middlewares/validation.middleware.js'
 import {
   addTaxRateBodySchema,
@@ -40,6 +41,7 @@ import {
   overviewQuerySchema,
   reasonBodySchema,
   seedTaxCodesBodySchema,
+  applicableTaxQuerySchema,
   taxConfigQuerySchema,
   updateTaxCodeBodySchema,
   updateTaxConfigBodySchema,
@@ -70,7 +72,18 @@ taxRouter.get('/reports/vat', requirePermission(PERMISSIONS.TAX_VIEW_REPORTS), v
 taxRouter.get('/reports/code-mismatches', requirePermission(PERMISSIONS.TAX_VIEW_REPORTS), validate({ query: taxMismatchQuerySchema }), taxMismatchReportHandler)
 
 taxRouter.get('/configuration', requirePermission(PERMISSIONS.TAX_VIEW), validate({ query: taxConfigQuerySchema }), getTaxConfigHandler)
-taxRouter.put('/configuration', requirePermission(PERMISSIONS.EINVOICE_MANAGE_SETTINGS), validate({ body: updateTaxConfigBodySchema }), updateTaxConfigHandler)
+taxRouter.put(
+  '/configuration',
+  requireAnyPermission([PERMISSIONS.EINVOICE_MANAGE_SETTINGS, PERMISSIONS.TAX_MANAGE_CODES]),
+  validate({ body: updateTaxConfigBodySchema }),
+  updateTaxConfigHandler,
+)
+taxRouter.get(
+  '/applicable',
+  requireAnyPermission([PERMISSIONS.TAX_VIEW, PERMISSIONS.CONTRACT_CREATE, PERMISSIONS.CONTRACT_UPDATE]),
+  validate({ query: applicableTaxQuerySchema }),
+  getApplicableTaxHandler,
+)
 
 taxRouter.get('/einvoices', requirePermission(PERMISSIONS.EINVOICE_VIEW), validate({ query: listEInvoicesQuerySchema }), listEInvoicesHandler)
 taxRouter.get('/einvoices/:id', requirePermission(PERMISSIONS.EINVOICE_VIEW), validate({ params: idParamsSchema }), getEInvoiceHandler)

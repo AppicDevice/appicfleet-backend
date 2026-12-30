@@ -145,6 +145,7 @@ const paymentAllocationSchema = new Schema(
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
     amount: money,
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    reversedAt: { type: Date },
   },
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'payment_allocations' },
 )

@@ -8,7 +8,7 @@ import {
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { findMappedAccountId } from '../../repositories/accounting/accounting.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
-import { compareMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
+import { addMoney, compareMoney, isZeroMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { conflict, invalidField } from '../../utils/httpErrors.js'
 import { assertPermission, hasPermission } from '../authorization/authorization.service.js'
 import { createJournalDraft, postJournal, type JournalLineBody } from './posting.service.js'
@@ -29,11 +29,13 @@ export type SourcePostBody = {
   amount: string
   currency?: string
   description: string
+  reference?: string
   customerId?: string
   vendorId?: string
   invoiceId?: string
   paymentId?: string
   contractId?: string
+  allocations?: Array<{ invoiceId: string; amount: string }>
   /** Prefer bank clearing when payment method is bank/transfer/cheque. */
   useBank?: boolean
   idempotencyKey: string
@@ -182,6 +184,15 @@ async function buildLines(
   if (body.sourceModule === 'finance' && sourceType === 'PAYMENT') {
     const cash = await requireMapped(organizationId, body.legalEntityId, cashRole)
     const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
+    const paymentId = body.paymentId ?? body.sourceId
+    const allocations = (body.allocations ?? [])
+      .map((row) => ({ invoiceId: row.invoiceId, amount: normalizeMoney(row.amount) }))
+      .filter((row) => compareMoney(row.amount, '0.00') > 0)
+    const allocatedTotal = allocations.reduce((sum, row) => addMoney(sum, row.amount), '0.00')
+    const remainder = allocations.length ? subtractMoney(amount, allocatedTotal) : amount
+    if (compareMoney(allocatedTotal, amount) > 0) {
+      throw conflict('Payment allocations cannot exceed the payment amount.')
+    }
     return {
       journalType: JOURNAL_TYPES.RECEIPT,
       lines: [
@@ -190,17 +201,39 @@ async function buildLines(
           debit: amount,
           credit: '0.00',
           customerId: body.customerId,
-          paymentId: body.paymentId,
-          invoiceId: body.invoiceId,
+          paymentId,
+          invoiceId: allocations.length === 1 ? allocations[0].invoiceId : body.invoiceId,
         },
-        {
-          accountId: ar,
-          debit: '0.00',
-          credit: amount,
-          customerId: body.customerId,
-          paymentId: body.paymentId,
-          invoiceId: body.invoiceId,
-        },
+        ...(allocations.length
+          ? allocations.map((row) => ({
+              accountId: ar,
+              debit: '0.00',
+              credit: row.amount,
+              customerId: body.customerId,
+              paymentId,
+              invoiceId: row.invoiceId,
+            }))
+          : [
+              {
+                accountId: ar,
+                debit: '0.00',
+                credit: amount,
+                customerId: body.customerId,
+                paymentId,
+                invoiceId: body.invoiceId,
+              },
+            ]),
+        ...(!isZeroMoney(remainder) && allocations.length
+          ? [
+              {
+                accountId: ar,
+                debit: '0.00',
+                credit: remainder,
+                customerId: body.customerId,
+                paymentId,
+              },
+            ]
+          : []),
       ],
     }
   }
@@ -444,6 +477,7 @@ export async function postFromOperationalSource(
       journalType,
       accountingDate: body.accountingDate,
       description: body.description,
+      reference: body.reference,
       currency: body.currency,
       sourceModule: resolveSourceModule(body.sourceModule),
       sourceType,

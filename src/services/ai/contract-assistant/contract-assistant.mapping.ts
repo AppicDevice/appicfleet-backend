@@ -46,6 +46,42 @@ export function isCustomerReference(value: unknown): boolean {
   return /^CUS-\d+$/i.test(String(value ?? '').trim())
 }
 
+/** Customer numbers and other CUS- tokens are never vehicle registrations. */
+export function sanitizeVehiclePlate(value: unknown): string | undefined {
+  const raw = text(value)
+  if (!raw || isCustomerReference(raw)) return undefined
+  if (/\bCUS-\d+\b/i.test(raw) && !/\d{2,}/.test(raw.replace(/\bCUS-\d+\b/gi, ''))) return undefined
+  return raw
+}
+
+export function clearCustomerReferenceFromVehicleFields(draft: ContractAssistantDraft): ContractAssistantDraft {
+  const next = { ...draft }
+  if (isCustomerReference(next.vehiclePlate) || (next.vehiclePlate && !sanitizeVehiclePlate(next.vehiclePlate))) {
+    next.vehiclePlate = undefined
+    if (!next.createNewVehicle) {
+      next.vehicleId = undefined
+      next.vehicleVerified = false
+    }
+  } else {
+    next.vehiclePlate = sanitizeVehiclePlate(next.vehiclePlate)
+  }
+  if (isCustomerReference(next.vehicleName)) next.vehicleName = undefined
+  if (isCustomerReference(next.vehicleMake)) next.vehicleMake = undefined
+  if (isCustomerReference(next.vehicleModel)) next.vehicleModel = undefined
+  if (!next.createNewVehicle && !next.vehicleId) {
+    next.vehicleMake = undefined
+    next.vehicleModel = undefined
+    next.vehicleYear = undefined
+    next.vehicleCategory = undefined
+    next.vehicleColor = undefined
+    next.vehicleTransmission = undefined
+    next.vehicleFuelType = undefined
+    next.vehicleSeatingCapacity = undefined
+    if (isCustomerReference(next.vehicleName) || !next.vehiclePlate) next.vehicleName = undefined
+  }
+  return next
+}
+
 export function sanitizeCustomerPhone(value: unknown): string | undefined {
   const raw = text(value)
   if (!raw || isCustomerReference(raw)) return undefined
@@ -81,6 +117,48 @@ export type AssistantCustomerRecord = {
   licenseNumber?: string
   licenseIssuedOn?: Date | string
   licenseExpiresOn?: Date | string
+}
+
+export type AssistantVehicleRecord = {
+  id: string
+  plateNumber: string
+  make: string
+  model: string
+  year: number
+  color?: string
+  category: string
+  transmission?: string
+  fuelType?: string
+  seatingCapacity?: number
+}
+
+/** Copy structured vehicle-record fields onto the assistant draft. Never keep AI-invented vehicle facts. */
+export function applyVehicleRecordToDraft(
+  draft: ContractAssistantDraft,
+  vehicle: AssistantVehicleRecord,
+): ContractAssistantDraft {
+  const next = { ...draft }
+  const transmission = String(vehicle.transmission ?? '')
+    .trim()
+    .toLowerCase()
+  const fuel = String(vehicle.fuelType ?? '')
+    .trim()
+    .toLowerCase()
+  next.vehicleId = vehicle.id
+  next.createNewVehicle = false
+  next.vehiclePlate = vehicle.plateNumber
+  next.vehicleMake = vehicle.make
+  next.vehicleModel = vehicle.model
+  next.vehicleYear = String(vehicle.year)
+  next.vehicleCategory = vehicle.category
+  next.vehicleColor = text(vehicle.color)
+  next.vehicleTransmission = transmission === 'manual' ? 'manual' : transmission === 'automatic' ? 'automatic' : next.vehicleTransmission
+  next.vehicleFuelType =
+    fuel === 'diesel' || fuel === 'hybrid' || fuel === 'electric' || fuel === 'petrol' ? fuel : next.vehicleFuelType
+  next.vehicleSeatingCapacity =
+    vehicle.seatingCapacity != null ? String(vehicle.seatingCapacity) : next.vehicleSeatingCapacity
+  next.vehicleName = `${vehicle.make} ${vehicle.model}`.trim()
+  return next
 }
 
 /** Copy structured customer-record fields onto the assistant draft. Never use CUS- as a phone. */
@@ -132,6 +210,14 @@ const PRESERVED_FACT_KEYS: Array<keyof ContractAssistantDraft> = [
   'vehicleId',
   'vehiclePlate',
   'vehicleName',
+  'vehicleMake',
+  'vehicleModel',
+  'vehicleYear',
+  'vehicleCategory',
+  'vehicleColor',
+  'vehicleTransmission',
+  'vehicleFuelType',
+  'vehicleSeatingCapacity',
   'startsAt',
   'endsAt',
   'rentalPeriod',
@@ -174,7 +260,21 @@ function missingKeyForFact(key: keyof ContractAssistantDraft): string | undefine
   ) {
     return 'customer'
   }
-  if (key === 'vehicleId' || key === 'vehiclePlate' || key === 'vehicleName') return 'vehicle'
+  if (
+    key === 'vehicleId' ||
+    key === 'vehiclePlate' ||
+    key === 'vehicleName' ||
+    key === 'vehicleMake' ||
+    key === 'vehicleModel' ||
+    key === 'vehicleYear' ||
+    key === 'vehicleCategory' ||
+    key === 'vehicleColor' ||
+    key === 'vehicleTransmission' ||
+    key === 'vehicleFuelType' ||
+    key === 'vehicleSeatingCapacity'
+  ) {
+    return 'vehicle'
+  }
   if (key === 'driverName' || key === 'driverPhone' || key === 'hirerActingAsDriver') return 'driver'
   if (
     key === 'advanceMethod' ||
@@ -214,7 +314,7 @@ export function preserveProvidedFacts(
   }
   out.customerPhone = sanitizeCustomerPhone(out.customerPhone)
   if (out.driverPhone) out.driverPhone = sanitizeCustomerPhone(out.driverPhone) ?? out.driverPhone
-  return out
+  return clearCustomerReferenceFromVehicleFields(out)
 }
 
 export function isValidAssistantInstant(value: string | undefined): boolean {
@@ -441,6 +541,7 @@ export function sanitizeModelTrustFlags(
 ): ContractAssistantDraft {
   const next = { ...modelDraft }
   next.customerPhone = sanitizeCustomerPhone(next.customerPhone)
+  next.vehiclePlate = sanitizeVehiclePlate(next.vehiclePlate)
   next.customerVerified = undefined
   next.vehicleVerified = undefined
   next.ocrConfirmed = undefined
@@ -455,7 +556,7 @@ export function sanitizeModelTrustFlags(
   if (next.licenseNumber && next.licenseNumber !== prior.licenseNumber) {
     next.licenseNumber = prior.licenseNumber
   }
-  return next
+  return clearCustomerReferenceFromVehicleFields(next)
 }
 
 export function applyUserDocumentEdits(
@@ -674,7 +775,8 @@ export function buildContractDetails(
   if (draft.advanceAmount) details.advanceAmount = coerceMoney(draft.advanceAmount) ?? draft.advanceAmount
   if (draft.depositMethod) details.depositMethod = draft.depositMethod
   if (draft.depositAmount) details.depositAmount = coerceMoney(draft.depositAmount) ?? draft.depositAmount
-  if (draft.vehiclePlate) details.plateNumber = draft.vehiclePlate
+  const plateNumber = sanitizeVehiclePlate(draft.vehiclePlate)
+  if (plateNumber) details.plateNumber = plateNumber
   if (draft.staffDriverEmployeeId) {
     details.staffDriver = draft.staffDriverEmployeeId
     details.staffDriverEmployeeId = draft.staffDriverEmployeeId
@@ -934,17 +1036,25 @@ const PLATE_STOP_WORDS = new Set([
   'OCT',
   'NOV',
   'DEC',
+  'CUS',
 ])
 
 /** Pull a plate from staff text without treating times such as "at 10 AM" as a plate. */
 export function extractPlateCandidate(textValue: string): string | undefined {
-  const hyphenated = textValue.match(/\b([A-Za-z]{1,4}(?:-[A-Za-z0-9]{1,4})+)\b/)
-  if (hyphenated?.[1] && /\d/.test(hyphenated[1])) return hyphenated[1].toUpperCase()
-  const spaced = textValue.match(/\b([A-Za-z]{1,4})[\s-]+(\d{2,6})\b/)
-  if (!spaced?.[1] || !spaced[2]) return undefined
-  const prefix = spaced[1].toUpperCase()
-  if (PLATE_STOP_WORDS.has(prefix)) return undefined
-  return `${prefix} ${spaced[2]}`
+  const hyphenated = [...textValue.matchAll(/\b([A-Za-z]{1,4}(?:-[A-Za-z0-9]{1,4})+)\b/g)]
+  for (const match of hyphenated) {
+    const candidate = match[1]?.toUpperCase()
+    if (!candidate || !/\d/.test(candidate) || isCustomerReference(candidate)) continue
+    return candidate
+  }
+  const spaced = [...textValue.matchAll(/\b([A-Za-z]{1,4})[\s-]+(\d{2,6})\b/g)]
+  for (const match of spaced) {
+    const prefix = match[1]?.toUpperCase()
+    const digits = match[2]
+    if (!prefix || !digits || PLATE_STOP_WORDS.has(prefix) || prefix === 'CUS') continue
+    return `${prefix} ${digits}`
+  }
+  return undefined
 }
 
 const RENTAL_MONTHS: Record<string, number> = {

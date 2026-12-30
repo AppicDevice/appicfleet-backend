@@ -206,10 +206,10 @@ export function extensionRentalAmount(
 export function applyVatToAmount(
   amount: string,
   flags: VatFlags,
-  taxRatePercent = DEFAULT_VAT_RATE,
+  taxRatePercent = '0.00',
 ): { net: string; vat: string; total: string; taxableAmount: string; pricingMode: TaxPricingMode } {
   const base = moneyFromUnknown(amount)
-  const rate = moneyFromUnknown(taxRatePercent, DEFAULT_VAT_RATE)
+  const rate = moneyFromUnknown(taxRatePercent, '0.00')
   if (flags.amountContainsVat) {
     const split = splitInclusive(base, rate)
     return {
@@ -321,7 +321,7 @@ export function calculateRental(input: RentalCalculationInput): RentalCalculatio
   }
   const taxRatePercent =
     flags.addVat || flags.amountContainsVat
-      ? moneyFromUnknown(input.taxRatePercent ?? DEFAULT_VAT_RATE, DEFAULT_VAT_RATE)
+      ? moneyFromUnknown(input.taxRatePercent, '0.00')
       : '0.00'
   const vat = applyVatToAmount(packageAmount, flags, taxRatePercent)
 
@@ -459,6 +459,10 @@ export function calculateContractRental(
     addVat: flags.addVat,
     amountContainsVat: flags.amountContainsVat,
     amountOverride,
+    taxRatePercent:
+      typeof source.taxRatePercent === 'string' && source.taxRatePercent.trim()
+        ? source.taxRatePercent
+        : undefined,
   })
 }
 
@@ -562,11 +566,15 @@ export function invoiceTaxFromDetails(details: Record<string, unknown> | undefin
   pricingMode: TaxPricingMode
 } {
   const flags = vatFlagsFromDetails(details ?? {})
+  const storedRate =
+    typeof details?.taxRatePercent === 'string' && details.taxRatePercent.trim()
+      ? details.taxRatePercent
+      : '0.00'
   if (flags.amountContainsVat) {
-    return { taxRatePercent: DEFAULT_VAT_RATE, pricingMode: TAX_PRICING_MODES.INCLUSIVE }
+    return { taxRatePercent: storedRate, pricingMode: TAX_PRICING_MODES.INCLUSIVE }
   }
   if (flags.addVat) {
-    return { taxRatePercent: DEFAULT_VAT_RATE, pricingMode: TAX_PRICING_MODES.EXCLUSIVE }
+    return { taxRatePercent: storedRate, pricingMode: TAX_PRICING_MODES.EXCLUSIVE }
   }
   return { taxRatePercent: '0.00', pricingMode: TAX_PRICING_MODES.EXCLUSIVE }
 }

@@ -192,6 +192,7 @@ export async function createJournalDraft(
         const totalCredit = sumCredits(refreshedLines)
         const updated = await persistJournalDraftFields(existing.id, {
           description: body.description.trim(),
+          reference: body.reference,
           accountingDate: body.accountingDate,
           journalType,
           totalDebit,
@@ -426,8 +427,16 @@ export async function postJournal(
   return detail(posted)
 }
 
-export async function reverseJournal(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {
-  assertPermission(ctx, PERMISSIONS.ACCOUNTING_REVERSE)
+export async function reverseJournal(
+  ctx: AccessContext,
+  id: string,
+  reason: string,
+  meta: RequestMeta,
+  options?: { trustOperationalCaller?: boolean },
+) {
+  if (!options?.trustOperationalCaller) {
+    assertPermission(ctx, PERMISSIONS.ACCOUNTING_REVERSE)
+  }
   const existing = await loadAccessibleJournal(ctx, id)
   if (existing.status === JOURNAL_STATUSES.REVERSED && existing.reversedJournalId) {
     const reversal = await loadAccessibleJournal(ctx, existing.reversedJournalId)
@@ -483,9 +492,17 @@ export async function reverseJournal(ctx: AccessContext, id: string, reason: str
       lines: reversalLines,
     },
     meta,
+    options?.trustOperationalCaller ? { trustOperationalCaller: true } : undefined,
   )
 
-  const postedReversal = await postJournal(ctx, draft.id, meta)
+  const postedReversal = await postJournal(
+    ctx,
+    draft.id,
+    meta,
+    options?.trustOperationalCaller
+      ? { bypassSensitivityGate: true, trustOperationalCaller: true }
+      : undefined,
+  )
   const marked = await transitionJournal(existing.id, JOURNAL_STATUSES.POSTED, JOURNAL_STATUSES.REVERSED, {
     reversedJournalId: postedReversal.id,
     reversalReason: reason,

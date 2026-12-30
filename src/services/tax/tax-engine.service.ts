@@ -22,7 +22,8 @@ import {
   findTaxConfiguration,
   listTaxTransactionsBySource,
 } from '../../repositories/tax/tax.repository.js'
-import { invalidField } from '../../utils/httpErrors.js'
+import { AppError } from '../../exceptions/AppError.js'
+import { invalidField, validationMessage } from '../../utils/httpErrors.js'
 import { normalizeMoney } from '../../utils/money.js'
 import type { InvoiceLineInput } from '../finance/invoice-calc.js'
 import {
@@ -77,13 +78,16 @@ async function loadTaxCode(organizationId: string, taxCode?: string, taxCodeId?:
       ? ((await findTaxCodeByCode(organizationId, taxCode)) as TaxCodeRow | null)
       : null
   if (!row || orgId(row.organizationId) !== organizationId) {
-    throw invalidField(
-      'taxCode',
-      'Tax classification is missing or unknown. Seed tax codes, set a default tax code for this legal entity, or select a tax code on each line before issuing the document.',
+    throw validationMessage(
+      'taxConfiguration',
+      'Tax configuration is incomplete. An administrator must open Tax → Tax codes and seed or create the required tax codes before this document can be issued.',
     )
   }
   if (row.isActive === false) {
-    throw invalidField('taxCode', `Tax code ${row.code} is inactive. Choose an active configured tax code.`)
+    throw validationMessage(
+      'taxConfiguration',
+      `Tax code ${row.code} is inactive. An administrator must activate a configured tax code under Tax → Tax codes.`,
+    )
   }
   return row
 }
@@ -105,9 +109,9 @@ async function loadDefaultVatTaxCode(
   }
   const standard = (await findTaxCodeByCode(organizationId, 'STANDARD')) as TaxCodeRow | null
   if (standard) return loadTaxCode(organizationId, 'STANDARD')
-  throw invalidField(
-    'taxCode',
-    'Tax classification is missing. Set a default tax code on the legal entity tax configuration, seed the STANDARD tax code, or select a tax code on each line.',
+  throw validationMessage(
+    'taxConfiguration',
+    'Tax configuration is incomplete. An administrator must seed tax codes, then open Tax → Settings and choose the default VAT tax code for this legal entity.',
   )
 }
 
@@ -138,15 +142,12 @@ export async function resolveApplicableTax(input: {
     codeRow = await loadDefaultVatTaxCode(input.organizationId, config)
   }
 
-  if (codeRow.legalEntityId && String(codeRow.legalEntityId) !== input.legalEntityId) {
-    throw invalidField('taxCode', `Tax code ${codeRow.code} is not configured for this legal entity.`)
-  }
-
+  // Codes are unique per organization, so a catalog code applies to every legal entity in that organization.
   const rate = await findActiveTaxRate(input.organizationId, codeRow.id, input.at)
   if (!rate) {
-    throw invalidField(
-      'taxRatePercent',
-      `No effective tax rate is configured for ${codeRow.code} on ${input.at.toISOString().slice(0, 10)}.`,
+    throw validationMessage(
+      'taxConfiguration',
+      `No effective tax rate is configured for ${codeRow.code} on ${input.at.toISOString().slice(0, 10)}. An administrator must add a rate under Tax → Tax codes that covers this date.`,
     )
   }
 
@@ -169,22 +170,128 @@ export async function resolveApplicableTax(input: {
   }
 }
 
+const TAX_SETUP_HINT =
+  'An administrator must open Tax → Tax codes, seed or create tax codes with an effective rate covering this date, then open Tax → Settings and choose the default VAT tax code for this legal entity. After that setup, retry contract creation.'
+
+export function taxConfigurationFailure(cause: unknown): AppError {
+  const fieldMessage =
+    cause instanceof AppError
+      ? Object.values(cause.fieldErrors ?? {})[0]?.[0]
+      : undefined
+  const detail =
+    fieldMessage ||
+    (cause instanceof Error && cause.message && cause.message !== 'Some fields need to be corrected.'
+      ? cause.message
+      : 'Required tax codes or rates are missing.')
+  if (detail.includes('retry contract creation')) {
+    return validationMessage('taxConfiguration', detail)
+  }
+  const message = detail.includes('Tax configuration is incomplete')
+    ? `${detail} ${TAX_SETUP_HINT}`
+    : `Tax configuration is incomplete for this legal entity. ${detail} ${TAX_SETUP_HINT}`
+  return validationMessage('taxConfiguration', message)
+}
+
+/** Fail before a rental is created or activated when the legal entity cannot resolve tax. */
+export async function assertContractTaxConfiguration(input: {
+  organizationId: string
+  legalEntityId: string
+  vatApplicable: boolean
+  pricingMode?: TaxPricingMode | string
+  at?: Date
+  startsAt?: Date
+}) {
+  const dates = [input.at ?? new Date()]
+  if (input.startsAt && input.startsAt.getTime() !== dates[0]!.getTime()) {
+    dates.push(input.startsAt)
+  }
+  try {
+    for (const at of dates) {
+      await resolveApplicableTax({
+        organizationId: input.organizationId,
+        legalEntityId: input.legalEntityId,
+        at,
+        vatApplicable: input.vatApplicable,
+        pricingMode: input.pricingMode,
+        transactionType: 'CONTRACT',
+      })
+    }
+  } catch (error) {
+    throw taxConfigurationFailure(error)
+  }
+}
+
+export async function inspectContractTaxReadiness(input: {
+  organizationId: string
+  legalEntityId: string
+  at?: Date
+}): Promise<{
+  ready: boolean
+  vatReady: boolean
+  zeroTaxReady: boolean
+  vatRatePercent?: string
+  zeroTaxRatePercent?: string
+  issues: string[]
+}> {
+  const at = input.at ?? new Date()
+  const issues: string[] = []
+  let vatRatePercent: string | undefined
+  let zeroTaxRatePercent: string | undefined
+  try {
+    const vat = await resolveApplicableTax({
+      organizationId: input.organizationId,
+      legalEntityId: input.legalEntityId,
+      at,
+      vatApplicable: true,
+      transactionType: 'CONTRACT',
+    })
+    vatRatePercent = vat.taxRatePercent
+  } catch (error) {
+    issues.push(taxConfigurationFailure(error).message)
+  }
+  try {
+    const zero = await resolveApplicableTax({
+      organizationId: input.organizationId,
+      legalEntityId: input.legalEntityId,
+      at,
+      vatApplicable: false,
+      transactionType: 'CONTRACT',
+    })
+    zeroTaxRatePercent = zero.taxRatePercent
+  } catch (error) {
+    issues.push(taxConfigurationFailure(error).message)
+  }
+  return {
+    ready: issues.length === 0,
+    vatReady: vatRatePercent != null,
+    zeroTaxReady: zeroTaxRatePercent != null,
+    vatRatePercent,
+    zeroTaxRatePercent,
+    issues,
+  }
+}
+
 export async function stampDocumentTaxLines(
   context: StampTaxContext,
   lines: InvoiceLineInput[],
 ): Promise<InvoiceLineInput[]> {
   const stamped: InvoiceLineInput[] = []
   for (const line of lines) {
-    const resolved = await resolveApplicableTax({
-      organizationId: context.organizationId,
-      legalEntityId: context.legalEntityId,
-      at: context.at,
-      taxCode: line.taxCode,
-      taxCodeId: line.taxCodeId,
-      pricingMode: line.pricingMode ?? context.pricingMode,
-      vatApplicable: context.vatApplicable,
-      transactionType: context.transactionType,
-    })
+    let resolved: ResolvedTaxTreatment
+    try {
+      resolved = await resolveApplicableTax({
+        organizationId: context.organizationId,
+        legalEntityId: context.legalEntityId,
+        at: context.at,
+        taxCode: line.taxCode,
+        taxCodeId: line.taxCodeId,
+        pricingMode: line.pricingMode ?? context.pricingMode,
+        vatApplicable: context.vatApplicable,
+        transactionType: context.transactionType,
+      })
+    } catch (error) {
+      throw taxConfigurationFailure(error)
+    }
     stamped.push({
       ...line,
       taxCode: resolved.taxCode,

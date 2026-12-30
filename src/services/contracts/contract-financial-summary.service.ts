@@ -152,7 +152,14 @@ export async function loadContractFinancials(contract: ContractRecord): Promise<
     listCharges(contract.id),
     listFinanceDocumentsForContract(contract.organizationId, contract.id),
   ])
-  const flags = vatFlagsFromDetails((contract.details ?? {}) as Record<string, unknown>)
+  const details = (contract.details ?? {}) as Record<string, unknown>
+  const flags = {
+    ...vatFlagsFromDetails(details),
+    taxRatePercent:
+      typeof details.taxRatePercent === 'string' && details.taxRatePercent.trim()
+        ? details.taxRatePercent
+        : undefined,
+  }
   const chargeRows = charges.map((row) => row as Record<string, unknown>)
   const chargeInputs = chargeRows.map((row) => asChargeInput(row))
   const issuedOriginalRental = await loadIssuedOriginalRental(contract, chargeRows)

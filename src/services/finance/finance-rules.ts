@@ -36,7 +36,16 @@ export function creditCapacity(invoiceTotal: string, alreadyCredited: string): s
   return subtractMoney(invoiceTotal, alreadyCredited)
 }
 
-export function invoicePaymentStatus(total: string, paid: string): 'UNPAID' | 'PARTIAL' | 'PAID' {
+export function invoicePaymentStatus(
+  total: string,
+  paid: string,
+  outstanding?: string,
+): 'UNPAID' | 'PARTIAL' | 'PAID' {
+  if (outstanding !== undefined) {
+    if (compareMoney(outstanding, '0.00') <= 0 && compareMoney(paid, '0.00') > 0) return 'PAID'
+    if (isZeroMoney(paid) && compareMoney(outstanding, total) >= 0) return 'UNPAID'
+    if (compareMoney(outstanding, '0.00') > 0) return isZeroMoney(paid) ? 'UNPAID' : 'PARTIAL'
+  }
   if (isZeroMoney(paid)) return 'UNPAID'
   if (compareMoney(paid, total) >= 0) return 'PAID'
   return 'PARTIAL'

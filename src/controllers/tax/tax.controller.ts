@@ -19,6 +19,7 @@ import {
   updateTaxCodeRecord,
 } from '../../services/tax/tax-code.service.js'
 import {
+  getApplicableContractTax,
   getTaxConfiguration,
   getTaxOverview,
   getVatReport,
@@ -113,6 +114,16 @@ export const listTaxTransactionsHandler = asyncHandler(async (req, res) => {
 export const getTaxConfigHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, { organizationId?: string; legalEntityId: string }>>(req)
   sendSuccess(res, 'Tax configuration loaded.', await getTaxConfiguration(requireAccess(req), query.legalEntityId, query.organizationId))
+})
+
+export const getApplicableTaxHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<
+    ValidatedRequest<
+      unknown,
+      { organizationId?: string; legalEntityId: string; vatApplicable?: boolean; at?: Date }
+    >
+  >(req)
+  sendSuccess(res, 'Applicable tax loaded.', await getApplicableContractTax(requireAccess(req), query))
 })
 
 export const updateTaxConfigHandler = asyncHandler(async (req, res) => {

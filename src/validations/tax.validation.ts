@@ -96,6 +96,16 @@ export const taxConfigQuerySchema = z.object({
   legalEntityId: objectIdSchema,
 })
 
+export const applicableTaxQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  legalEntityId: objectIdSchema,
+  vatApplicable: z
+    .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+    .optional()
+    .transform((value) => value === undefined ? undefined : value === true || value === 'true' || value === '1'),
+  at: instantSchema.optional(),
+})
+
 export const updateTaxConfigBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema,
@@ -106,6 +116,7 @@ export const updateTaxConfigBodySchema = z.object({
   vatEffectiveDate: instantSchema.optional(),
   defaultTaxCodeId: objectIdSchema.optional(),
   defaultPricingMode: pricingModeInput.optional(),
+  vatRatePercent: moneySchema.optional(),
   einvoicingEnabled: z.boolean().optional(),
   einvoiceProvider: providerInput.optional(),
   einvoiceEnvironment: environmentInput.optional(),

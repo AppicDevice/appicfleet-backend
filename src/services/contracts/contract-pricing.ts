@@ -69,8 +69,12 @@ type VatFlags = {
   amountContainsVat: boolean
 }
 
-export function applyVat(amount: number, { addVat, amountContainsVat }: VatFlags) {
-  const priced = applyVatToAmount(moneyString(amount), { addVat, amountContainsVat })
+export function applyVat(
+  amount: number,
+  { addVat, amountContainsVat }: VatFlags,
+  taxRatePercent = '0.00',
+) {
+  const priced = applyVatToAmount(moneyString(amount), { addVat, amountContainsVat }, taxRatePercent)
   return {
     net: Number(priced.net),
     vat: Number(priced.vat),
@@ -84,6 +88,7 @@ type PricingInput = {
   amountOverride: string
   addVat: boolean
   amountContainsVat: boolean
+  taxRatePercent?: string
 }
 
 export function computePricing({
@@ -92,12 +97,13 @@ export function computePricing({
   amountOverride,
   addVat,
   amountContainsVat,
+  taxRatePercent,
 }: PricingInput) {
   const quantity = Math.max(0, Math.trunc(units))
   const baseRental = Number(multiplyMoney(moneyString(rate), quantity))
   const override = amountOverride.trim()
   const amount = override === '' ? baseRental : Number(normalizeMoney(override) || '0')
-  const priced = applyVat(amount, { addVat, amountContainsVat })
+  const priced = applyVat(amount, { addVat, amountContainsVat }, taxRatePercent)
   return { baseRental, amount, ...priced }
 }
 
@@ -112,6 +118,7 @@ export function computeContractTotals({
   extrasTotal = 0,
   addVat,
   amountContainsVat,
+  taxRatePercent,
 }: ContractTotalsInput) {
   const quantity = Math.max(0, Math.trunc(units))
   const baseRental = Number(multiplyMoney(moneyString(rate), quantity))
@@ -119,7 +126,7 @@ export function computeContractTotals({
   const rentalAmount = override === '' ? baseRental : Number(normalizeMoney(override) || '0')
   const extras = Number.isFinite(extrasTotal) ? Math.max(0, extrasTotal) : 0
   const taxableBase = Number(addMoney(money(rentalAmount), money(extras)))
-  const priced = applyVat(taxableBase, { addVat, amountContainsVat })
+  const priced = applyVat(taxableBase, { addVat, amountContainsVat }, taxRatePercent)
   return {
     baseRental,
     rentalAmount,

@@ -29,6 +29,12 @@ export async function updateTaxCode(taxCodeId: string, patch: Record<string, unk
   return updated ? mapDoc(updated) : null
 }
 
+/** Tax codes are unique per organization. Clear a leftover legal-entity bind so every entity can use the catalog. */
+export async function unsetTaxCodeLegalEntity(taxCodeId: string) {
+  const updated = await TaxCode.findByIdAndUpdate(taxCodeId, { $unset: { legalEntityId: 1 } }, { new: true }).lean()
+  return updated ? mapDoc(updated) : null
+}
+
 export async function findTaxCodeById(taxCodeId: string) {
   const row = await TaxCode.findById(taxCodeId).lean()
   return row ? mapDoc(row) : null

@@ -4,11 +4,14 @@ import {
   findActiveTaxRate,
   findTaxCodeByCode,
   findTaxCodeById,
+  findTaxConfiguration,
   insertTaxCode,
   insertTaxRate,
   listTaxCodes,
   listTaxRates,
+  unsetTaxCodeLegalEntity,
   updateTaxCode,
+  upsertTaxConfiguration,
 } from '../../repositories/tax/tax.repository.js'
 import type { AccessContext } from '../../types/access.js'
 import type { RequestMeta } from '../../types/http.js'
@@ -32,7 +35,17 @@ export async function listTaxCodeDirectory(ctx: AccessContext, query: Record<str
     ]
   }
   const page = await listTaxCodes(filter, pagination.skip, pagination.take)
-  return toPaginated(page.items.map(toTaxCodeResource), pagination.page, pagination.limit, page.total)
+  const now = new Date()
+  const items = await Promise.all(
+    page.items.map(async (row) => {
+      const rate = await findActiveTaxRate(organizationId, row.id, now)
+      return {
+        ...toTaxCodeResource(row),
+        currentRatePercent: rate ? String((rate as { ratePercent: string }).ratePercent) : undefined,
+      }
+    }),
+  )
+  return toPaginated(items, pagination.page, pagination.limit, page.total)
 }
 
 export async function createTaxCode(
@@ -161,10 +174,23 @@ export async function seedDefaultTaxCodes(
   const organizationId = resolveTaxOrganization(ctx, body.organizationId)
   let created = 0
   for (const seed of DEFAULT_TAX_CODE_SEEDS) {
-    if (await findTaxCodeByCode(organizationId, seed.code)) continue
+    const existing = await findTaxCodeByCode(organizationId, seed.code)
+    if (existing) {
+      if (existing.legalEntityId) await unsetTaxCodeLegalEntity(existing.id)
+      const rates = await listTaxRates(existing.id)
+      if (rates.length === 0) {
+        await insertTaxRate({
+          organizationId,
+          taxCodeId: existing.id,
+          ratePercent: seed.ratePercent,
+          effectiveFrom: new Date('2020-01-01T00:00:00.000Z'),
+          createdBy: ctx.userId,
+        })
+      }
+      continue
+    }
     const code = await insertTaxCode({
       organizationId,
-      legalEntityId: body.legalEntityId,
       code: seed.code,
       name: seed.name,
       description: seed.description,
@@ -182,13 +208,31 @@ export async function seedDefaultTaxCodes(
     })
     created += 1
   }
+  if (body.legalEntityId) {
+    const standard = await findTaxCodeByCode(organizationId, 'STANDARD')
+    if (standard) {
+      const config = await findTaxConfiguration(organizationId, body.legalEntityId)
+      if (!config?.defaultTaxCodeId) {
+        await upsertTaxConfiguration(organizationId, body.legalEntityId, {
+          ...(config
+            ? {}
+            : {
+                vatRegistrationStatus: 'NOT_REGISTERED',
+                defaultPricingMode: 'EXCLUSIVE',
+              }),
+          defaultTaxCodeId: standard.id,
+          updatedBy: ctx.userId,
+        })
+      }
+    }
+  }
   await recordAuditEvent({
     action: AUDIT_ACTIONS.TAX_CODES_SEED,
     entityType: AUDIT_ENTITY_TYPES.TAX_CODE,
     actorUserId: ctx.userId,
     organizationId,
     meta,
-    metadata: { created },
+    metadata: { created, legalEntityId: body.legalEntityId },
   })
   return { created, total: DEFAULT_TAX_CODE_SEEDS.length }
 }

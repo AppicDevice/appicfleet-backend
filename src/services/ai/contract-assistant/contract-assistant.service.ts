@@ -9,6 +9,7 @@ import {
   VEHICLE_TRANSMISSIONS,
 } from '../../../constants/vehicles.js'
 import { listAddons, type AddonRecord } from '../../../repositories/addons/addon.repository.js'
+import { findBranchesByIds, findBranchesByOrganization } from '../../../repositories/branches/branch.repository.js'
 import { findCustomerById } from '../../../repositories/customers/customer.repository.js'
 import { findContractByCreateKey } from '../../../repositories/contracts/contract.repository.js'
 import { logger } from '../../../lib/logger/index.js'
@@ -43,6 +44,8 @@ import {
   applyDriverConversation,
   applyStaffDriverConversation,
   applyUserDocumentEdits,
+  applyVehicleRecordToDraft,
+  clearCustomerReferenceFromVehicleFields,
   coerceMoney,
   confirmPendingOcr,
   customerSearchTerm,
@@ -60,6 +63,7 @@ import {
   previewAssistantPricing,
   rejectPendingOcr,
   sanitizeCustomerPhone,
+  sanitizeVehiclePlate,
   type AssistantAddonCatalogItem,
   sanitizeModelTrustFlags,
   text,
@@ -154,6 +158,8 @@ function sanitizeDraftIds(draft: ContractAssistantDraft): ContractAssistantDraft
   next.type = type
   if (next.customerPhone) next.customerPhone = sanitizeCustomerPhone(next.customerPhone)
   if (next.driverPhone) next.driverPhone = sanitizeCustomerPhone(next.driverPhone) ?? next.driverPhone
+  Object.assign(next, clearCustomerReferenceFromVehicleFields(next))
+  next.vehiclePlate = sanitizeVehiclePlate(next.vehiclePlate)
   if (next.dailyRate) next.dailyRate = coerceMoney(next.dailyRate) ?? next.dailyRate
   if (next.discount) next.discount = coerceMoney(next.discount) ?? next.discount
   if (next.advanceAmount) next.advanceAmount = coerceMoney(next.advanceAmount) ?? next.advanceAmount
@@ -293,11 +299,15 @@ function nextStepPrompt(
   if (key === 'vehicle') {
     return draft.createNewVehicle
       ? ar
-        ? 'الخطوة التالية: أدخل بيانات المركبة الجديدة.'
-        : 'Next step: enter the new vehicle details.'
-      : ar
-        ? 'الخطوة التالية: اختر مركبة متاحة من القائمة، أو أضف مركبة جديدة.'
-        : 'Next step: pick an available vehicle from the list, or add a new vehicle.'
+        ? 'الخطوة التالية: أدخل بيانات المركبة الجديدة في الحقول أدناه: رقم اللوحة، الماركة، الطراز، السنة، الفئة، ناقل الحركة، نوع الوقود، وعدد المقاعد.'
+        : 'Next step: fill the new vehicle fields below: plate number, make, model, year, category, transmission, fuel type, and seating capacity.'
+      : draft.vehicleId
+        ? ar
+          ? `الخطوة التالية: أكّد المركبة ${[draft.vehiclePlate, draft.vehicleName].filter(Boolean).join(' · ')}.`
+          : `Next step: confirm the selected vehicle ${[draft.vehiclePlate, draft.vehicleName].filter(Boolean).join(' · ')}.`
+        : ar
+          ? 'الخطوة التالية: اختر مركبة متاحة من القائمة، أو أضف مركبة جديدة.'
+          : 'Next step: pick an available vehicle from the list, or add a new vehicle.'
   }
   if (key === 'identity') {
     return ar
@@ -529,8 +539,8 @@ async function resolveSuggestions(
   }
 
   const vehicleSearch =
-    draft.vehiclePlate ||
-    draft.vehicleName ||
+    sanitizeVehiclePlate(draft.vehiclePlate) ||
+    (draft.vehicleName && !/^CUS-\d+$/i.test(draft.vehicleName) ? draft.vehicleName : undefined) ||
     extractPlateCandidate(options?.latestUserText ?? '') ||
     undefined
 
@@ -561,9 +571,8 @@ async function resolveSuggestions(
   }
 
   if (vehicleSearch) {
-    const exact = draft.vehiclePlate
-      ? await findVehicleByPlateInOrganization(organizationId, draft.vehiclePlate)
-      : null
+    const plate = sanitizeVehiclePlate(draft.vehiclePlate)
+    const exact = plate ? await findVehicleByPlateInOrganization(organizationId, plate) : null
     await considerVehicle(exact)
     const page = await listVehicles({
       ...availableList,
@@ -616,28 +625,31 @@ async function hydrateDraftIds(
   organizationId: string,
   draft: ContractAssistantDraft,
 ): Promise<ContractAssistantDraft> {
-  const next = { ...draft }
+  let next = clearCustomerReferenceFromVehicleFields({ ...draft })
 
   if (!next.createNewVehicle && !next.vehicleId && next.vehiclePlate) {
-    const vehicle = await findVehicleByPlateInOrganization(organizationId, next.vehiclePlate)
+    const plate = sanitizeVehiclePlate(next.vehiclePlate)
+    const vehicle = plate ? await findVehicleByPlateInOrganization(organizationId, plate) : null
     if (vehicle && (await vehicleCurrentlyAvailable(organizationId, vehicle, next))) {
-      next.vehicleId = vehicle.id
-      next.vehiclePlate = vehicle.plateNumber
-      next.vehicleName = `${vehicle.make} ${vehicle.model}`.trim()
-      next.vehicleCategory = vehicle.category
+      next = applyVehicleRecordToDraft(next, vehicle)
+    } else if (!vehicle) {
+      next.vehicleVerified = false
     }
   }
 
   if (next.vehicleId && !next.createNewVehicle) {
     const vehicle = await findVehicleById(next.vehicleId)
     if (vehicle && vehicle.organizationId === organizationId) {
-      next.vehicleCategory = vehicle.category
-      next.vehiclePlate = vehicle.plateNumber
-      next.vehicleName = `${vehicle.make} ${vehicle.model}`.trim()
+      const verified = next.vehicleVerified
+      next = applyVehicleRecordToDraft(next, vehicle)
+      next.vehicleVerified = verified
+    } else {
+      next.vehicleId = undefined
+      next.vehicleVerified = false
     }
   }
 
-  return next
+  return clearCustomerReferenceFromVehicleFields(next)
 }
 
 async function resolveDraftVehicleCategory(draft: ContractAssistantDraft): Promise<string | undefined> {
@@ -772,7 +784,7 @@ export async function runContractAssistantTurn(
   }
 
   const organizationId = resolveContractOrganization(ctx, input.organizationId)
-  const prior = sanitizeDraftIds(input.draft ?? {})
+  const prior = sanitizeDraftIds(clearCustomerReferenceFromVehicleFields(input.draft ?? {}))
   const latestUserText = lastUserText(input.messages)
   const inferredPlate = extractPlateCandidate(latestUserText)
   const timeZone = resolveAssistantTimezone(input.timezone)
@@ -783,6 +795,9 @@ export async function runContractAssistantTurn(
     startsAt: normalizeDraftInstant(prior.startsAt, priorTimezone),
     endsAt: normalizeDraftInstant(prior.endsAt, priorTimezone),
     customerPhone: sanitizeCustomerPhone(prior.customerPhone),
+    vehiclePlate: sanitizeVehiclePlate(
+      !prior.vehiclePlate && inferredPlate ? inferredPlate : prior.vehiclePlate,
+    ),
   }
   const priorMissing = missingFieldsOf(seededPrior)
   const customerIsNext = priorMissing[0] === 'customer' && !seededPrior.createNewCustomer
@@ -855,6 +870,7 @@ export async function runContractAssistantTurn(
       draft.createNewVehicle = false
     }
     if (!draft.vehiclePlate && inferredPlate) draft.vehiclePlate = inferredPlate
+    draft = clearCustomerReferenceFromVehicleFields(draft)
     const inferredPeriod = normalizeRentalPeriod(model.draft?.rentalPeriod ?? latestUserText)
     if (!draft.rentalPeriod && inferredPeriod) draft.rentalPeriod = inferredPeriod
     const workingTimezone = seededPrior.timezone || timeZone
@@ -1122,6 +1138,21 @@ export async function runContractAssistantTurn(
   }
 }
 
+async function resolveAssistantBranchId(ctx: AccessContext, organizationId: string): Promise<string | undefined> {
+  if (ctx.branchIds.length) {
+    const assigned = await findBranchesByIds(ctx.branchIds)
+    const activeAssigned = assigned.find(
+      (branch) => branch.organizationId === organizationId && branch.status === ENTITY_STATUSES.ACTIVE,
+    )
+    if (activeAssigned) return activeAssigned.id
+  }
+  if (ctx.accessAllBranches || ctx.accessAllOrganizations) {
+    const branches = await findBranchesByOrganization(organizationId)
+    return branches.find((branch) => branch.status === ENTITY_STATUSES.ACTIVE)?.id
+  }
+  return undefined
+}
+
 async function ensureVehicleForDraft(
   ctx: AccessContext,
   meta: RequestMeta,
@@ -1134,6 +1165,7 @@ async function ensureVehicleForDraft(
     throw invalidField('draft.vehicleId', 'A borrow contract must use an existing borrowed vehicle.')
   }
   assertPermission(ctx, PERMISSIONS.VEHICLE_CREATE)
+  next.vehiclePlate = sanitizeVehiclePlate(next.vehiclePlate)
   if (
     !next.vehiclePlate ||
     !next.vehicleMake ||
@@ -1166,7 +1198,7 @@ async function ensureVehicleForDraft(
   if (!Number.isFinite(seatingCapacity) || seatingCapacity < 1 || seatingCapacity > 60) {
     throw invalidField('draft.vehicleSeatingCapacity', 'Enter the vehicle seating capacity.')
   }
-  const branchId = ctx.branchIds[0]
+  const branchId = await resolveAssistantBranchId(ctx, organizationId)
   if (!branchId) {
     throw invalidField('branchId', 'Could not resolve a branch for the new vehicle.')
   }
@@ -1233,7 +1265,7 @@ export async function createContractFromAssistantDraft(
     logger.info('Contract assistant create replayed', { organizationId, createKey: '[redacted]', contractId: existing.id })
     return getContract(ctx, existing.id)
   }
-  let draft = sanitizeDraftIds({ ...input.draft })
+  let draft = sanitizeDraftIds(clearCustomerReferenceFromVehicleFields({ ...input.draft }))
   const createTimezone = draft.timezone || FLEET_DEFAULT_TIMEZONE
   draft.startsAt = normalizeDraftInstant(draft.startsAt, createTimezone)
   draft.endsAt = normalizeDraftInstant(draft.endsAt, createTimezone)
@@ -1292,7 +1324,7 @@ export async function createContractFromAssistantDraft(
   }
 
   const vehicle = await findVehicleById(draft.vehicleId)
-  const branchId = vehicle?.branchId || ctx.branchIds[0]
+  const branchId = vehicle?.branchId || (await resolveAssistantBranchId(ctx, organizationId))
   if (!branchId) {
     throw invalidField('branchId', 'Could not resolve a branch for the new contract.')
   }

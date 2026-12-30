@@ -11,8 +11,16 @@ import type {
   ReceiptRecord,
 } from '../../repositories/finance/finance.repository.js'
 
-function iso(value?: Date): string | undefined {
-  return value ? value.toISOString() : undefined
+function iso(value?: Date | string | null): string | undefined {
+  if (!value) return undefined
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
+}
+
+function isoRequired(value: Date | string | null | undefined): string {
+  const formatted = iso(value)
+  if (!formatted) throw new Error('Payment date is invalid.')
+  return formatted
 }
 
 function idOf(value: unknown): string {
@@ -36,7 +44,9 @@ export function toInvoiceResource(invoice: InvoiceRecord) {
     documentDate: invoice.documentDate.toISOString(),
     dueDate: invoice.dueDate.toISOString(),
     status: toPublicEnum(invoice.status),
-    paymentStatus: toPublicEnum(invoicePaymentStatus(invoice.totalAmount, invoice.paidAmount)),
+    paymentStatus: toPublicEnum(
+      invoicePaymentStatus(invoice.totalAmount, invoice.paidAmount, invoice.outstandingAmount),
+    ),
     subtotal: invoice.subtotal,
     discountTotal: invoice.discountTotal,
     taxableAmount: invoice.taxableAmount,
@@ -161,17 +171,17 @@ export function toPaymentResource(payment: PaymentRecord) {
     amount: payment.amount,
     allocatedAmount: payment.allocatedAmount,
     unallocatedAmount: payment.unallocatedAmount,
-    method: toPublicEnum(payment.method),
-    paymentDate: payment.paymentDate.toISOString(),
-    status: toPublicEnum(payment.status),
+    method: payment.method ? toPublicEnum(payment.method) : payment.method,
+    paymentDate: isoRequired(payment.paymentDate),
+    status: payment.status ? toPublicEnum(payment.status) : payment.status,
     externalReference: payment.externalReference,
     provider: payment.provider,
     notes: payment.notes,
     completedAt: iso(payment.completedAt),
     reversedAt: iso(payment.reversedAt),
     accountingJournalId: payment.accountingJournalId,
-    createdAt: payment.createdAt.toISOString(),
-    updatedAt: payment.updatedAt.toISOString(),
+    createdAt: isoRequired(payment.createdAt),
+    updatedAt: isoRequired(payment.updatedAt),
   }
 }
 

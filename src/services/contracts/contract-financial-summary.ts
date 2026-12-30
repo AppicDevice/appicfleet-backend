@@ -15,7 +15,6 @@ import {
   subtractMoney,
 } from '../../utils/money.js'
 
-const DEFAULT_VAT_RATE = '5.00'
 
 export type FinancialChargeInput = {
   id?: string
@@ -77,6 +76,7 @@ export type ChargeMoney = {
 export type ContractVatFlags = {
   addVat: boolean
   amountContainsVat: boolean
+  taxRatePercent?: string
 }
 
 export type ContractFinancialSummary = {
@@ -198,7 +198,7 @@ export function chargeAmountsFromStoredCharge(
     flags.addVat &&
     !flags.amountContainsVat
   ) {
-    vat = signedVat(net, percentOfMoney(absMoney(net), DEFAULT_VAT_RATE))
+    vat = signedVat(net, percentOfMoney(absMoney(net), flags.taxRatePercent || '0.00'))
   }
   // Older rental lines were stored with tax 0 while the invoice applied contract VAT.
   if (
@@ -207,7 +207,7 @@ export function chargeAmountsFromStoredCharge(
     flags.addVat &&
     !flags.amountContainsVat
   ) {
-    vat = signedVat(net, percentOfMoney(absMoney(net), DEFAULT_VAT_RATE))
+    vat = signedVat(net, percentOfMoney(absMoney(net), flags.taxRatePercent || '0.00'))
   }
 
   return { net, vat, gross: addMoney(net, vat) }

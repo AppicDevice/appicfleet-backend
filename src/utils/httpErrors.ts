@@ -20,6 +20,13 @@ export function invalidField(field: string, message: string): AppError {
   })
 }
 
+/** Validation failure whose top-level message is the user-facing explanation. */
+export function validationMessage(field: string, message: string): AppError {
+  return new AppError(message, 422, ERROR_CODES.VALIDATION_ERROR, {
+    fieldErrors: { [field]: [message] },
+  })
+}
+
 export function toEntityStatus(value: 'active' | 'inactive'): EntityStatus {
   return value === 'active' ? ENTITY_STATUSES.ACTIVE : ENTITY_STATUSES.INACTIVE
 }

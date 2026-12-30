@@ -143,6 +143,7 @@ import {
   rentalDurationDays,
   resolveCustomPeriodDays,
   resolveRentalPeriod,
+  vatFlagsFromDetails,
 } from '../pricing/rental-pricing.service.js'
 import {
   quoteReplacementBilling,
@@ -1024,6 +1025,37 @@ async function loadApplyProratedRental(organizationId: string): Promise<boolean>
   return organization?.applyProratedRental === true
 }
 
+async function detailsWithResolvedTaxRate(
+  organizationId: string,
+  legalEntityId: string,
+  details: Record<string, unknown> | undefined,
+  at: Date,
+  required: boolean,
+): Promise<Record<string, unknown> | undefined> {
+  if (!details) return details
+  const flags = vatFlagsFromDetails(details)
+  const vatApplicable = flags.addVat || flags.amountContainsVat
+  try {
+    const { resolveApplicableTax } = await import('../tax/tax-engine.service.js')
+    const resolved = await resolveApplicableTax({
+      organizationId,
+      legalEntityId,
+      at,
+      vatApplicable,
+      pricingMode: flags.amountContainsVat ? 'INCLUSIVE' : 'EXCLUSIVE',
+      transactionType: 'CONTRACT',
+    })
+    return {
+      ...details,
+      taxRatePercent: vatApplicable ? resolved.taxRatePercent : '0.00',
+    }
+  } catch (error) {
+    if (!required) return details
+    const { taxConfigurationFailure } = await import('../tax/tax-engine.service.js')
+    throw taxConfigurationFailure(error)
+  }
+}
+
 async function canonicalContractDetails(
   details: Record<string, unknown> | undefined,
   startsAt: Date,
@@ -1275,6 +1307,17 @@ export async function createDraft(
     const currency = resolveContractCurrency(linkedDrivers.details)
     await assertCreateStillOpen(organizationId, createKey, options)
     const timezone = await resolveBranchTimezone(placement.branchId)
+    const willActivate = !options?.keepDraft && activatesImmediatelyOnCreate(type)
+    const taxedDetails = await detailsWithResolvedTaxRate(
+      organizationId,
+      placement.legalEntityId,
+      {
+        ...linkedDrivers.details,
+        currency,
+      },
+      new Date(),
+      willActivate,
+    )
     contract = await insertContract({
       organizationId,
       legalEntityId: placement.legalEntityId,
@@ -1300,10 +1343,7 @@ export async function createDraft(
       borrowCost: input.borrowCost,
       notes: input.notes,
       details: await canonicalContractDetails(
-        {
-          ...linkedDrivers.details,
-          currency,
-        },
+        taxedDetails,
         window.startsAt,
         window.endsAt,
         organizationId,
@@ -1330,7 +1370,7 @@ export async function createDraft(
     })
     await assertCreateStillOpen(organizationId, createKey, options)
     const saved =
-      !options?.keepDraft && activatesImmediatelyOnCreate(contract.type)
+      willActivate
         ? await activateLeaseFromDraft(ctx, contract, meta, 'activated on create', {
             requirePostedInvoice: true,
             deferPdfs: true,
@@ -1520,10 +1560,16 @@ export async function updateDraft(
     borrowCost: input.borrowCost,
     notes: input.notes,
     details: await canonicalContractDetails(
-      {
-        ...linkedDrivers.details,
-        currency,
-      },
+      await detailsWithResolvedTaxRate(
+        contract.organizationId,
+        placement.legalEntityId,
+        {
+          ...linkedDrivers.details,
+          currency,
+        },
+        new Date(),
+        activatesImmediatelyOnCreate(type),
+      ),
       startsAt,
       endsAt,
       contract.organizationId,
@@ -1533,7 +1579,9 @@ export async function updateDraft(
   if (!saved) throw conflict('Contract changed in the meantime. Reload and retry.')
   await audit(AUDIT_ACTIONS.CONTRACT_UPDATE, saved, ctx.userId, meta, { contractNumber: saved.contractNumber })
   if (activatesImmediatelyOnCreate(saved.type)) {
-    return activateLeaseFromDraft(ctx, saved, meta, 'activated on create')
+    return activateLeaseFromDraft(ctx, saved, meta, 'activated on create', {
+      requirePostedInvoice: true,
+    })
   }
   return activateSignedDraftLease(ctx, saved.id, meta)
 }
@@ -2038,6 +2086,24 @@ async function activateLeaseFromDraft(
     throw invalidField('status', 'Only a draft contract can be activated from this path.')
   }
   await assertContractReadyToActivate(contract)
+  const taxedDetails = await detailsWithResolvedTaxRate(
+    contract.organizationId,
+    contract.legalEntityId,
+    (contract.details ?? {}) as Record<string, unknown>,
+    new Date(),
+    true,
+  )
+  const pricedDetails = await canonicalContractDetails(
+    taxedDetails,
+    contract.startsAt,
+    contract.endsAt,
+    contract.organizationId,
+  )
+  const taxedContract = await updateDraftContract(contract.id, contract.organizationId, {
+    details: pricedDetails,
+  })
+  if (taxedContract) contract = taxedContract
+  else contract = { ...contract, details: pricedDetails }
   if (!contract.currentVehicleId) throw invalidField('vehicleId', 'Choose a vehicle before activation.')
   const vehicle = await requireVehicle(
     ctx,
@@ -2103,7 +2169,9 @@ async function activateLeaseFromDraft(
   let invoiceId: string | undefined
   try {
     const { ensureInvoiceOnContractActivation } = await import('../finance/contract-invoice.service.js')
-    const invoiceResult = await ensureInvoiceOnContractActivation(ctx, sealed, meta)
+    const invoiceResult = await ensureInvoiceOnContractActivation(ctx, sealed, meta, {
+      rethrowPostFailure: Boolean(options?.requirePostedInvoice),
+    })
     invoiceId = invoiceResult.invoiceId
     if (
       options?.requirePostedInvoice &&
@@ -2111,7 +2179,11 @@ async function activateLeaseFromDraft(
       invoiceResult.skippedReason !== 'no_contract_charges' &&
       invoiceResult.skippedReason !== 'contract_not_billable'
     ) {
-      throw conflict('The contract invoice could not be posted.')
+      throw conflict(
+        invoiceResult.skippedReason === 'auto_post_failed'
+          ? 'The contract invoice could not be posted. Check tax configuration, account mappings, and invoice lines, then retry.'
+          : 'The contract invoice could not be posted.',
+      )
     }
   } catch (error) {
     if (options?.requirePostedInvoice) throw error
@@ -2185,12 +2257,26 @@ export async function activateDraftContractAfterSignature(
  */
 export async function activateContract(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.CONTRACT_ACTIVATE)
-  const contract = await loadAccessibleContract(ctx, id)
+  let contract = await loadAccessibleContract(ctx, id)
   if (contract.status === CONTRACT_STATUSES.ACTIVE) return detail(contract)
   if (contract.status !== CONTRACT_STATUSES.APPROVED && contract.status !== CONTRACT_STATUSES.RESERVED) {
     throw invalidField('status', 'Only an approved or reserved contract can be activated.')
   }
   await assertContractReadyToActivate(contract)
+  const taxedDetails = await detailsWithResolvedTaxRate(
+    contract.organizationId,
+    contract.legalEntityId,
+    (contract.details ?? {}) as Record<string, unknown>,
+    new Date(),
+    true,
+  )
+  const pricedDetails = await canonicalContractDetails(
+    taxedDetails,
+    contract.startsAt,
+    contract.endsAt,
+    contract.organizationId,
+  )
+  contract = { ...contract, details: pricedDetails }
   if (!contract.acceptedTermsVersionId) throw invalidField('terms', 'Approve the contract terms first.')
   if (!contract.currentVehicleId) throw invalidField('vehicleId', 'Choose a vehicle before activation.')
   const vehicle = await requireVehicle(ctx, contract.currentVehicleId, contract.organizationId, contract.type)
@@ -2216,6 +2302,7 @@ export async function activateContract(ctx: AccessContext, id: string, meta: Req
       currentVin: vehicle.vin,
       currentVehicleId: vehicle.id,
       type: canonicalContractType(contract.type),
+      details: pricedDetails,
     },
   )
   if (!saved) throw conflict('Contract changed in the meantime. Reload and retry.')
@@ -2857,14 +2944,19 @@ function replacementCustomerDelta(
     needsSupplementalInvoice: boolean
     needsCreditNote: boolean
   },
-  flags: { addVat: boolean; amountContainsVat: boolean },
+  flags: { addVat: boolean; amountContainsVat: boolean; taxRatePercent?: string },
 ): { net: string; vat: string; grand: string } {
+  const taxRatePercent = flags.taxRatePercent ?? '0.00'
   if (quote.needsSupplementalInvoice && !isZeroMoney(quote.additionalRentalAmount)) {
     if (flags.amountContainsVat) {
-      const priced = applyVatToAmount(quote.additionalRentalAmount, {
-        addVat: true,
-        amountContainsVat: true,
-      })
+      const priced = applyVatToAmount(
+        quote.additionalRentalAmount,
+        {
+          addVat: true,
+          amountContainsVat: true,
+        },
+        taxRatePercent,
+      )
       return { net: priced.net, vat: priced.vat, grand: priced.total }
     }
     if (flags.addVat) {
@@ -2878,10 +2970,14 @@ function replacementCustomerDelta(
   }
   if (quote.needsCreditNote && !isZeroMoney(quote.creditAmount)) {
     if (flags.amountContainsVat) {
-      const priced = applyVatToAmount(quote.creditAmount, {
-        addVat: true,
-        amountContainsVat: true,
-      })
+      const priced = applyVatToAmount(
+        quote.creditAmount,
+        {
+          addVat: true,
+          amountContainsVat: true,
+        },
+        taxRatePercent,
+      )
       return {
         net: `-${priced.net}`,
         vat: `-${priced.vat}`,
@@ -2889,7 +2985,7 @@ function replacementCustomerDelta(
       }
     }
     if (flags.addVat) {
-      const vat = percentOfMoney(quote.creditAmount, '5.00')
+      const vat = percentOfMoney(quote.creditAmount, taxRatePercent)
       return {
         net: `-${quote.creditAmount}`,
         vat: `-${vat}`,
@@ -2958,7 +3054,17 @@ async function resolveExtensionQuote(
   const additionalCharges = '0.00'
   const amountContainsVat = input.amountContainsVat === true
   const addVat = !amountContainsVat && input.addVat === true
-  const taxRatePercent = amountContainsVat || addVat ? '5.00' : '0.00'
+  const taxedDetails = await detailsWithResolvedTaxRate(
+    contract.organizationId,
+    contract.legalEntityId,
+    { ...details, addVat, amountContainsVat },
+    new Date(),
+    addVat || amountContainsVat,
+  )
+  const taxRatePercent =
+    addVat || amountContainsVat
+      ? String(taxedDetails?.taxRatePercent ?? details.taxRatePercent ?? '0.00')
+      : '0.00'
 
   const unitAmount = normalizeMoney(String(input.unitAmount ?? '0'))
   if (unitAmount === '0.00') {
@@ -2971,10 +3077,13 @@ async function resolveExtensionQuote(
   // Inclusive: store net so exclusive invoice tax rebuilds the same gross.
   // Add VAT / none: store entered amounts; invoice uses taxRatePercent.
   const rentalBilled = amountContainsVat
-    ? netFromInclusiveGross(grossTotal)
+    ? (() => {
+        const split = applyVatToAmount(grossTotal, { addVat: true, amountContainsVat: true }, taxRatePercent)
+        return { net: split.net, vat: split.vat }
+      })()
     : {
         net: grossTotal,
-        vat: addVat ? percentOfMoney(grossTotal, '5.00') : '0.00',
+        vat: addVat ? percentOfMoney(grossTotal, taxRatePercent) : '0.00',
       }
 
   // Daily exclusive: unit × days. Weekly/monthly (and inclusive) bill as one line so
@@ -3436,12 +3545,23 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
     addVat,
     amountContainsVat,
     segments: pricingSegments,
-    taxRatePercent:
-      typeof details.taxRatePercent === 'string' && details.taxRatePercent.trim()
-        ? details.taxRatePercent
-        : undefined,
+    taxRatePercent: await (async () => {
+      if (!addVat && !amountContainsVat) return '0.00'
+      const taxed = await detailsWithResolvedTaxRate(
+        contract.organizationId,
+        contract.legalEntityId,
+        { ...details, addVat, amountContainsVat },
+        new Date(),
+        true,
+      )
+      return String(taxed?.taxRatePercent ?? details.taxRatePercent ?? '0.00')
+    })(),
   })
-  const customerDelta = replacementCustomerDelta(billingQuote, { addVat, amountContainsVat })
+  const customerDelta = replacementCustomerDelta(billingQuote, {
+    addVat,
+    amountContainsVat,
+    taxRatePercent: billingQuote.taxRatePercent,
+  })
 
   const replacement = await insertReplacement({
     contractId: contract.id,
@@ -3572,7 +3692,7 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
         rateType: period.toUpperCase(),
         periodStart: input.occurredAt,
         periodEnd: open.endsAt,
-        taxRatePercent: addVat || amountContainsVat ? '5.00' : '0.00',
+        taxRatePercent: addVat || amountContainsVat ? billingQuote.taxRatePercent : '0.00',
         taxAmount: billingQuote.vatOnDelta,
         createdBy: ctx.userId,
       })
@@ -3840,7 +3960,10 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
           if (compareMoney(unbilledCredit.remainingNet, '0.00') > 0) {
             const remainingGross =
               addVat && !amountContainsVat
-                ? addMoney(unbilledCredit.remainingNet, percentOfMoney(unbilledCredit.remainingNet, '5.00'))
+                ? addMoney(
+                    unbilledCredit.remainingNet,
+                    percentOfMoney(unbilledCredit.remainingNet, billingQuote.taxRatePercent),
+                  )
                 : amountContainsVat
                   ? unbilledCredit.remainingNet
                   : unbilledCredit.remainingNet

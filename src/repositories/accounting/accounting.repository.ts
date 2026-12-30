@@ -607,7 +607,7 @@ export async function listJournals(input: {
   }
   if (input.search?.trim()) {
     const rx = new RegExp(escapeRegex(input.search.trim()), 'i')
-    filter.$or = [{ journalNumber: rx }, { description: rx }, { reference: rx }]
+    filter.$or = [{ journalNumber: rx }, { description: rx }, { reference: rx }, { sourceId: rx }]
   }
   const sortField = input.sort ?? 'createdAt'
   const sort: Record<string, SortOrder> = { [sortField]: input.order === 'asc' ? 1 : -1 }

@@ -1,6 +1,7 @@
 import { PAYMENT_METHODS } from '../../constants/finance.js'
 import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
+import { reverseJournal } from './posting.service.js'
 import {
   postFromOperationalSource,
   type OperationalSourceModule,
@@ -26,6 +27,8 @@ export type LinkAccountingInput = {
   invoiceId?: string
   paymentId?: string
   contractId?: string
+  allocations?: Array<{ invoiceId: string; amount: string }>
+  reference?: string
   useBank?: boolean
   taxAmount?: string
   taxableAmount?: string
@@ -62,10 +65,12 @@ export async function linkOperationalDocumentToAccounting(
     amount: input.amount,
     currency: input.currency,
     description: input.description,
+    reference: input.reference,
     customerId: input.customerId,
     vendorId: input.vendorId,
     invoiceId: input.invoiceId,
     paymentId: input.paymentId,
+    allocations: input.allocations,
     contractId: input.contractId,
     useBank: input.useBank,
     taxAmount: input.taxAmount,
@@ -98,4 +103,14 @@ export async function linkOperationalDocumentToAccounting(
     journalNumber: journal.journalNumber,
     status: String(journal.status),
   }
+}
+
+/** Reverse a journal posted from an operational document, using the existing reversal flow. */
+export async function reverseOperationalJournal(
+  ctx: AccessContext,
+  journalId: string,
+  reason: string,
+  meta: RequestMeta,
+) {
+  return reverseJournal(ctx, journalId, reason, meta, { trustOperationalCaller: true })
 }

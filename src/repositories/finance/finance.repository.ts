@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { FilterQuery, SortOrder } from 'mongoose'
+import type { ClientSession, FilterQuery, SortOrder } from 'mongoose'
 import {
   DEPOSIT_EVENT_KINDS,
   DOC_STATUSES,
@@ -445,14 +445,18 @@ export async function setInvoiceAccountingJournal(id: string, accountingJournalI
   return doc ? toInvoice(doc as LeanDoc) : null
 }
 
-export async function setPaymentAccountingJournal(id: string, accountingJournalId: string) {
+export async function setPaymentAccountingJournal(
+  id: string,
+  accountingJournalId: string,
+  session?: ClientSession | null,
+) {
   const objectId = toObjectId(id)
   const journalId = toObjectId(accountingJournalId)
   if (!objectId || !journalId) return null
   const doc = await Payment.findByIdAndUpdate(
     objectId,
     { $set: { accountingJournalId: journalId } },
-    { returnDocument: 'after' },
+    { returnDocument: 'after', ...(session ? { session } : {}) },
   ).lean()
   return doc ? toPayment(doc as LeanDoc) : null
 }
@@ -694,13 +698,26 @@ export async function transitionInvoice(
   return doc ? toInvoice(doc as LeanDoc) : null
 }
 
-export async function applyInvoicePaidDelta(id: string, paidDelta: string, outstanding: string, paidAmount: string) {
+export async function applyInvoicePaidDelta(
+  id: string,
+  paidDelta: string,
+  outstanding: string,
+  paidAmount: string,
+  expected?: { paidAmount: string; outstandingAmount: string },
+  session?: ClientSession | null,
+) {
   const objectId = toObjectId(id)
   if (!objectId) return null
   const doc = await Invoice.findOneAndUpdate(
-    { _id: objectId, status: DOC_STATUSES.POSTED },
+    {
+      _id: objectId,
+      status: DOC_STATUSES.POSTED,
+      ...(expected
+        ? { paidAmount: expected.paidAmount, outstandingAmount: expected.outstandingAmount }
+        : {}),
+    },
     { $set: { paidAmount, outstandingAmount: outstanding } },
-    { returnDocument: 'after' },
+    { returnDocument: 'after', ...(session ? { session } : {}) },
   ).lean()
   void paidDelta
   return doc ? toInvoice(doc as LeanDoc) : null
@@ -838,20 +855,39 @@ export async function countInvoiceStats(input: {
   return { total, draft, posted, overdue }
 }
 
-export async function insertPayment(input: Omit<PaymentRecord, 'id' | 'createdAt' | 'updatedAt' | 'paymentNumber'> & { paymentNumber?: string }) {
+export async function insertPayment(
+  input: Omit<PaymentRecord, 'id' | 'createdAt' | 'updatedAt' | 'paymentNumber'> & { paymentNumber?: string },
+  session?: ClientSession | null,
+) {
   try {
-    const doc = await Payment.create({
+    const payload = {
       ...input,
       organizationId: oid(input.organizationId),
       legalEntityId: oid(input.legalEntityId),
       branchId: oid(input.branchId),
       customerId: oid(input.customerId),
       createdBy: oid(input.createdBy),
-    })
+    }
+    const created = session ? await Payment.create([payload], { session }) : await Payment.create(payload)
+    const doc = Array.isArray(created) ? created[0] : created
     return toPayment(doc.toObject() as LeanDoc)
   } catch (error) {
     rethrowDatabaseError(error, 'The payment could not be saved.')
   }
+}
+
+export async function assignPaymentNumber(id: string, paymentNumber: string): Promise<PaymentRecord | null> {
+  const objectId = toObjectId(id)
+  if (!objectId) return null
+  const existing = await Payment.findById(objectId).lean()
+  if (!existing) return null
+  if ((existing as LeanDoc).paymentNumber) return toPayment(existing as LeanDoc)
+  const doc = await Payment.findOneAndUpdate(
+    { _id: objectId, $or: [{ paymentNumber: { $exists: false } }, { paymentNumber: null }, { paymentNumber: '' }] },
+    { $set: { paymentNumber } },
+    { returnDocument: 'after' },
+  ).lean()
+  return doc ? toPayment(doc as LeanDoc) : toPayment(existing as LeanDoc)
 }
 
 export async function findPaymentById(id: string): Promise<PaymentRecord | null> {
@@ -866,21 +902,31 @@ export async function transitionPayment(
   from: PaymentStatus,
   to: PaymentStatus,
   meta: { paymentNumber?: string; completedAt?: Date; reversedAt?: Date },
+  session?: ClientSession | null,
 ): Promise<PaymentRecord | null> {
   const objectId = toObjectId(id)
   if (!objectId) return null
   const set: Record<string, unknown> = { status: to, ...meta }
-  const doc = await Payment.findOneAndUpdate({ _id: objectId, status: from }, { $set: set }, { returnDocument: 'after' }).lean()
+  const doc = await Payment.findOneAndUpdate(
+    { _id: objectId, status: from },
+    { $set: set },
+    { returnDocument: 'after', ...(session ? { session } : {}) },
+  ).lean()
   return doc ? toPayment(doc as LeanDoc) : null
 }
 
-export async function updatePaymentAllocationTotals(id: string, allocatedAmount: string, unallocatedAmount: string) {
+export async function updatePaymentAllocationTotals(
+  id: string,
+  allocatedAmount: string,
+  unallocatedAmount: string,
+  session?: ClientSession | null,
+) {
   const objectId = toObjectId(id)
   if (!objectId) return null
   const doc = await Payment.findByIdAndUpdate(
     objectId,
     { $set: { allocatedAmount, unallocatedAmount } },
-    { returnDocument: 'after' },
+    { returnDocument: 'after', ...(session ? { session } : {}) },
   ).lean()
   return doc ? toPayment(doc as LeanDoc) : null
 }
@@ -891,15 +937,19 @@ export async function insertAllocation(input: {
   organizationId: string
   amount: string
   createdBy: string
-}) {
+}, session?: ClientSession | null) {
   try {
-    const doc = await PaymentAllocation.create({
+    const payload = {
       paymentId: oid(input.paymentId),
       invoiceId: oid(input.invoiceId),
       organizationId: oid(input.organizationId),
       amount: input.amount,
       createdBy: oid(input.createdBy),
-    })
+    }
+    const created = session
+      ? await PaymentAllocation.create([payload], { session })
+      : await PaymentAllocation.create(payload)
+    const doc = Array.isArray(created) ? created[0] : created
     return {
       id: doc._id.toString(),
       paymentId: input.paymentId,
@@ -914,16 +964,34 @@ export async function insertAllocation(input: {
   }
 }
 
-export async function listAllocationsByPayment(paymentId: string) {
+export async function findAllocation(paymentId: string, invoiceId: string) {
+  const paymentObjectId = toObjectId(paymentId)
+  const invoiceObjectId = toObjectId(invoiceId)
+  if (!paymentObjectId || !invoiceObjectId) return null
+  return PaymentAllocation.findOne({ paymentId: paymentObjectId, invoiceId: invoiceObjectId }).lean()
+}
+
+export async function listAllocationsByPayment(paymentId: string, includeReversed = false) {
   const id = toObjectId(paymentId)
   if (!id) return []
-  return PaymentAllocation.find({ paymentId: id }).sort({ createdAt: 1 }).lean()
+  const filter = includeReversed ? { paymentId: id } : { paymentId: id, reversedAt: { $exists: false } }
+  return PaymentAllocation.find(filter).sort({ createdAt: 1 }).lean()
 }
 
 export async function listAllocationsByInvoice(invoiceId: string) {
   const id = toObjectId(invoiceId)
   if (!id) return []
-  return PaymentAllocation.find({ invoiceId: id }).sort({ createdAt: 1 }).lean()
+  return PaymentAllocation.find({ invoiceId: id, reversedAt: { $exists: false } }).sort({ createdAt: 1 }).lean()
+}
+
+export async function markAllocationsReversed(paymentId: string, session?: ClientSession | null) {
+  const id = toObjectId(paymentId)
+  if (!id) return
+  await PaymentAllocation.updateMany(
+    { paymentId: id, reversedAt: { $exists: false } },
+    { $set: { reversedAt: new Date() } },
+    session ? { session } : {},
+  )
 }
 
 export async function listPayments(input: {
@@ -981,9 +1049,12 @@ export async function listPayments(input: {
   return { items: items.map((doc) => toPayment(doc as LeanDoc)), total }
 }
 
-export async function insertReceipt(input: Omit<ReceiptRecord, 'id' | 'createdAt' | 'updatedAt'>) {
+export async function insertReceipt(
+  input: Omit<ReceiptRecord, 'id' | 'createdAt' | 'updatedAt'>,
+  session?: ClientSession | null,
+) {
   try {
-    const doc = await Receipt.create({
+    const payload = {
       ...input,
       organizationId: oid(input.organizationId),
       legalEntityId: oid(input.legalEntityId),
@@ -991,7 +1062,9 @@ export async function insertReceipt(input: Omit<ReceiptRecord, 'id' | 'createdAt
       paymentId: oid(input.paymentId),
       customerId: oid(input.customerId),
       createdBy: oid(input.createdBy),
-    })
+    }
+    const created = session ? await Receipt.create([payload], { session }) : await Receipt.create(payload)
+    const doc = Array.isArray(created) ? created[0] : created
     return toReceipt(doc.toObject() as LeanDoc)
   } catch (error) {
     rethrowDatabaseError(error, 'The receipt could not be saved.')

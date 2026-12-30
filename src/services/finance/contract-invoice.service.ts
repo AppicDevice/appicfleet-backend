@@ -1,7 +1,6 @@
 import { CHARGE_KINDS } from '../../constants/contracts.js'
 import {
   DEFAULT_CURRENCY,
-  DEFAULT_TAX_RATE,
   DOC_STATUSES,
   INVOICE_LINE_SOURCES,
 } from '../../constants/finance.js'
@@ -91,15 +90,19 @@ export function rentalChargeTax(
   if (!flags.addVat && !flags.amountContainsVat) {
     return { taxRatePercent: '0.00', taxAmount: '0.00' }
   }
+  const storedRate =
+    typeof details?.taxRatePercent === 'string' && details.taxRatePercent.trim()
+      ? normalizeMoney(details.taxRatePercent)
+      : '0.00'
   if (flags.amountContainsVat) {
     return {
-      taxRatePercent: DEFAULT_TAX_RATE,
-      taxAmount: splitInclusive(rentalTotal, DEFAULT_TAX_RATE).taxAmount,
+      taxRatePercent: storedRate,
+      taxAmount: splitInclusive(rentalTotal, storedRate).taxAmount,
     }
   }
   return {
-    taxRatePercent: DEFAULT_TAX_RATE,
-    taxAmount: percentOfMoney(rentalTotal, DEFAULT_TAX_RATE),
+    taxRatePercent: storedRate,
+    taxAmount: percentOfMoney(rentalTotal, storedRate),
   }
 }
 
@@ -113,12 +116,12 @@ export async function rentalChargeTaxForContract(
   if (!flags.addVat && !flags.amountContainsVat) {
     return { taxRatePercent: '0.00', taxAmount: '0.00' }
   }
+  const { resolveApplicableTax, taxConfigurationFailure } = await import('../tax/tax-engine.service.js')
   try {
-    const { resolveApplicableTax } = await import('../tax/tax-engine.service.js')
     const resolved = await resolveApplicableTax({
       organizationId: contract.organizationId,
       legalEntityId: contract.legalEntityId,
-      at: contract.startsAt,
+      at: new Date(),
       vatApplicable: true,
       pricingMode: flags.amountContainsVat ? 'INCLUSIVE' : 'EXCLUSIVE',
       transactionType: 'CONTRACT_CHARGE',
@@ -133,8 +136,8 @@ export async function rentalChargeTaxForContract(
       taxRatePercent: resolved.taxRatePercent,
       taxAmount: percentOfMoney(rentalTotal, resolved.taxRatePercent),
     }
-  } catch {
-    return rentalChargeTax(details, rentalTotal)
+  } catch (error) {
+    throw taxConfigurationFailure(error)
   }
 }
 
@@ -265,6 +268,7 @@ export async function ensureInvoiceOnContractActivation(
   ctx: AccessContext,
   contract: ContractRecord,
   meta: RequestMeta,
+  options?: { rethrowPostFailure?: boolean },
 ): Promise<{ invoiceId?: string; created: boolean; posted: boolean; skippedReason?: string }> {
   if (
     contract.status !== 'ACTIVE' &&
@@ -307,6 +311,7 @@ export async function ensureInvoiceOnContractActivation(
           },
           meta,
         })
+        if (options?.rethrowPostFailure) throw error
       }
     }
     return {
@@ -388,6 +393,7 @@ export async function ensureInvoiceOnContractActivation(
       },
       meta,
     })
+    if (options?.rethrowPostFailure) throw error
     return { invoiceId: draft.id, created: true, posted: false, skippedReason: 'auto_post_failed' }
   }
 }
@@ -928,4 +934,3 @@ export async function repairMissingContractAddonInvoice(
   }
 }
 
-void DEFAULT_TAX_RATE

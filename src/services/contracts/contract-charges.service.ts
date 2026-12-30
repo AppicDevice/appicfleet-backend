@@ -1,6 +1,6 @@
 import { ADDON_CATEGORIES, ADDON_CHARGE_TYPES, ADDON_LIABILITY_KINDS } from '../../constants/addons.js'
 import { CHARGE_KINDS } from '../../constants/contracts.js'
-import { DEFAULT_CURRENCY, DEFAULT_TAX_RATE } from '../../constants/finance.js'
+import { DEFAULT_CURRENCY } from '../../constants/finance.js'
 import { listAddons } from '../../repositories/addons/addon.repository.js'
 import {
   findChargeBySource,
@@ -52,12 +52,12 @@ export async function resolveContractChargeTax(contract: ContractRecord): Promis
   if (!flags.addVat && !flags.amountContainsVat) {
     return { ratePercent: '0.00', inclusive: false }
   }
+  const { resolveApplicableTax, taxConfigurationFailure } = await import('../tax/tax-engine.service.js')
   try {
-    const { resolveApplicableTax } = await import('../tax/tax-engine.service.js')
     const resolved = await resolveApplicableTax({
       organizationId: contract.organizationId,
       legalEntityId: contract.legalEntityId,
-      at: contract.startsAt,
+      at: new Date(),
       vatApplicable: true,
       pricingMode: flags.amountContainsVat ? 'INCLUSIVE' : 'EXCLUSIVE',
       transactionType: 'CONTRACT_CHARGE',
@@ -66,8 +66,8 @@ export async function resolveContractChargeTax(contract: ContractRecord): Promis
       ratePercent: normalizeMoney(resolved.taxRatePercent),
       inclusive: flags.amountContainsVat,
     }
-  } catch {
-    return { ratePercent: DEFAULT_TAX_RATE, inclusive: flags.amountContainsVat }
+  } catch (error) {
+    throw taxConfigurationFailure(error)
   }
 }
 
@@ -659,7 +659,8 @@ export async function insertUniqueEventCharge(input: {
   if (existing) return 'duplicate'
   const net = normalizeMoney(input.amount)
   if (net === '0.00') return 'created'
-  const rate = input.taxRatePercent ?? DEFAULT_TAX_RATE
+  const taxPolicy = await resolveContractChargeTax(input.contract)
+  const rate = input.taxRatePercent ?? taxPolicy.ratePercent
   const { taxAmount, totalWithTax } = taxOn(net, rate)
   try {
     await insertCharge({
