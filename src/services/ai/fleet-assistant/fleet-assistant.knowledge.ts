@@ -48,7 +48,10 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
     purpose: 'Individual and corporate customer records, contacts, and document verification.',
     screens: ['Customers'],
     statuses: ['active', 'inactive', 'suspended'],
-    howTo: ['Document status none, pending, verified, or needs_review is updated from the customer documents tab.'],
+    howTo: [
+      'Document status none, pending, verified, or needs_review is updated from the customer documents tab.',
+      'The fleet assistant can create a customer after you confirm the review. Identity documents are added later on the customer record.',
+    ],
   },
   {
     id: 'bookings',
@@ -367,6 +370,12 @@ export function relatedToolsForQuestion(text: string): string[] {
         break
     }
   }
+  if (/\b(how many|total|count|كم)\b/i.test(text)) tools.add('count_records')
+  if (/\b(this month|last month|this year|today|revenue|outstanding)\b/i.test(text)) tools.add('period_metrics')
+  if (/\b(create|add|register|new customer|new booking|new vehicle|new employee)\b/i.test(text)) {
+    tools.add('get_module_schema')
+    tools.add('search_branches')
+  }
   if (/\b(how|what is|explain|where|resolve|fix)\b/i.test(text)) tools.add('module_guide')
-  return [...tools].slice(0, 3)
+  return [...tools].slice(0, 4)
 }

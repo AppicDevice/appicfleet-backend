@@ -19,10 +19,27 @@ export const FLEET_ASSISTANT_READ_TOOLS = [
   'dashboard_overview',
   'diagnose_fleet',
   'fleet_snapshot',
+  'validate_write',
   ...FLEET_ASSISTANT_MODULE_TOOLS,
 ] as const
 
-export const FLEET_ASSISTANT_WRITE_TOOLS = ['update_customer', 'update_vehicle'] as const
+export const FLEET_ASSISTANT_WRITE_TOOLS = [
+  'create_customer',
+  'update_customer',
+  'create_vehicle',
+  'update_vehicle',
+  'create_booking',
+  'update_booking',
+  'create_contract',
+  'create_employee',
+  'update_employee',
+  'create_invoice',
+  'create_payment',
+  'create_vendor',
+  'create_expense',
+  'create_work_order',
+  'create_addon',
+] as const
 
 export type FleetAssistantReadTool = (typeof FLEET_ASSISTANT_READ_TOOLS)[number]
 export type FleetAssistantWriteTool = (typeof FLEET_ASSISTANT_WRITE_TOOLS)[number]
@@ -31,7 +48,7 @@ const readToolSchema = z.enum(FLEET_ASSISTANT_READ_TOOLS)
 const writeToolSchema = z.enum(FLEET_ASSISTANT_WRITE_TOOLS)
 
 const modelTurnSchema = z.object({
-  action: z.enum(['tools', 'reply', 'propose_write']),
+  action: z.enum(['tools', 'reply', 'propose_write', 'collect_form']),
   reply: z.string().optional(),
   tools: z
     .array(
@@ -40,13 +57,18 @@ const modelTurnSchema = z.object({
         args: z.record(z.string(), z.unknown()).optional(),
       }),
     )
-    .max(6)
     .optional(),
   write: z
     .object({
       name: writeToolSchema,
       args: z.record(z.string(), z.unknown()),
-      summary: z.string().trim().min(1).max(500),
+      summary: z.string().trim().min(1).max(2500),
+    })
+    .optional(),
+  form: z
+    .object({
+      name: writeToolSchema,
+      values: z.record(z.string(), z.unknown()).optional(),
     })
     .optional(),
 })
@@ -89,6 +111,15 @@ function coerceModelTurn(value: unknown): FleetAssistantModelTurn | null {
   if (Array.isArray(record.tools)) {
     const tools = modelTurnSchema.safeParse({ action: 'tools', tools: record.tools })
     if (tools.success) return tools.data
+  }
+
+  if (action === 'collect_form' && record.form) {
+    const form = modelTurnSchema.safeParse({
+      action: 'collect_form',
+      form: record.form,
+      reply: typeof record.reply === 'string' ? record.reply : undefined,
+    })
+    if (form.success) return form.data
   }
   return null
 }

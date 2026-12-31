@@ -3,18 +3,28 @@ import type { AccessContext, RequestMeta } from '../../../types/access.js'
 import { conflict, invalidField } from '../../../utils/httpErrors.js'
 import { resolveVehicleOrganization } from '../../vehicles/vehicle-access.js'
 import { createChatCompletion, isOpenAiConfigured, type OpenAiChatMessage } from '../openai.client.js'
-import { isReadTool, parseFleetAssistantModel } from './fleet-assistant.model.js'
+import {
+  isReadTool,
+  parseFleetAssistantModel,
+  type FleetAssistantWriteTool,
+} from './fleet-assistant.model.js'
 import { fleetAssistantKnowledgeText, relatedToolsForQuestion } from './fleet-assistant.knowledge.js'
 import { buildFleetAssistantContext, FLEET_ASSISTANT_SYSTEM_PROMPT } from './fleet-assistant.prompt.js'
 import { fleetAssistantOffTopicReply, isFleetAssistantOffTopic } from './fleet-assistant.scope.js'
 import { executeFleetAssistantRead, executeFleetAssistantWrite } from './fleet-assistant.tools.js'
-
-const MAX_TOOL_ROUNDS = 5
+import {
+  buildFleetAssistantForm,
+  detectFleetAssistantFormIntent,
+  normalizeFleetAssistantFormValues,
+  summarizeFleetAssistantForm,
+  type FleetAssistantPendingForm,
+} from './fleet-assistant.forms.js'
+import { validateFleetAssistantWrite } from './fleet-assistant.writes.js'
 
 export type FleetAssistantChatMessage = { role: 'user' | 'assistant'; content: string }
 
 export type FleetAssistantPendingWrite = {
-  name: 'update_customer' | 'update_vehicle'
+  name: FleetAssistantWriteTool
   arguments: Record<string, unknown>
   summary: string
 }
@@ -22,6 +32,7 @@ export type FleetAssistantPendingWrite = {
 export type FleetAssistantTurnResult = {
   reply: string
   pendingWrite: FleetAssistantPendingWrite | null
+  pendingForm: FleetAssistantPendingForm | null
 }
 
 export function fleetAssistantStatus() {
@@ -39,7 +50,8 @@ export async function runFleetAssistantTurn(
     organizationId?: string
     locale?: string
     messages: FleetAssistantChatMessage[]
-    confirmWrite?: { name: 'update_customer' | 'update_vehicle'; arguments: Record<string, unknown> }
+    confirmWrite?: { name: FleetAssistantWriteTool; arguments: Record<string, unknown> }
+    submitForm?: { name: FleetAssistantWriteTool; values: Record<string, unknown> }
   },
 ): Promise<FleetAssistantTurnResult> {
   if (!isOpenAiConfigured()) {
@@ -52,8 +64,40 @@ export async function runFleetAssistantTurn(
   const organizationId = resolveVehicleOrganization(ctx, input.organizationId)
   const locale = input.locale === 'ar' ? 'ar' : 'en'
 
-  if (!input.confirmWrite && isFleetAssistantOffTopic(input.messages)) {
-    return { reply: fleetAssistantOffTopicReply(locale), pendingWrite: null }
+  if (!input.confirmWrite && !input.submitForm && isFleetAssistantOffTopic(input.messages)) {
+    return { reply: fleetAssistantOffTopicReply(locale), pendingWrite: null, pendingForm: null }
+  }
+
+  if (input.submitForm) {
+    const values = normalizeFleetAssistantFormValues(input.submitForm.name, input.submitForm.values)
+    const checked = await validateFleetAssistantWrite(ctx, organizationId, input.submitForm.name, values)
+    if (!checked.ok) {
+      return {
+        reply: checked.error,
+        pendingWrite: null,
+        pendingForm: await buildFleetAssistantForm(
+          ctx,
+          organizationId,
+          input.submitForm.name,
+          input.submitForm.values,
+          checked.error,
+        ),
+      }
+    }
+    const form = await buildFleetAssistantForm(ctx, organizationId, input.submitForm.name, input.submitForm.values)
+    const summary = summarizeFleetAssistantForm(input.submitForm.name, values, form.fields)
+    return {
+      reply:
+        locale === 'ar'
+          ? 'راجع هذه التفاصيل. أكّد لحفظ السجل.'
+          : 'Please review these details. Confirm to save the record.',
+      pendingWrite: {
+        name: input.submitForm.name,
+        arguments: values,
+        summary,
+      },
+      pendingForm: null,
+    }
   }
 
   if (input.confirmWrite) {
@@ -62,6 +106,7 @@ export async function runFleetAssistantTurn(
       meta,
       input.confirmWrite.name,
       input.confirmWrite.arguments,
+      organizationId,
     )
     const reply = await completeReply({
       organizationId,
@@ -71,11 +116,24 @@ export async function runFleetAssistantTurn(
         ? `The confirmed write succeeded. Result: ${JSON.stringify(written.data)}`
         : `The confirmed write failed: ${written.error}`,
     })
-    return { reply, pendingWrite: null }
+    return { reply, pendingWrite: null, pendingForm: null }
+  }
+
+  const lastUser = [...input.messages].reverse().find((row) => row.role === 'user')?.content ?? ''
+  const formIntent = detectFleetAssistantFormIntent(lastUser)
+  if (formIntent) {
+    const form = await buildFleetAssistantForm(ctx, organizationId, formIntent)
+    return {
+      reply:
+        locale === 'ar'
+          ? 'املأ الحقول أدناه ثم تابع.'
+          : 'Fill in the fields below, then continue.',
+      pendingWrite: null,
+      pendingForm: form,
+    }
   }
 
   const snapshot = await executeFleetAssistantRead(ctx, organizationId, 'fleet_snapshot', {})
-  const lastUser = [...input.messages].reverse().find((row) => row.role === 'user')?.content ?? ''
   const prefetchNames = relatedToolsForQuestion(lastUser).filter(isReadTool)
   const prefetched = await Promise.all(
     prefetchNames.map(async (name) => ({
@@ -117,7 +175,7 @@ export async function runFleetAssistantTurn(
     ...input.messages.map((row) => ({ role: row.role, content: row.content })),
   ]
 
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+  while (true) {
     const content = await createChatCompletion({
       messages,
       temperature: 0.2,
@@ -149,6 +207,18 @@ export async function runFleetAssistantTurn(
           arguments: turn.write.args,
           summary: turn.write.summary,
         },
+        pendingForm: null,
+      }
+    }
+
+    if (turn.action === 'collect_form' && turn.form?.name) {
+      const form = await buildFleetAssistantForm(ctx, organizationId, turn.form.name, turn.form.values ?? {})
+      return {
+        reply:
+          turn.reply?.trim() ||
+          (locale === 'ar' ? 'املأ الحقول أدناه ثم تابع.' : 'Fill in the fields below, then continue.'),
+        pendingWrite: null,
+        pendingForm: form,
       }
     }
 
@@ -157,14 +227,10 @@ export async function runFleetAssistantTurn(
       return {
         reply: 'I could not complete that lookup. Please ask again.',
         pendingWrite: null,
+        pendingForm: null,
       }
     }
-    return { reply, pendingWrite: null }
-  }
-
-  return {
-    reply: 'I reached the lookup limit. Ask a narrower question about one module, record, or invoice.',
-    pendingWrite: null,
+    return { reply, pendingWrite: null, pendingForm: null }
   }
 }
 

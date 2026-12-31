@@ -46,7 +46,19 @@ import { workforceDashboard } from '../../workforce/summary.service.js'
 import { listAddonDirectory } from '../../addons/addon.service.js'
 import { listBranchDirectory } from '../../branches/branch.service.js'
 import { listLegalEntityDirectory } from '../../legal-entities/legal-entity.service.js'
+import { searchAvailability } from '../../bookings/booking.service.js'
+import { availabilityQuerySchema } from '../../../validations/booking.validation.js'
+import { getPayment } from '../../finance/payment.service.js'
+import { listExpenseCategoryDirectory } from '../../procurement/expense.service.js'
+import { listCustomerDirectory } from '../../customers/customer.service.js'
+import { listVehicleDirectory } from '../../vehicles/vehicle.service.js'
+import { listBookingDirectory } from '../../bookings/booking.service.js'
+import { listContractDirectory } from '../../contracts/contract.service.js'
+import { listInvoiceDirectory } from '../../finance/invoice.service.js'
+import { listFineDirectory } from '../../charges/fine.service.js'
+import { getDashboardOverview } from '../../reporting/dashboard.service.js'
 import { fleetAssistantModuleGuide } from './fleet-assistant.knowledge.js'
+import { fleetAssistantDropdownOptions, fleetAssistantModuleSchema } from './fleet-assistant.catalog.js'
 
 const LIST_LIMIT = 50
 
@@ -101,6 +113,13 @@ function listQuery(organizationId: string, args: Record<string, unknown>) {
 
 export const FLEET_ASSISTANT_MODULE_TOOLS = [
   'module_guide',
+  'get_module_schema',
+  'get_dropdown_options',
+  'count_records',
+  'period_metrics',
+  'search_vehicle_availability',
+  'get_payment',
+  'search_expense_categories',
   'search_addons',
   'accounting_overview',
   'search_accounts',
@@ -159,6 +178,70 @@ export function isModuleReadTool(name: string): name is (typeof FLEET_ASSISTANT_
   return (FLEET_ASSISTANT_MODULE_TOOLS as readonly string[]).includes(name)
 }
 
+async function countRecords(ctx: AccessContext, organizationId: string, args: Record<string, unknown>) {
+  const moduleName = (textArg(args, 'module') ?? '').toLowerCase().replace(/[\s-]+/g, '_')
+  const status = textArg(args, 'status')?.toUpperCase().replace(/[\s-]+/g, '_')
+  const search = textArg(args, 'search')
+  const base = { organizationId, page: 1, limit: 1, pageSize: 1, search, status }
+
+  const loaders: Record<string, () => Promise<unknown>> = {
+    customers: () => listCustomerDirectory(ctx, base),
+    vehicles: () => listVehicleDirectory(ctx, { ...base, status: status as never }),
+    bookings: () => listBookingDirectory(ctx, { ...base, status: status as never }),
+    contracts: () => listContractDirectory(ctx, { ...base, status: status as never, activeOnly: args.activeOnly === true }),
+    invoices: () => listInvoiceDirectory(ctx, { ...base, paymentStatus: textArg(args, 'paymentStatus') }),
+    payments: () => listPaymentDirectory(ctx, base),
+    employees: () => listEmployeeDirectory(ctx, { ...base, employeeCategory: textArg(args, 'employeeCategory') }),
+    vendors: () => listVendorDirectory(ctx, base),
+    expenses: () => listExpenseDirectory(ctx, base),
+    work_orders: () => listWorkOrderDirectory(ctx, base),
+    fines: () => listFineDirectory(ctx, base),
+    addons: () => listAddonDirectory(ctx, base),
+    leads: () => listLeadDirectory(ctx, base),
+  }
+
+  const aliases: Record<string, string> = {
+    customer: 'customers',
+    vehicle: 'vehicles',
+    booking: 'bookings',
+    contract: 'contracts',
+    invoice: 'invoices',
+    payment: 'payments',
+    employee: 'employees',
+    driver: 'employees',
+    drivers: 'employees',
+    supplier: 'vendors',
+    suppliers: 'vendors',
+    vendor: 'vendors',
+    expense: 'expenses',
+    maintenance: 'work_orders',
+    work_order: 'work_orders',
+    fine: 'fines',
+    addon: 'addons',
+  }
+  const key = aliases[moduleName] ?? moduleName
+  if (!moduleName) {
+    const totals: Record<string, number | { error: string }> = {}
+    await Promise.all(
+      Object.entries(loaders).map(async ([name, load]) => {
+        totals[name] = await totalOf(load)
+      }),
+    )
+    return { totals, status: status ?? null, search: search ?? null }
+  }
+  const load = loaders[key]
+  if (!load) {
+    return { error: `Unknown module ${moduleName}.`, modules: Object.keys(loaders) }
+  }
+  const page = asRecord(await load())
+  return {
+    module: key,
+    total: typeof page.total === 'number' ? page.total : 0,
+    status: status ?? null,
+    search: search ?? null,
+  }
+}
+
 async function totalOf(load: () => Promise<unknown>): Promise<number | { error: string }> {
   try {
     const page = await load()
@@ -182,6 +265,78 @@ export async function runModuleRead(
   switch (name) {
     case 'module_guide':
       return fleetAssistantModuleGuide(textArg(args, 'module'))
+    case 'get_module_schema':
+      return fleetAssistantModuleSchema(textArg(args, 'module'))
+    case 'get_dropdown_options':
+      return fleetAssistantDropdownOptions(textArg(args, 'kind'))
+    case 'count_records':
+      return countRecords(ctx, organizationId, args)
+    case 'period_metrics': {
+      const requested = (textArg(args, 'preset') ?? 'this_month').toLowerCase().replace(/[\s-]+/g, '_')
+      const from = textArg(args, 'from')
+      const to = textArg(args, 'to')
+      const lastYear = requested === 'last_year'
+      const year = new Date().getUTCFullYear() - 1
+      const query = {
+        organizationId,
+        preset: lastYear || from || to ? 'custom' : requested,
+        ...(lastYear
+          ? { from: new Date(`${year}-01-01T00:00:00.000Z`), to: new Date(`${year + 1}-01-01T00:00:00.000Z`) }
+          : {}),
+        ...(from ? { from: new Date(from) } : {}),
+        ...(to ? { to: new Date(to) } : {}),
+      }
+      const [dashboard, reports] = await Promise.all([
+        getDashboardOverview(ctx, query),
+        getReportsOverview(ctx, query),
+      ])
+      return {
+        preset: requested,
+        range: reports.range,
+        dashboardKpis: dashboard.kpis,
+        fleetStatus: dashboard.charts.fleetStatus,
+        bookingPerformance: reports.bookingPerformance,
+        revenue: reports.revenue,
+        utilization: reports.utilization,
+        note: 'Dashboard revenue is posted invoices for the selected period. Collected payments are a separate metric. Booking value is not invoiced revenue.',
+      }
+    }
+    case 'search_vehicle_availability': {
+      const parsed = availabilityQuerySchema.parse({
+        organizationId,
+        startsAt: textArg(args, 'startsAt'),
+        endsAt: textArg(args, 'endsAt'),
+        branchId: textArg(args, 'branchId'),
+        category: textArg(args, 'category'),
+      })
+      const result = await searchAvailability(ctx, parsed)
+      return {
+        startsAt: result.startsAt,
+        endsAt: result.endsAt,
+        total: result.items.length,
+        items: result.items.slice(0, LIST_LIMIT),
+      }
+    }
+    case 'get_payment': {
+      const id = textArg(args, 'id')
+      if (!id) throw new Error('A valid record id is required.')
+      const payment = asRecord(await getPayment(ctx, id))
+      return pick(payment, [
+        'id',
+        'paymentNumber',
+        'documentNumber',
+        'customerName',
+        'status',
+        'method',
+        'amount',
+        'unallocatedAmount',
+        'paymentDate',
+      ])
+    }
+    case 'search_expense_categories': {
+      const rows = await listExpenseCategoryDirectory(ctx, organizationId)
+      return { total: rows.length, items: rows }
+    }
     case 'search_addons':
       return pageSummary(
         await listAddonDirectory(ctx, {
@@ -320,8 +475,14 @@ export async function runModuleRead(
       }
     }
     case 'search_payments':
-      return pageSummary(await listPaymentDirectory(ctx, query), (row) =>
-        pick(row, ['id', 'documentNumber', 'customerName', 'status', 'method', 'amount', 'paymentDate']),
+      return pageSummary(
+        await listPaymentDirectory(ctx, {
+          ...query,
+          customerId: textArg(args, 'customerId'),
+          paymentFrom: textArg(args, 'from') ? new Date(textArg(args, 'from')!) : undefined,
+          paymentTo: textArg(args, 'to') ? new Date(textArg(args, 'to')!) : undefined,
+        }),
+        (row) => pick(row, ['id', 'paymentNumber', 'documentNumber', 'customerName', 'status', 'method', 'amount', 'paymentDate']),
       )
     case 'search_receipts':
       return pageSummary(await listReceiptDirectory(ctx, query), (row) =>
@@ -507,7 +668,12 @@ export async function runModuleRead(
         pick(row, ['id', 'displayName', 'status', 'email']),
       )
     case 'reports_overview':
-      return getReportsOverview(ctx, { organizationId, preset: 'this_month' })
+      return getReportsOverview(ctx, {
+        organizationId,
+        preset: textArg(args, 'preset') ?? 'this_month',
+        ...(textArg(args, 'from') ? { from: new Date(textArg(args, 'from')!) } : {}),
+        ...(textArg(args, 'to') ? { to: new Date(textArg(args, 'to')!) } : {}),
+      })
     case 'search_branches':
       return pageSummary(await listBranchDirectory(ctx, query), (row) =>
         pick(row, ['id', 'name', 'code', 'status']),

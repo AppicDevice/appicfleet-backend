@@ -4,14 +4,8 @@ import { PERMISSIONS } from '../../../constants/permissions.js'
 import { AppError } from '../../../exceptions/AppError.js'
 import type { AccessContext, RequestMeta } from '../../../types/access.js'
 import { invalidField } from '../../../utils/httpErrors.js'
-import {
-  updateCustomerBodySchema,
-  type ListCustomersQuery,
-} from '../../../validations/customer.validation.js'
-import {
-  updateVehicleBodySchema,
-  type ListVehiclesQuery,
-} from '../../../validations/vehicle.validation.js'
+import { type ListCustomersQuery } from '../../../validations/customer.validation.js'
+import { type ListVehiclesQuery } from '../../../validations/vehicle.validation.js'
 import type { ListBookingsQuery } from '../../../validations/booking.validation.js'
 import type { ListContractsQuery } from '../../../validations/contract.validation.js'
 import { objectIdSchema } from '../../../validations/common.validation.js'
@@ -20,7 +14,6 @@ import { getBooking, listBookingDirectory } from '../../bookings/booking.service
 import { getFine, listFineDirectory } from '../../charges/fine.service.js'
 import { getContract, getContractRegisterStats, listContractDirectory } from '../../contracts/contract.service.js'
 import {
-  changeCustomer,
   getCustomer,
   getCustomerRegisterStats,
   listCustomerDirectory,
@@ -30,7 +23,6 @@ import { getDashboardOverview } from '../../reporting/dashboard.service.js'
 import { getLatestRta } from '../../rta/rta.service.js'
 import { getLatestSalik } from '../../salik/salik.service.js'
 import {
-  changeVehicle,
   getVehicle,
   getVehicleRegisterStats,
   listVehicleDirectory,
@@ -42,6 +34,10 @@ import {
   type FleetAssistantWriteTool,
 } from './fleet-assistant.model.js'
 import { isModuleReadTool, moduleDiagnose, moduleSnapshot, runModuleRead } from './fleet-assistant.modules.js'
+import {
+  executeFleetAssistantWriteOp,
+  validateFleetAssistantWrite,
+} from './fleet-assistant.writes.js'
 
 const LIST_LIMIT = 50
 
@@ -229,6 +225,8 @@ async function runRead(
         limit: LIST_LIMIT,
         search,
         plate: textArg(args, 'plate'),
+        customerId: textArg(args, 'customerId'),
+        vehicleId: textArg(args, 'vehicleId'),
         status: upper(textArg(args, 'status')) as ListContractsQuery['status'],
         activeOnly: args.activeOnly === true,
       } as ListContractsQuery)
@@ -247,6 +245,10 @@ async function runRead(
         limit: LIST_LIMIT,
         search,
         status: upper(textArg(args, 'status')) as ListBookingsQuery['status'],
+        customerId: textArg(args, 'customerId'),
+        vehicleId: textArg(args, 'vehicleId'),
+        pickupFrom: textArg(args, 'from') ? new Date(textArg(args, 'from')!) : undefined,
+        pickupTo: textArg(args, 'to') ? new Date(textArg(args, 'to')!) : undefined,
       } as ListBookingsQuery)
       return pageSummary(page, itemsOf(page).map(pickBooking))
     }
@@ -259,6 +261,7 @@ async function runRead(
         limit: LIST_LIMIT,
         search,
         paymentStatus: textArg(args, 'paymentStatus'),
+        customerId: textArg(args, 'customerId'),
       })
       return pageSummary(page, itemsOf(page).map(pickInvoice))
     }
@@ -325,8 +328,18 @@ async function runRead(
             : 'RTA snapshots are ingest records. They are not operational fines until imported or matched on the Fines screen.',
       }
     }
+    case 'validate_write': {
+      const writeName = textArg(args, 'name')
+      if (!writeName || !isWriteTool(writeName)) return { error: 'A supported write name is required.' }
+      return validateFleetAssistantWrite(ctx, organizationId, writeName, args.args ?? args)
+    }
     case 'dashboard_overview': {
-      const overview = await getDashboardOverview(ctx, { organizationId, preset: 'this_month' })
+      const overview = await getDashboardOverview(ctx, {
+        organizationId,
+        preset: textArg(args, 'preset') ?? 'this_month',
+        from: textArg(args, 'from') ? new Date(textArg(args, 'from')!) : undefined,
+        to: textArg(args, 'to') ? new Date(textArg(args, 'to')!) : undefined,
+      })
       return {
         kpis: overview.kpis,
         fleetStatus: overview.charts.fleetStatus,
@@ -535,33 +548,13 @@ export async function executeFleetAssistantWrite(
   meta: RequestMeta,
   name: string,
   rawArgs: unknown,
+  organizationId?: string,
 ): Promise<ToolResult> {
   if (!isWriteTool(name)) return { ok: false, error: `Unknown write ${name}.` }
-  const args = asRecord(rawArgs)
-  try {
-    if (name === 'update_customer') {
-      assertPermission(ctx, PERMISSIONS.CUSTOMER_UPDATE)
-      const body = updateCustomerBodySchema.parse({
-        ...(textArg(args, 'phone') ? { phone: textArg(args, 'phone') } : {}),
-        ...(textArg(args, 'email') ? { email: textArg(args, 'email') } : {}),
-        ...(textArg(args, 'notes') ? { notes: textArg(args, 'notes') } : {}),
-      })
-      const updated = await changeCustomer(ctx, idArg(args), body, meta)
-      return { ok: true, data: pickCustomer(asRecord(updated)) }
-    }
-    assertPermission(ctx, PERMISSIONS.VEHICLE_UPDATE)
-    const mileage = args.mileageKm
-    const body = updateVehicleBodySchema.parse({
-      ...(textArg(args, 'notes') ? { notes: textArg(args, 'notes') } : {}),
-      ...(typeof mileage === 'number' ? { mileageKm: mileage } : {}),
-    })
-    return { ok: true, data: pickVehicle(asRecord(await changeVehicle(ctx, idArg(args), body, meta))) }
-  } catch (error) {
-    if (error && typeof error === 'object' && 'issues' in error) {
-      return { ok: false, error: 'The write payload was invalid.' }
-    }
-    return catchError(error)
-  }
+  const resolvedOrganizationId =
+    organizationId ?? ctx.organizationId ?? textArg(asRecord(rawArgs), 'organizationId')
+  if (!resolvedOrganizationId) return { ok: false, error: 'An organization is required for this write.' }
+  return executeFleetAssistantWriteOp(ctx, meta, resolvedOrganizationId, name, rawArgs)
 }
 
 export type { FleetAssistantWriteTool }

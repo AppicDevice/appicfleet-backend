@@ -41,6 +41,8 @@ export function isLargeJsonUpload(method: string, path: string): boolean {
     if (/\/organizations\/?$/.test(path)) return true
     // Salik / RTA ingest payloads can include long trip and fine arrays.
     if (/\/salik\/?$/.test(path) || /\/rta\/?$/.test(path)) return true
+    // Long assistant chats send the full conversation history.
+    if (path.endsWith('/assistant/chat')) return true
   }
   if (upper === 'PATCH') {
     if (/\/vendors\/[^/]+\/?$/.test(path)) return true
