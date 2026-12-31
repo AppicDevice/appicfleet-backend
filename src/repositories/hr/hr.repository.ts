@@ -406,6 +406,26 @@ export async function findEmployeeByUserId(
   return doc ? toEmployee(doc as LeanDoc) : null
 }
 
+export async function findEmployeeByWorkEmail(
+  organizationId: string,
+  workEmail: string,
+  excludeEmployeeId?: string,
+): Promise<EmployeeRecord | null> {
+  const orgId = toObjectId(organizationId)
+  const email = workEmail.trim().toLowerCase()
+  if (!orgId || !email) return null
+  const escaped = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const filter: FilterQuery<unknown> = {
+    organizationId: orgId,
+    workEmail: { $regex: `^${escaped}$`, $options: 'i' },
+    deletedAt: null,
+  }
+  const excludeId = excludeEmployeeId ? toObjectId(excludeEmployeeId) : null
+  if (excludeId) filter._id = { $ne: excludeId }
+  const doc = await Employee.findOne(filter).lean()
+  return doc ? toEmployee(doc as LeanDoc) : null
+}
+
 export async function listEmployees(input: {
   organizationId: string
   branchIds?: string[]

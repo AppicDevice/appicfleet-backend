@@ -229,8 +229,27 @@ function restoreVerifiedFacts(
   return next
 }
 
-function resolveAssistantTimezone(_value?: string): string {
+async function resolveAssistantTimezone(
+  ctx: AccessContext,
+  organizationId: string,
+  draft?: ContractAssistantDraft,
+): Promise<string> {
   // Browser/client timezone is ignored. Rental clocks use the branch IANA zone.
+  if (draft?.vehicleId && !draft.createNewVehicle) {
+    const vehicle = await findVehicleById(draft.vehicleId)
+    if (vehicle?.branchId) return resolveBranchTimezone(vehicle.branchId)
+  }
+  const scopedIds = ctx.accessAllBranches ? [] : [...ctx.branchIds]
+  if (scopedIds.length === 1) return resolveBranchTimezone(scopedIds[0])
+  const branches =
+    scopedIds.length > 1
+      ? await findBranchesByIds(scopedIds)
+      : await findBranchesByOrganization(organizationId)
+  const zones = [
+    ...new Set(branches.map((branch) => branch.timezone?.trim()).filter((zone): zone is string => Boolean(zone))),
+  ]
+  if (zones.length === 1) return resolveFleetTimezone(zones[0])
+  if (draft?.timezone?.trim()) return resolveFleetTimezone(draft.timezone)
   return FLEET_DEFAULT_TIMEZONE
 }
 
@@ -787,7 +806,7 @@ export async function runContractAssistantTurn(
   const prior = sanitizeDraftIds(clearCustomerReferenceFromVehicleFields(input.draft ?? {}))
   const latestUserText = lastUserText(input.messages)
   const inferredPlate = extractPlateCandidate(latestUserText)
-  const timeZone = resolveAssistantTimezone(input.timezone)
+  const timeZone = await resolveAssistantTimezone(ctx, organizationId, prior)
   const priorTimezone = prior.timezone || timeZone
   const seededPrior = {
     ...(!prior.vehiclePlate && inferredPlate ? { ...prior, vehiclePlate: inferredPlate } : prior),
@@ -1266,7 +1285,7 @@ export async function createContractFromAssistantDraft(
     return getContract(ctx, existing.id)
   }
   let draft = sanitizeDraftIds(clearCustomerReferenceFromVehicleFields({ ...input.draft }))
-  const createTimezone = draft.timezone || FLEET_DEFAULT_TIMEZONE
+  const createTimezone = await resolveAssistantTimezone(ctx, organizationId, draft)
   draft.startsAt = normalizeDraftInstant(draft.startsAt, createTimezone)
   draft.endsAt = normalizeDraftInstant(draft.endsAt, createTimezone)
   draft.timezone = createTimezone

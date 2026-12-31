@@ -227,6 +227,10 @@ export const ACCOUNT_ROLES = {
   OUTPUT_VAT: 'OUTPUT_VAT',
   /** Recoverable input VAT — used when the legal entity has mapped the role. */
   INPUT_VAT: 'INPUT_VAT',
+  OTHER_REVENUE: 'OTHER_REVENUE',
+  CARD_CLEARING: 'CARD_CLEARING',
+  ONLINE_PAYMENT_CLEARING: 'ONLINE_PAYMENT_CLEARING',
+  CHEQUES_RECEIVABLE: 'CHEQUES_RECEIVABLE',
 } as const
 export type AccountRole = (typeof ACCOUNT_ROLES)[keyof typeof ACCOUNT_ROLES]
 
@@ -272,6 +276,27 @@ export const DEFAULT_CHART_SEED: ReadonlyArray<{
   { code: '1000', name: 'Assets', accountType: ACCOUNT_TYPES.ASSET },
   { code: '1100', name: 'Cash', accountType: ACCOUNT_TYPES.ASSET, parentCode: '1000', role: ACCOUNT_ROLES.CASH },
   { code: '1110', name: 'Bank', accountType: ACCOUNT_TYPES.ASSET, parentCode: '1000', role: ACCOUNT_ROLES.BANK },
+  {
+    code: '1120',
+    name: 'Card Clearing',
+    accountType: ACCOUNT_TYPES.ASSET,
+    parentCode: '1000',
+    role: ACCOUNT_ROLES.CARD_CLEARING,
+  },
+  {
+    code: '1130',
+    name: 'Online Payment Clearing',
+    accountType: ACCOUNT_TYPES.ASSET,
+    parentCode: '1000',
+    role: ACCOUNT_ROLES.ONLINE_PAYMENT_CLEARING,
+  },
+  {
+    code: '1140',
+    name: 'Cheques Receivable',
+    accountType: ACCOUNT_TYPES.ASSET,
+    parentCode: '1000',
+    role: ACCOUNT_ROLES.CHEQUES_RECEIVABLE,
+  },
   {
     code: '1200',
     name: 'Accounts Receivable',
@@ -372,6 +397,13 @@ export const DEFAULT_CHART_SEED: ReadonlyArray<{
     accountType: ACCOUNT_TYPES.REVENUE,
     parentCode: '4000',
     role: ACCOUNT_ROLES.TOLL_RECOVERY_REVENUE,
+  },
+  {
+    code: '4400',
+    name: 'Other Revenue',
+    accountType: ACCOUNT_TYPES.REVENUE,
+    parentCode: '4000',
+    role: ACCOUNT_ROLES.OTHER_REVENUE,
   },
   { code: '5000', name: 'Expenses', accountType: ACCOUNT_TYPES.EXPENSE },
   {

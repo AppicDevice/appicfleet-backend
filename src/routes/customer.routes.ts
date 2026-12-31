@@ -9,6 +9,7 @@ import {
   deactivateContactHandler,
   downloadDocumentHandler,
   getCustomerHandler,
+  getCustomerStatementHandler,
   getCustomerStatsHandler,
   listContactsHandler,
   listCustomersHandler,
@@ -75,6 +76,12 @@ customerRouter.get(
   requirePermission(PERMISSIONS.CUSTOMER_VIEW),
   validate({ query: customerRevealQuerySchema, params: customerIdParamsSchema }),
   getCustomerHandler,
+)
+customerRouter.get(
+  '/:id/statement',
+  requirePermission(PERMISSIONS.CUSTOMER_VIEW),
+  validate({ params: customerIdParamsSchema }),
+  getCustomerStatementHandler,
 )
 customerRouter.patch(
   '/:id',

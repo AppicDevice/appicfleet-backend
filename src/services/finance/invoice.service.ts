@@ -4,6 +4,7 @@ import {
   INVOICE_LINE_SOURCES,
   type DocStatus,
 } from '../../constants/finance.js'
+import { CHARGE_KINDS } from '../../constants/contracts.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 import { findCustomerById } from '../../repositories/customers/customer.repository.js'
@@ -780,6 +781,36 @@ async function executePostInvoice(
   )
   const totals = calculateInvoice(stamped)
   assertIssuedTaxDocument(totals)
+  const rentalKinds = new Set<string>([
+    CHARGE_KINDS.RENTAL,
+    CHARGE_KINDS.EXTENSION,
+    CHARGE_KINDS.AMENDMENT,
+    CHARGE_KINDS.VEHICLE_ADJUSTMENT,
+  ])
+  const charges = existing.contractId ? await listCharges(existing.contractId) : []
+  const kindById = new Map(charges.map((row) => [String(row._id), String(row.kind)]))
+  const hasNegativeRevenue = totals.lines.some(
+    (line) => compareMoney(line.taxableAmount, '0.00') < 0 || compareMoney(line.taxAmount, '0.00') < 0,
+  )
+  const revenueLines = hasNegativeRevenue
+    ? undefined
+    : totals.lines.map((line) => {
+        const kind = line.sourceId ? kindById.get(line.sourceId) : undefined
+        const revenueRole =
+          kind != null
+            ? rentalKinds.has(kind)
+              ? ('RENTAL_REVENUE' as const)
+              : ('OTHER_REVENUE' as const)
+            : existing.contractId
+              ? ('RENTAL_REVENUE' as const)
+              : ('OTHER_REVENUE' as const)
+        return {
+          taxableAmount: line.taxableAmount,
+          taxAmount: line.taxAmount,
+          revenueRole,
+          description: line.description,
+        }
+      })
   const snapshotAt = new Date()
   await replaceInvoiceLines(existing.id, existing.organizationId, persistedInvoiceLines(totals, snapshotAt))
   await persistInvoiceDraft(existing.id, DOC_STATUSES.DRAFT, {
@@ -806,6 +837,7 @@ async function executePostInvoice(
       amount: totals.totalAmount,
       taxAmount: totals.taxAmount,
       taxableAmount: totals.taxableAmount,
+      revenueLines,
       currency: existing.currency,
       description: `Invoice ${existing.documentNumber ?? existing.id}${
         [...new Set(totals.lines.map((line) => line.taxCode).filter(Boolean))].length

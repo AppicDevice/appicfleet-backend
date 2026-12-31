@@ -152,6 +152,7 @@ export const ledgerQuerySchema = paginationQuerySchema.extend({
   legalEntityId: objectIdSchema.optional(),
   customerId: objectIdSchema.optional(),
   vendorId: objectIdSchema.optional(),
+  sourceType: z.string().trim().max(64).optional(),
 })
 
 export const trialBalanceQuerySchema = z.object({

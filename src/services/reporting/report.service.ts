@@ -12,7 +12,8 @@ import {
   assertReportsAccess,
   resolveReportScope,
 } from './reporting-access.js'
-import { resolveReportDateRange, resolveUpcomingWindow } from './date-range.js'
+import { dateOnlyUtcRange, resolveReportDateRange, resolveUpcomingWindow } from './date-range.js'
+import { resolveReportTimezone } from './report-timezone.js'
 
 type CommonQuery = {
   organizationId?: string
@@ -29,12 +30,13 @@ type CommonQuery = {
   order?: 'asc' | 'desc'
 }
 
-function rangeFrom(query: CommonQuery) {
+async function rangeFrom(ctx: AccessContext, query: CommonQuery) {
+  const timezone = await resolveReportTimezone(ctx, query)
   return resolveReportDateRange({
     preset: query.preset,
     from: query.from,
     to: query.to,
-    timezone: query.timezone,
+    timezone,
   })
 }
 
@@ -48,7 +50,7 @@ function pickGroupBy(from: Date, toExclusive: Date): RevenueGroupBy {
 export async function getReportsOverview(ctx: AccessContext, query: CommonQuery) {
   assertReportsAccess(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const groupBy = pickGroupBy(range.from, range.toExclusive)
   const [bookingStatuses, fleet, contracts, revenue, creditNotes, utilization] = await Promise.all([
     repo.countBookingsByStatus(scope, range.from, range.toExclusive),
@@ -102,7 +104,7 @@ export async function getBookingReport(
 ) {
   assertOperationalReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const pagination = resolvePagination(query)
   const [page, performance] = await Promise.all([
     repo.listBookingsReport(scope, {
@@ -177,7 +179,7 @@ export async function getFleetUtilizationReport(
 ) {
   assertOperationalReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const pagination = resolvePagination(query)
   const [page, snapshot] = await Promise.all([
     repo.fleetUtilizationByVehicle(scope, range.from, range.toExclusive, {
@@ -207,7 +209,7 @@ export async function getFleetUtilizationReport(
 export async function getCustomerReport(ctx: AccessContext, query: CommonQuery & { search?: string }) {
   assertOperationalReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const pagination = resolvePagination(query)
   const [page, performance] = await Promise.all([
     repo.listCustomersReport(scope, {
@@ -238,9 +240,9 @@ export async function getContractReport(
 ) {
   assertOperationalReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const pagination = resolvePagination(query)
-  const upcoming = resolveUpcomingWindow(query.upcomingWindow)
+  const upcoming = resolveUpcomingWindow(query.upcomingWindow, new Date(), range.timezone)
   const [page, active, overdue, upcomingReturns, byStatus] = await Promise.all([
     repo.listContractsReport(scope, {
       from: range.from,
@@ -290,12 +292,12 @@ export async function getPaymentReport(
 ) {
   assertFinancialReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const pagination = resolvePagination(query)
   const [page, totals] = await Promise.all([
     repo.listPaymentsReport(scope, {
-      from: range.from,
-      toExclusive: range.toExclusive,
+      from: dateOnlyUtcRange(range).from,
+      toExclusive: dateOnlyUtcRange(range).toExclusive,
       status: query.status?.toUpperCase(),
       method: query.method?.toUpperCase(),
       customerId: query.customerId,
@@ -304,7 +306,7 @@ export async function getPaymentReport(
       sort: query.sort ?? 'paymentDate',
       order: query.order ?? 'desc',
     }),
-    repo.sumCompletedPayments(scope, range.from, range.toExclusive),
+    repo.sumCompletedPayments(scope, dateOnlyUtcRange(range).from, dateOnlyUtcRange(range).toExclusive),
   ])
   return {
     summary: totals,
@@ -346,7 +348,7 @@ export async function getExpenseReport(
 ) {
   assertFinancialReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const pagination = resolvePagination(query)
   const page = await repo.listExpensesReport(scope, {
     from: range.from,
@@ -376,7 +378,7 @@ export async function getMaintenanceReport(
 ) {
   assertOperationalReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const pagination = resolvePagination(query)
   const page = await repo.listMaintenanceReport(scope, {
     from: range.from,
@@ -406,7 +408,7 @@ export async function getFinesReport(
 ) {
   assertOperationalReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const pagination = resolvePagination(query)
   const kind = query.kind?.toUpperCase() as 'FINE' | 'TOLL' | undefined
   const [page, metrics] = await Promise.all([
@@ -439,7 +441,7 @@ export async function getFinesReport(
 export async function getRefundsReport(ctx: AccessContext, query: CommonQuery & { status?: string }) {
   assertFinancialReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const pagination = resolvePagination(query)
   const page = await repo.listRefundsReport(scope, {
     from: range.from,
@@ -477,7 +479,7 @@ export async function getVatReportForDashboard(
 export async function getEInvoiceReport(ctx: AccessContext, query: CommonQuery) {
   assertFinancialReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const rows = await repo.eInvoiceStatusReport(scope, range.from, range.toExclusive)
   return {
     generatedAt: new Date().toISOString(),
@@ -495,7 +497,7 @@ export async function getProfitabilityReport(
 ) {
   assertFinancialReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const dimension = query.dimension ?? 'branch'
   const rows = await repo.profitabilityFoundation(scope, range.from, range.toExclusive, dimension)
   return {
@@ -512,9 +514,9 @@ export async function getRevenueTrendReport(
 ) {
   assertFinancialReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const groupBy = (query.groupBy?.toUpperCase() as RevenueGroupBy) || pickGroupBy(range.from, range.toExclusive)
-  const series = await repo.revenueTrend(scope, range.from, range.toExclusive, groupBy)
+  const series = await repo.revenueTrend(scope, range.from, range.toExclusive, groupBy, range.timezone)
   return {
     groupBy: groupBy.toLowerCase(),
     from: range.from.toISOString(),
@@ -529,7 +531,7 @@ export async function getSalesReport(
 ) {
   assertFinancialReports(ctx)
   const scope = resolveReportScope(ctx, query)
-  const range = rangeFrom(query)
+  const range = await rangeFrom(ctx, query)
   const pagination = resolvePagination(query)
   const page = await repo.listSalesReport(scope, {
     from: range.from,
@@ -537,6 +539,7 @@ export async function getSalesReport(
     status: query.status?.toUpperCase(),
     vehicleId: query.vehicleId,
     search: query.search,
+    timezone: range.timezone,
     skip: pagination.skip,
     take: pagination.take,
     sort: query.sort ?? 'createdAt',

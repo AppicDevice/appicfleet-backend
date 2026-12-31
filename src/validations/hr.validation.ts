@@ -206,6 +206,7 @@ export const updateEmployeeBodySchema = z
     leavePolicyId: objectIdSchema.nullable().optional(),
     holidayCalendarKey: clearableText(64),
     commissionPlanId: objectIdSchema.nullable().optional(),
+    createLoginAccount: z.boolean().optional(),
     password: z
       .string()
       .min(10, 'Password must be at least 10 characters')
@@ -232,6 +233,15 @@ export const updateEmployeeBodySchema = z
   })
   .refine((value) => Object.values(value).some((item) => item !== undefined), {
     message: 'Provide at least one field',
+  })
+  .superRefine((value, context) => {
+    if (value.createLoginAccount && !value.password) {
+      context.addIssue({
+        code: 'custom',
+        message: 'A password is required to create a login account',
+        path: ['password'],
+      })
+    }
   })
 
 export const changeStatusBodySchema = z.object({

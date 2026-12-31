@@ -17,6 +17,7 @@ import {
   getCustomerRegisterStats,
   listCustomerDirectory,
 } from '../../services/customers/customer.service.js'
+import { getCustomerStatement } from '../../services/customers/customer-statement.service.js'
 import {
   archiveDocument,
   downloadDocument,
@@ -77,6 +78,12 @@ export const getCustomerHandler = asyncHandler(async (req, res) => {
     getValidated<ValidatedRequest<unknown, CustomerRevealQuery, CustomerIdParams>>(req)
   const customer = await getCustomer(requireAccess(req), params.id, query.reveal)
   sendSuccess(res, 'Customer retrieved successfully.', customer)
+})
+
+export const getCustomerStatementHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  const statement = await getCustomerStatement(requireAccess(req), params.id)
+  sendSuccess(res, 'Customer statement retrieved successfully.', statement)
 })
 
 export const updateCustomerHandler = asyncHandler(async (req, res) => {

@@ -11,7 +11,10 @@ import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { forbiddenError, invalidField, notFound } from '../../utils/httpErrors.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission } from '../authorization/authorization.service.js'
-import { resolveReportDateRange } from '../reporting/date-range.js'
+import { dateOnlyUtcRange, resolveReportDateRange } from '../reporting/date-range.js'
+import { resolveSharedBranchTimezone } from '../reporting/report-timezone.js'
+import { findBranchById } from '../../repositories/branches/branch.repository.js'
+import { formatFleetDate, resolveFleetTimezone } from '../vehicles/fleet-timezone.js'
 import { toInvestorProfileResource } from './investor.mapper.js'
 import {
   canAccessReport,
@@ -59,11 +62,13 @@ async function buildInvestorOverview(
   const reportingScope = toReportingScope(effective)
   if (!reportingScope) return emptyOverview(investor, generatedAt)
 
+  const timezone =
+    query.timezone?.trim() || (await resolveSharedBranchTimezone(effective.branchIds)) || 'UTC'
   const range = resolveReportDateRange({
     preset: query.preset,
     from: query.from,
     to: query.to,
-    timezone: query.timezone,
+    timezone,
   })
 
   const financialAllowed = ctx.permissions.has(PERMISSIONS.INVESTOR_VIEW_FINANCIAL)
@@ -76,7 +81,7 @@ async function buildInvestorOverview(
       ? reportRepo.sumPostedInvoiceRevenue(reportingScope, range.from, range.toExclusive)
       : Promise.resolve({ amount: null as string | null, count: 0, currency: null }),
     financialAllowed
-      ? reportRepo.revenueTrend(reportingScope, range.from, range.toExclusive, 'DAY')
+      ? reportRepo.revenueTrend(reportingScope, range.from, range.toExclusive, 'DAY', range.timezone)
       : Promise.resolve([]),
   ])
 
@@ -254,15 +259,17 @@ export async function getInvestorFinancialSummary(
       netPerformanceAvailable: false,
     }
   }
+  const timezone =
+    query.timezone?.trim() || (await resolveSharedBranchTimezone(effective.branchIds)) || 'UTC'
   const range = resolveReportDateRange({
     preset: query.preset,
     from: query.from,
     to: query.to,
-    timezone: query.timezone,
+    timezone,
   })
   const [revenue, payments, receivables] = await Promise.all([
     reportRepo.sumPostedInvoiceRevenue(reportingScope, range.from, range.toExclusive),
-    reportRepo.sumCompletedPayments(reportingScope, range.from, range.toExclusive),
+    reportRepo.sumCompletedPayments(reportingScope, dateOnlyUtcRange(range).from, dateOnlyUtcRange(range).toExclusive),
     reportRepo.sumOutstandingReceivables(reportingScope),
   ])
   return {
@@ -304,6 +311,17 @@ export async function listInvestorContracts(
     return true
   })
   const slice = filtered.slice(pagination.skip, pagination.skip + pagination.take)
+  const branchIds = [...new Set(slice.map((row) => row.branchId))]
+  const branchZones = new Map(
+    (
+      await Promise.all(
+        branchIds.map(async (id) => {
+          const branch = await findBranchById(id)
+          return [id, branch?.timezone] as const
+        }),
+      )
+    ).filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
+  )
   return toPaginated(
     slice.map((row) => ({
       id: row.id,
@@ -312,6 +330,7 @@ export async function listInvestorContracts(
       vehicleId: row.vehicleId,
       startsAt: row.startsAt.toISOString(),
       endsAt: row.endsAt.toISOString(),
+      timezone: resolveFleetTimezone(row.timezone || branchZones.get(row.branchId)),
       status: toPublicEnum(row.status as never),
       branchId: row.branchId,
       // Customer PII withheld from investor projection.
@@ -388,7 +407,11 @@ export async function exportInvestorReportCsv(
   } else if (key === INVESTOR_REPORT_KEYS.CONTRACT_PERFORMANCE) {
     const contracts = await listInvestorContracts(ctx, investor, { page: 1, pageSize: 100 })
     headers = ['contractNumber', 'vehiclePlate', 'status', 'startsAt', 'endsAt', 'branchId']
-    rows = contracts.items as Array<Record<string, unknown>>
+    rows = contracts.items.map((row) => ({
+      ...row,
+      startsAt: formatFleetDate(row.startsAt, row.timezone) ?? row.startsAt,
+      endsAt: formatFleetDate(row.endsAt, row.timezone) ?? row.endsAt,
+    }))
   } else {
     const summary = await getInvestorFinancialSummary(ctx, investor, {})
     headers = ['revenue', 'payments', 'outstandingReceivables', 'currency']

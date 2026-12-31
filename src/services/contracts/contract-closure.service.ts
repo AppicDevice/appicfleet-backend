@@ -1,13 +1,16 @@
 import {
+  CHARGE_KINDS,
   CLOSURE_DEPOSIT_STATUSES,
   CLOSURE_FINANCIAL_STATUSES,
   CLOSURE_OPERATIONAL_STATUSES,
   CLOSURE_READINESS_STATUSES,
   CONTRACT_STATUSES,
 } from '../../constants/contracts.js'
-import { DEPOSIT_STATUSES, DOC_STATUSES } from '../../constants/finance.js'
+import { REFUND_SOURCES, REFUND_STATUSES } from '../../constants/charges.js'
+import { DEPOSIT_STATUSES, DOC_STATUSES, INVOICE_LINE_SOURCES, PAYMENT_STATUSES } from '../../constants/finance.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { PHYSICAL_STATUSES, toPublicEnum } from '../../constants/vehicles.js'
+import { listRefundsForContract } from '../../repositories/charges/charges.repository.js'
 import {
   allocateSettlementNumber,
   findIssuedFinalStatement,
@@ -20,14 +23,19 @@ import {
   type ContractRecord,
   type ContractSettlementRecord,
 } from '../../repositories/contracts/contract.repository.js'
-import { listDeposits, listInvoices } from '../../repositories/finance/finance.repository.js'
+import {
+  findPaymentById,
+  listAllocationsByInvoice,
+  listDeposits,
+  listInvoiceLines,
+  listInvoices,
+} from '../../repositories/finance/finance.repository.js'
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { addMoney, compareMoney, normalizeMoney } from '../../utils/money.js'
 import { conflict, invalidField } from '../../utils/httpErrors.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission } from '../authorization/authorization.service.js'
-import { selectBillableCharges } from './contract-rules.js'
 import { loadAccessibleContract } from './contract-access.js'
 import { runFinancialOperation } from '../finance/financial-operation.service.js'
 import { FINANCIAL_OPERATION_TYPES } from '../finance/financial-operation-rules.js'
@@ -54,6 +62,7 @@ export type SettlementResource = {
   totalAmount: string
   isTaxInvoice: boolean
   disclaimer: string
+  snapshot?: Record<string, unknown>
   issuedAt?: string
   createdAt: string
 }
@@ -89,9 +98,224 @@ function toSettlementResource(row: ContractSettlementRecord): SettlementResource
     totalAmount: row.totalAmount,
     isTaxInvoice: row.isTaxInvoice,
     disclaimer: row.disclaimer,
+    snapshot: row.snapshot,
     issuedAt: row.issuedAt?.toISOString(),
     createdAt: row.createdAt.toISOString(),
   }
+}
+
+function moneyOf(value: unknown): string {
+  if (value == null) return '0.00'
+  const text = String(value).trim().replace(/,/g, '')
+  if (!text || !/^-?\d+(\.\d+)?$/.test(text)) return '0.00'
+  return normalizeMoney(text)
+}
+
+async function buildFinalStatementSnapshot(contract: ContractRecord) {
+  const { loadContractFinancials } = await import('./contract-financial-summary.service.js')
+  const financials = await loadContractFinancials(contract)
+  const postedInvoices = financials.invoices.filter((row) => row.status === DOC_STATUSES.POSTED)
+  const charges = await listCharges(contract.id)
+  const chargeKindById = new Map(
+    charges.map((row) => {
+      const doc = row as { _id: { toString(): string }; kind: string }
+      return [String(doc._id), String(doc.kind).toUpperCase()]
+    }),
+  )
+
+  let originalRentalAmount = '0.00'
+  let extensionAmount = '0.00'
+  let additionalCharges = '0.00'
+  let vatAmount = '0.00'
+  let discountAmount = '0.00'
+  let totalInvoiceAmount = '0.00'
+  let paymentsReceived = '0.00'
+  let creditedAmount = '0.00'
+  let outstandingBalance = '0.00'
+  const invoiceRows: Array<Record<string, string>> = []
+  const paymentRows: Array<Record<string, string>> = []
+  const seenPayments = new Set<string>()
+  let classifiedLineCount = 0
+  let originalRentalSourceId: string | undefined
+  let extensionSourceId: string | undefined
+
+  if (postedInvoices.length > 0) {
+    for (const invoice of postedInvoices) {
+      const invoiceTotal = moneyOf(invoice.totalAmount)
+      const invoiceVat = moneyOf(invoice.taxAmount)
+      const invoiceDiscount = moneyOf(invoice.discountTotal)
+      const invoicePaid = moneyOf(invoice.paidAmount)
+      const invoiceOutstanding = moneyOf(invoice.outstandingAmount)
+      totalInvoiceAmount = addMoney(totalInvoiceAmount, invoiceTotal)
+      vatAmount = addMoney(vatAmount, invoiceVat)
+      discountAmount = addMoney(discountAmount, invoiceDiscount)
+      paymentsReceived = addMoney(paymentsReceived, invoicePaid)
+      creditedAmount = addMoney(creditedAmount, moneyOf(invoice.creditedAmount))
+      outstandingBalance = addMoney(outstandingBalance, invoiceOutstanding)
+      invoiceRows.push({
+        id: invoice.id,
+        documentNumber: invoice.documentNumber ?? invoice.id,
+        totalAmount: invoiceTotal,
+        taxAmount: invoiceVat,
+        discountTotal: invoiceDiscount,
+        paidAmount: invoicePaid,
+        creditedAmount: moneyOf(invoice.creditedAmount),
+        outstandingAmount: invoiceOutstanding,
+      })
+
+      const lines = await listInvoiceLines(invoice.id)
+      for (const line of lines) {
+        classifiedLineCount += 1
+        const sourceId = line.sourceId ? String(line.sourceId) : undefined
+        const kind =
+          line.sourceType === INVOICE_LINE_SOURCES.CONTRACT_CHARGE && sourceId
+            ? chargeKindById.get(sourceId)
+            : undefined
+        const gross = moneyOf(line.lineTotal)
+        if (kind === CHARGE_KINDS.RENTAL) {
+          originalRentalAmount = addMoney(originalRentalAmount, gross)
+          originalRentalSourceId = originalRentalSourceId ?? sourceId
+        } else if (kind === CHARGE_KINDS.EXTENSION) {
+          extensionAmount = addMoney(extensionAmount, gross)
+          extensionSourceId = extensionSourceId ?? sourceId
+        } else {
+          additionalCharges = addMoney(additionalCharges, gross)
+        }
+      }
+
+      const allocations = await listAllocationsByInvoice(invoice.id)
+      for (const allocation of allocations) {
+        const paymentId = String(allocation.paymentId)
+        const payment = await findPaymentById(paymentId)
+        if (!payment || payment.status !== PAYMENT_STATUSES.COMPLETED) continue
+        const key = `${payment.id}:${invoice.id}`
+        if (seenPayments.has(key)) continue
+        seenPayments.add(key)
+        paymentRows.push({
+          id: payment.id,
+          paymentNumber: payment.paymentNumber ?? payment.id,
+          invoiceNumber: invoice.documentNumber ?? invoice.id,
+          amount: moneyOf(allocation.amount),
+          paymentDate: payment.paymentDate.toISOString(),
+          method: toPublicEnum(payment.method),
+        })
+      }
+    }
+    if (classifiedLineCount === 0) {
+      originalRentalAmount = financials.issuedOriginalRental
+        ? moneyOf(financials.issuedOriginalRental.lineTotal)
+        : addMoney(
+            moneyOf(financials.summary.originalContractAmount),
+            moneyOf(financials.summary.originalVatAmount),
+          )
+      originalRentalSourceId = financials.issuedOriginalRental?.chargeId
+      extensionAmount = moneyOf(financials.summary.extensionRentalCharges)
+      additionalCharges = addMoney(
+        moneyOf(financials.summary.additionalRentalCharges),
+        moneyOf(financials.summary.replacementRentalAdjustments),
+      )
+    }
+  } else {
+    originalRentalAmount = addMoney(
+      moneyOf(financials.summary.originalContractAmount),
+      moneyOf(financials.summary.originalVatAmount),
+    )
+    extensionAmount = moneyOf(financials.summary.extensionRentalCharges)
+    additionalCharges = addMoney(
+      moneyOf(financials.summary.additionalRentalCharges),
+      moneyOf(financials.summary.replacementRentalAdjustments),
+    )
+    vatAmount = moneyOf(financials.summary.contractVat)
+    totalInvoiceAmount = moneyOf(financials.summary.contractGrandTotal)
+    paymentsReceived = moneyOf(financials.summary.paidAmount)
+    outstandingBalance = moneyOf(financials.summary.outstandingBalance)
+  }
+
+  const refunds = (await listRefundsForContract(contract.organizationId, contract.id)).filter(
+    (row) =>
+      row.status === REFUND_STATUSES.COMPLETED && String(row.sourceKind).toUpperCase() !== REFUND_SOURCES.DEPOSIT,
+  )
+  const refundTotal = refunds.reduce((sum, row) => addMoney(sum, moneyOf(row.amount)), '0.00')
+
+  const snapshot = {
+    customerName: contract.customerSnapshot?.displayName ?? '',
+    customerPhone: contract.customerSnapshot?.phone ?? '',
+    contractNumber: contract.contractNumber,
+    vehiclePlate: contract.currentPlate ?? '',
+    vehicleName: contract.currentVehicleName ?? '',
+    originalRentalAmount,
+    extensionAmount,
+    additionalCharges,
+    discountAmount,
+    vatAmount,
+    totalInvoiceAmount,
+    paymentsReceived,
+    creditedAmount,
+    refunds: refundTotal,
+    outstandingBalance,
+    invoices: invoiceRows,
+    payments: paymentRows,
+    refundsList: refunds.map((row) => ({
+      id: row.id,
+      documentNumber: row.documentNumber ?? row.id,
+      amount: moneyOf(row.amount),
+      sourceKind: toPublicEnum(row.sourceKind),
+      status: toPublicEnum(row.status),
+    })),
+    source: postedInvoices.length > 0 ? 'posted_invoices' : 'contract_charges',
+  }
+
+  const lines = [
+    {
+      description: 'Original rental including VAT',
+      amount: originalRentalAmount,
+      sourceKind: postedInvoices.length > 0 ? 'INVOICE' : 'CONTRACT_CHARGE',
+      sourceId: originalRentalSourceId,
+    },
+    {
+      description: 'Extension including VAT',
+      amount: extensionAmount,
+      sourceKind: postedInvoices.length > 0 ? 'INVOICE' : 'CONTRACT_CHARGE',
+      sourceId: extensionSourceId,
+    },
+    {
+      description: 'Additional charges including VAT',
+      amount: additionalCharges,
+      sourceKind: postedInvoices.length > 0 ? 'INVOICE' : 'CONTRACT_CHARGE',
+    },
+    {
+      description: 'Discounts',
+      amount: discountAmount,
+      sourceKind: 'INVOICE',
+    },
+    {
+      description: 'VAT amount',
+      amount: vatAmount,
+      sourceKind: postedInvoices.length > 0 ? 'INVOICE' : 'CONTRACT_CHARGE',
+    },
+    {
+      description: 'Total invoice amount',
+      amount: totalInvoiceAmount,
+      sourceKind: postedInvoices.length > 0 ? 'INVOICE' : 'CONTRACT_CHARGE',
+    },
+    {
+      description: 'Payments received',
+      amount: paymentsReceived,
+      sourceKind: 'INVOICE',
+    },
+    {
+      description: 'Refunds',
+      amount: refundTotal,
+      sourceKind: 'REFUND',
+    },
+    {
+      description: 'Outstanding balance',
+      amount: outstandingBalance,
+      sourceKind: 'INVOICE',
+    },
+  ]
+
+  return { snapshot, lines, totalAmount: totalInvoiceAmount, outstandingBalance }
 }
 
 /** Recompute independent closure states from live deposits, invoices, return, vehicle. */
@@ -223,6 +447,16 @@ export async function updateContractClosure(
     if (!(Object.values(CLOSURE_OPERATIONAL_STATUSES) as string[]).includes(upper)) {
       throw invalidField('operationalStatus', 'Invalid operational closure status.')
     }
+    if (
+      upper === CLOSURE_OPERATIONAL_STATUSES.CLOSED &&
+      contract.status !== CONTRACT_STATUSES.COMPLETED &&
+      contract.status !== CONTRACT_STATUSES.TERMINATED
+    ) {
+      throw invalidField(
+        'operationalStatus',
+        'Operational closure requires the contract to be completed first.',
+      )
+    }
     next.operationalStatus = upper as ContractClosureState['operationalStatus']
     if (upper === CLOSURE_OPERATIONAL_STATUSES.CLOSED) next.operationalClosedAt = new Date()
   }
@@ -230,6 +464,15 @@ export async function updateContractClosure(
     const upper = body.financialStatus.toUpperCase()
     if (!(Object.values(CLOSURE_FINANCIAL_STATUSES) as string[]).includes(upper)) {
       throw invalidField('financialStatus', 'Invalid financial closure status.')
+    }
+    if (
+      upper === CLOSURE_FINANCIAL_STATUSES.SETTLED &&
+      base.financialStatus === CLOSURE_FINANCIAL_STATUSES.OPEN
+    ) {
+      throw invalidField(
+        'financialStatus',
+        'Financial settlement cannot be marked while invoices still have an outstanding balance.',
+      )
     }
     next.financialStatus = upper as ContractClosureState['financialStatus']
     if (upper === CLOSURE_FINANCIAL_STATUSES.SETTLED) next.financialSettledAt = new Date()
@@ -316,57 +559,7 @@ async function executeIssueFinalStatement(ctx: AccessContext, id: string, meta: 
     throw invalidField('return', 'Record return (or complete operationally) before a final statement.')
   }
 
-  try {
-    const { ensureRentalCharge } = await import('../finance/contract-invoice.service.js')
-    await ensureRentalCharge(contract, ctx.userId)
-  } catch {
-    // Settlement still uses stored charges if rental repair cannot run.
-  }
-
-  const charges = await listCharges(contract.id)
-  let issuedOriginal: { chargeId: string; taxableAmount: string } | null = null
-  try {
-    const { loadContractFinancials } = await import('./contract-financial-summary.service.js')
-    const financials = await loadContractFinancials(contract)
-    issuedOriginal = financials.issuedOriginalRental
-      ? {
-          chargeId: financials.issuedOriginalRental.chargeId,
-          taxableAmount: financials.issuedOriginalRental.taxableAmount,
-        }
-      : null
-  } catch {
-    issuedOriginal = null
-  }
-  const mapped = charges.map((row) => {
-    const doc = row as {
-      _id: { toString(): string }
-      kind: string
-      sourceId: string
-      supersededBy?: string
-      totalAmount: string
-    }
-    const id = String(doc._id)
-    return {
-      id,
-      kind: String(doc.kind),
-      sourceId: String(doc.sourceId),
-      supersededBy: doc.supersededBy ? String(doc.supersededBy) : undefined,
-      totalAmount:
-        issuedOriginal && id === issuedOriginal.chargeId
-          ? issuedOriginal.taxableAmount
-          : String(doc.totalAmount),
-    }
-  })
-  const billableIds = new Set(selectBillableCharges(mapped).map((row) => row.id))
-  const lines = mapped
-    .filter((charge) => billableIds.has(charge.id))
-    .map((charge) => ({
-      description: `${toPublicEnum(charge.kind)} charge`,
-      amount: normalizeMoney(charge.totalAmount),
-      sourceKind: 'CONTRACT_CHARGE',
-      sourceId: charge.id,
-    }))
-  const totalAmount = lines.reduce((sum, line) => addMoney(sum, line.amount), '0.00')
+  const built = await buildFinalStatementSnapshot(contract)
   const statementNumber = await allocateSettlementNumber(contract.organizationId)
   const statement = await insertFinalStatement({
     organizationId: contract.organizationId,
@@ -376,16 +569,13 @@ async function executeIssueFinalStatement(ctx: AccessContext, id: string, meta: 
     customerId: contract.customerId,
     statementNumber,
     currency: (contract.currency ?? 'AED').toUpperCase(),
-    lines,
-    totalAmount,
+    lines: built.lines,
+    totalAmount: built.totalAmount,
+    snapshot: built.snapshot,
     createdBy: ctx.userId,
   })
 
   const closure = await recomputeClosureState(contract, ctx.userId)
-  if (closure.financialStatus === CLOSURE_FINANCIAL_STATUSES.OPEN && lines.length === 0) {
-    closure.financialStatus = CLOSURE_FINANCIAL_STATUSES.SETTLED
-    closure.financialSettledAt = new Date()
-  }
   await patchContractClosure(contract.id, contract.organizationId, {
     ...closure,
     updatedBy: ctx.userId,
@@ -402,7 +592,8 @@ async function executeIssueFinalStatement(ctx: AccessContext, id: string, meta: 
       finalStatement: true,
       statementNumber,
       isTaxInvoice: false,
-      totalAmount,
+      totalAmount: built.totalAmount,
+      outstandingBalance: built.outstandingBalance,
     },
     meta,
   })

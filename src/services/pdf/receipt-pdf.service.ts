@@ -13,6 +13,8 @@ import type { AccessContext } from '../../types/access.js'
 import { normalizeMoney } from '../../utils/money.js'
 import { assertPermission } from '../authorization/authorization.service.js'
 import { loadAccessibleReceipt } from '../finance/finance-access.js'
+import { resolveBranchTimezone } from '../contracts/contract-timezone.js'
+import { formatFleetDate, formatFleetDateOnly } from '../vehicles/fleet-timezone.js'
 import { applyLetterheadPdf } from './apply-letterhead.js'
 import { resolvePdfBranding } from './pdf-branding.js'
 import { ReceiptPdfDocument, type ReceiptPdfData } from './receipt-pdf.js'
@@ -119,6 +121,7 @@ export async function downloadReceiptPdf(ctx: AccessContext, receiptId: string) 
       }
     }),
   )
+  const timeZone = await resolveBranchTimezone(receipt.branchId)
   const method = METHOD_LABELS[receipt.method] ?? { en: receipt.method, ar: receipt.method }
   const trn =
     (taxConfig?.vatRegistrationNumber ? String(taxConfig.vatRegistrationNumber).trim() : '') ||
@@ -129,12 +132,12 @@ export async function downloadReceiptPdf(ctx: AccessContext, receiptId: string) 
     receiptNumber: receipt.receiptNumber,
     status: titleCaseStatus(receipt.status),
     currency: receipt.currency,
-    issuedAt: receipt.issuedAt.toISOString().slice(0, 10),
+    issuedAt: formatFleetDate(receipt.issuedAt, timeZone) ?? '',
     customerName: receipt.customerDisplayName,
     customerPhone: customer?.phone,
     customerTrn: customer?.vatNumber,
     paymentNumber: payment?.paymentNumber,
-    paymentDate: payment?.paymentDate.toISOString().slice(0, 10),
+    paymentDate: formatFleetDateOnly(payment?.paymentDate),
     methodEn: method.en,
     methodAr: method.ar,
     externalReference: payment?.externalReference,

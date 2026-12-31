@@ -4,6 +4,7 @@ import {
   DEPOSIT_EVENT_KINDS,
   DOC_STATUSES,
   INVOICE_LINE_SOURCES,
+  PAYMENT_STATUSES,
   type DepositStatus,
   type DocStatus,
   type InvoiceSortField,
@@ -745,6 +746,47 @@ async function customerIdsForSearch(organizationId: ReturnType<typeof toObjectId
   return customers.map((row) => row._id)
 }
 
+async function contractIdsForInvoiceSearch(
+  organizationId: NonNullable<ReturnType<typeof toObjectId>>,
+  search: string,
+  scope?: { branchIds?: string[]; legalEntityIds?: string[] },
+) {
+  const pattern = { $regex: escapeRegex(search), $options: 'i' }
+  const filter: FilterQuery<unknown> = {
+    organizationId,
+    deletedAt: null,
+    $or: [{ contractNumber: pattern }, { currentPlate: pattern }],
+  }
+  if (scope?.branchIds) {
+    filter.branchId = { $in: scope.branchIds.map((id) => toObjectId(id)).filter(Boolean) }
+  }
+  if (scope?.legalEntityIds) {
+    filter.legalEntityId = { $in: scope.legalEntityIds.map((id) => toObjectId(id)).filter(Boolean) }
+  }
+  const contracts = await Contract.find(filter).select('_id').lean()
+  return contracts.map((row) => row._id)
+}
+
+async function invoiceSearchOr(
+  organizationId: NonNullable<ReturnType<typeof toObjectId>>,
+  search: string,
+  scope?: { branchIds?: string[]; legalEntityIds?: string[] },
+) {
+  const pattern = { $regex: escapeRegex(search), $options: 'i' }
+  const [customerIds, contractIds] = await Promise.all([
+    customerIdsForSearch(organizationId, search),
+    contractIdsForInvoiceSearch(organizationId, search, scope),
+  ])
+  return [
+    { documentNumber: pattern },
+    { customerDisplayName: pattern },
+    { contractNumber: pattern },
+    { vehiclePlate: pattern },
+    ...(customerIds.length ? [{ customerId: { $in: customerIds } }] : []),
+    ...(contractIds.length ? [{ contractId: { $in: contractIds } }] : []),
+  ]
+}
+
 export async function listInvoices(input: {
   organizationId: string
   branchIds?: string[]
@@ -796,13 +838,11 @@ export async function listInvoices(input: {
   if (input.paymentStatus === 'PARTIAL') {
     filter.$and = [{ paidAmount: { $ne: '0.00' } }, { $expr: { $lt: ['$paidAmount', '$totalAmount'] } }]
   }
-  if (input.search) {
-    const ids = await customerIdsForSearch(organizationId, input.search)
-    filter.$or = [
-      { documentNumber: { $regex: escapeRegex(input.search), $options: 'i' } },
-      { customerDisplayName: { $regex: escapeRegex(input.search), $options: 'i' } },
-      ...(ids.length ? [{ customerId: { $in: ids } }] : []),
-    ]
+  if (input.search?.trim()) {
+    filter.$or = await invoiceSearchOr(organizationId, input.search.trim(), {
+      branchIds: input.branchIds,
+      legalEntityIds: input.legalEntityIds,
+    })
   }
   excludeTrashedContractInvoices(filter, await trashedContractIdsForOrganization(organizationId))
   const sort: Record<string, SortOrder> = { [input.sort]: input.order === 'asc' ? 1 : -1 }
@@ -831,13 +871,11 @@ export async function countInvoiceStats(input: {
   }
   if (input.branchId) filter.branchId = oid(input.branchId)
   if (input.customerId) filter.customerId = oid(input.customerId)
-  if (input.search) {
-    const ids = await customerIdsForSearch(organizationId, input.search)
-    filter.$or = [
-      { documentNumber: { $regex: escapeRegex(input.search), $options: 'i' } },
-      { customerDisplayName: { $regex: escapeRegex(input.search), $options: 'i' } },
-      ...(ids.length ? [{ customerId: { $in: ids } }] : []),
-    ]
+  if (input.search?.trim()) {
+    filter.$or = await invoiceSearchOr(organizationId, input.search.trim(), {
+      branchIds: input.branchIds,
+      legalEntityIds: input.legalEntityIds,
+    })
   }
   excludeTrashedContractInvoices(filter, await trashedContractIdsForOrganization(organizationId))
   const now = new Date()
@@ -964,11 +1002,25 @@ export async function insertAllocation(input: {
   }
 }
 
-export async function findAllocation(paymentId: string, invoiceId: string) {
+export async function findAllocation(paymentId: string, invoiceId: string, session?: ClientSession | null) {
   const paymentObjectId = toObjectId(paymentId)
   const invoiceObjectId = toObjectId(invoiceId)
   if (!paymentObjectId || !invoiceObjectId) return null
-  return PaymentAllocation.findOne({ paymentId: paymentObjectId, invoiceId: invoiceObjectId }).lean()
+  const query = PaymentAllocation.findOne({ paymentId: paymentObjectId, invoiceId: invoiceObjectId })
+  if (session) query.session(session)
+  return query.lean()
+}
+
+export async function deletePaymentAllocations(paymentId: string, session?: ClientSession | null) {
+  const objectId = toObjectId(paymentId)
+  if (!objectId) return
+  await PaymentAllocation.deleteMany({ paymentId: objectId }, session ? { session } : undefined)
+}
+
+export async function deletePendingPayment(paymentId: string, session?: ClientSession | null) {
+  const objectId = toObjectId(paymentId)
+  if (!objectId) return
+  await Payment.deleteOne({ _id: objectId, status: PAYMENT_STATUSES.PENDING }, session ? { session } : undefined)
 }
 
 export async function listAllocationsByPayment(paymentId: string, includeReversed = false) {
@@ -1648,6 +1700,14 @@ export async function attachIdempotencyPayment(organizationId: string, key: stri
     { organizationId: oid(organizationId), key },
     { $set: { paymentId: oid(paymentId) } },
   )
+}
+
+export async function releaseUnattachedIdempotencyKey(organizationId: string, key: string) {
+  await FinanceIdempotency.deleteOne({
+    organizationId: oid(organizationId),
+    key,
+    $or: [{ paymentId: { $exists: false } }, { paymentId: null }],
+  })
 }
 
 export async function findIdempotency(organizationId: string, key: string) {

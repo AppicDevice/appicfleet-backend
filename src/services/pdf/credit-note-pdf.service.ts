@@ -14,6 +14,8 @@ import { notFound } from '../../utils/httpErrors.js'
 import { normalizeMoney } from '../../utils/money.js'
 import { assertAnyPermission } from '../authorization/authorization.service.js'
 import { canAccessFinanceRecord } from '../finance/finance-access.js'
+import { resolveBranchTimezone } from '../contracts/contract-timezone.js'
+import { formatFleetDate } from '../vehicles/fleet-timezone.js'
 import { InvoicePdfDocument, type InvoicePdfData } from './invoice-pdf.js'
 import { resolvePdfBranding } from './pdf-branding.js'
 import { renderPdfToBuffer } from './render-pdf.js'
@@ -22,6 +24,7 @@ export function buildCreditNotePdfData(
   note: CreditNoteRecord,
   lines: Array<Record<string, unknown>>,
   invoice?: InvoiceRecord | null,
+  timeZone = 'UTC',
 ): InvoicePdfData {
   const rates = [
     ...new Set(lines.map((line) => normalizeMoney(String(line.taxRatePercent ?? '0.00')))),
@@ -31,7 +34,7 @@ export function buildCreditNotePdfData(
     status: note.status.toLowerCase(),
     paymentStatus: 'credited',
     currency: note.currency,
-    documentDate: note.documentDate.toISOString().slice(0, 10),
+    documentDate: formatFleetDate(note.documentDate, timeZone) ?? '',
     contractNumber: invoice?.contractNumber,
     vehicleLabel: invoice?.vehicleName,
     plate: invoice?.vehiclePlate,
@@ -72,12 +75,13 @@ export async function downloadCreditNotePdf(ctx: AccessContext, creditNoteId: st
     findOrganizationById(note.organizationId),
   ])
   const { branding } = await resolvePdfBranding(organization?.name ?? 'Fleet', organization?.pdfBranding)
+  const timeZone = await resolveBranchTimezone(note.branchId)
   const bytes = await renderPdfToBuffer(
     createElement(InvoicePdfDocument, {
       branding,
       titleEn: 'Tax Credit Note',
       titleAr: 'إشعار دائن ضريبي',
-      data: buildCreditNotePdfData(note, lines as Array<Record<string, unknown>>, invoice),
+      data: buildCreditNotePdfData(note, lines as Array<Record<string, unknown>>, invoice, timeZone),
     }),
   )
   return {

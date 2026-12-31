@@ -49,6 +49,7 @@ export function toJournalResource(journal: JournalRecord) {
     sourceModule: toPublicEnum(journal.sourceModule),
     sourceType: journal.sourceType ? toPublicEnum(journal.sourceType) : undefined,
     sourceId: journal.sourceId,
+    customerId: journal.customerId,
     fiscalPeriodId: journal.fiscalPeriodId,
     status: toPublicEnum(journal.status),
     currency: journal.currency,

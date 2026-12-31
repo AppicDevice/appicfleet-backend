@@ -852,7 +852,16 @@ export async function getFleetCalendar(
   const { resolveFleetTimezone } = await import('./fleet-timezone.js')
   const { FLEET_DEFAULT_TIMEZONE, TURNAROUND_BUFFER_MINUTES } = await import('../../constants/vehicles.js')
   const filteredBranch = query.branchId ? branches.find((branch) => branch?.id === query.branchId) : undefined
-  const timezone = resolveFleetTimezone(filteredBranch?.timezone ?? FLEET_DEFAULT_TIMEZONE)
+  const uniqueZones = [
+    ...new Set(
+      branches
+        .map((branch) => branch?.timezone?.trim())
+        .filter((zone): zone is string => Boolean(zone)),
+    ),
+  ]
+  const timezone = resolveFleetTimezone(
+    filteredBranch?.timezone ?? (uniqueZones.length === 1 ? uniqueZones[0] : FLEET_DEFAULT_TIMEZONE),
+  )
 
   const { VehicleAssignment } = await import('../../models/vehicle-assignment.model.js')
   const { Contract, ContractReplacement } = await import('../../models/contract.model.js')

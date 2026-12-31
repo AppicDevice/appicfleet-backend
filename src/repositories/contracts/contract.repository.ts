@@ -123,6 +123,7 @@ export type ContractSettlementRecord = {
   totalAmount: string
   isTaxInvoice: boolean
   disclaimer: string
+  snapshot?: Record<string, unknown>
   issuedAt?: Date
   issuedBy?: string
   createdBy: string
@@ -1457,6 +1458,7 @@ function toSettlement(doc: {
   totalAmount: string
   isTaxInvoice: boolean
   disclaimer: string
+  snapshot?: Record<string, unknown>
   issuedAt?: Date
   issuedBy?: { toString(): string }
   createdBy: { toString(): string }
@@ -1483,6 +1485,7 @@ function toSettlement(doc: {
     totalAmount: doc.totalAmount,
     isTaxInvoice: Boolean(doc.isTaxInvoice),
     disclaimer: doc.disclaimer,
+    snapshot: doc.snapshot,
     issuedAt: doc.issuedAt,
     issuedBy: doc.issuedBy?.toString(),
     createdBy: doc.createdBy.toString(),
@@ -1535,6 +1538,7 @@ export async function insertFinalStatement(input: {
   currency: string
   lines: Array<{ description: string; amount: string; sourceKind?: string; sourceId?: string }>
   totalAmount: string
+  snapshot?: Record<string, unknown>
   createdBy: string
 }): Promise<ContractSettlementRecord> {
   try {
@@ -1550,8 +1554,10 @@ export async function insertFinalStatement(input: {
       currency: input.currency,
       lines: input.lines,
       totalAmount: input.totalAmount,
+      snapshot: input.snapshot,
       isTaxInvoice: false,
-      disclaimer: 'Final statement — not a tax invoice. Do not use for tax filing.',
+      disclaimer:
+        'Final statement — not a tax invoice. Do not use for tax filing. Issuing this statement is not proof of payment.',
       issuedAt: new Date(),
       issuedBy: toObjectId(input.createdBy),
       createdBy: toObjectId(input.createdBy),

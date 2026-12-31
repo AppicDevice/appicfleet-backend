@@ -34,6 +34,7 @@ export async function getGeneralLedger(ctx: AccessContext, query: Record<string,
     legalEntityId: query.legalEntityId as string | undefined,
     customerId: query.customerId as string | undefined,
     vendorId: query.vendorId as string | undefined,
+    sourceType: query.sourceType as string | undefined,
     skip: pagination.skip,
     take: pagination.take,
   })

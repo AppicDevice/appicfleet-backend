@@ -7,6 +7,7 @@ import {
 } from '../../constants/accounting.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { findMappedAccountId } from '../../repositories/accounting/accounting.repository.js'
+import { paymentMethodAccountRole } from './payment-account-role.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { addMoney, compareMoney, isZeroMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { conflict, invalidField } from '../../utils/httpErrors.js'
@@ -38,9 +39,16 @@ export type SourcePostBody = {
   allocations?: Array<{ invoiceId: string; amount: string }>
   /** Prefer bank clearing when payment method is bank/transfer/cheque. */
   useBank?: boolean
+  paymentMethod?: string
   idempotencyKey: string
   taxAmount?: string
   taxableAmount?: string
+  revenueLines?: Array<{
+    taxableAmount: string
+    taxAmount: string
+    revenueRole: 'RENTAL_REVENUE' | 'OTHER_REVENUE'
+    description?: string
+  }>
 }
 
 export type SourcePostOptions = {
@@ -91,16 +99,101 @@ async function buildLines(
 ): Promise<{ journalType: string; lines: JournalLineBody[] }> {
   const sourceType = body.sourceType.toUpperCase()
   const cashRole = body.useBank ? ACCOUNT_ROLES.BANK : ACCOUNT_ROLES.CASH
+  const receiptRole =
+    sourceType === 'PAYMENT'
+      ? paymentMethodAccountRole(body.paymentMethod, body.useBank)
+      : cashRole
 
   if (body.sourceModule === 'finance' && (sourceType === 'INVOICE' || sourceType === 'DEBIT_NOTE')) {
     const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
-    const revenue = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_REVENUE)
+    const rentalAccount = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.RENTAL_REVENUE)
+    const otherAccount = await optionalMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.OTHER_REVENUE)
     const vatAccount = await optionalMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.OUTPUT_VAT)
-    const { taxAmount, taxableAmount } = taxParts(amount, body)
+    const header = taxParts(amount, body)
+    let taxAmount = header.taxAmount
+    let rentalCredit = header.taxableAmount
+    let otherCredit = '0.00'
+    const revenueLines = body.revenueLines ?? []
+    const usable =
+      revenueLines.length > 0 &&
+      revenueLines.every(
+        (line) =>
+          compareMoney(normalizeMoney(line.taxableAmount), '0.00') >= 0 &&
+          compareMoney(normalizeMoney(line.taxAmount), '0.00') >= 0,
+      )
+    if (usable) {
+      rentalCredit = '0.00'
+      otherCredit = '0.00'
+      let lineTax = '0.00'
+      for (const line of revenueLines) {
+        const taxable = normalizeMoney(line.taxableAmount)
+        lineTax = addMoney(lineTax, normalizeMoney(line.taxAmount))
+        if (line.revenueRole === 'OTHER_REVENUE' && otherAccount) {
+          otherCredit = addMoney(otherCredit, taxable)
+        } else {
+          rentalCredit = addMoney(rentalCredit, taxable)
+        }
+      }
+      const groupedTaxable = addMoney(rentalCredit, otherCredit)
+      if (
+        compareMoney(lineTax, header.taxAmount) === 0 &&
+        compareMoney(groupedTaxable, header.taxableAmount) === 0
+      ) {
+        taxAmount = lineTax
+      } else {
+        rentalCredit = header.taxableAmount
+        otherCredit = '0.00'
+        taxAmount = header.taxAmount
+      }
+    }
     if (compareMoney(taxAmount, '0.00') > 0 && !vatAccount) {
       throw conflict('Account mapping for role output_vat is not configured.')
     }
     const split = Boolean(vatAccount) && compareMoney(taxAmount, '0.00') > 0
+    if (!split) {
+      const revenueTotal = addMoney(rentalCredit, otherCredit)
+      if (compareMoney(revenueTotal, amount) !== 0) {
+        rentalCredit = amount
+        otherCredit = '0.00'
+      }
+    } else if (compareMoney(addMoney(addMoney(rentalCredit, otherCredit), taxAmount), amount) !== 0) {
+      rentalCredit = header.taxableAmount
+      otherCredit = '0.00'
+    }
+    const revenueLinesOut: JournalLineBody[] = []
+    if (compareMoney(rentalCredit, '0.00') > 0) {
+      revenueLinesOut.push({
+        accountId: rentalAccount,
+        debit: '0.00',
+        credit: rentalCredit,
+        description: 'Rental revenue',
+        customerId: body.customerId,
+        invoiceId: body.invoiceId,
+        contractId: body.contractId,
+      })
+    }
+    if (otherAccount && compareMoney(otherCredit, '0.00') > 0) {
+      revenueLinesOut.push({
+        accountId: otherAccount,
+        debit: '0.00',
+        credit: otherCredit,
+        description: 'Other revenue',
+        customerId: body.customerId,
+        invoiceId: body.invoiceId,
+        contractId: body.contractId,
+      })
+    }
+    if (revenueLinesOut.length === 0) {
+      revenueLinesOut.push({
+        accountId: rentalAccount,
+        debit: '0.00',
+        credit: split ? header.taxableAmount : amount,
+        description: 'Rental revenue',
+        customerId: body.customerId,
+        invoiceId: body.invoiceId,
+        contractId: body.contractId,
+      })
+    }
     return {
       journalType: JOURNAL_TYPES.SALES,
       lines: [
@@ -108,24 +201,19 @@ async function buildLines(
           accountId: ar,
           debit: amount,
           credit: '0.00',
+          description: 'Customer invoice',
           customerId: body.customerId,
           invoiceId: body.invoiceId,
           contractId: body.contractId,
         },
-        {
-          accountId: revenue,
-          debit: '0.00',
-          credit: split ? taxableAmount : amount,
-          customerId: body.customerId,
-          invoiceId: body.invoiceId,
-          contractId: body.contractId,
-        },
+        ...revenueLinesOut,
         ...(split
           ? [
               {
                 accountId: vatAccount!,
                 debit: '0.00',
                 credit: taxAmount,
+                description: 'Output VAT',
                 customerId: body.customerId,
                 invoiceId: body.invoiceId,
                 contractId: body.contractId,
@@ -182,7 +270,7 @@ async function buildLines(
   }
 
   if (body.sourceModule === 'finance' && sourceType === 'PAYMENT') {
-    const cash = await requireMapped(organizationId, body.legalEntityId, cashRole)
+    const cash = await requireMapped(organizationId, body.legalEntityId, receiptRole)
     const ar = await requireMapped(organizationId, body.legalEntityId, ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE)
     const paymentId = body.paymentId ?? body.sourceId
     const allocations = (body.allocations ?? [])
@@ -483,6 +571,7 @@ export async function postFromOperationalSource(
       sourceType,
       sourceId: body.sourceId,
       sourceIdempotencyKey: body.idempotencyKey,
+      customerId: body.customerId,
       lines,
     },
     meta,

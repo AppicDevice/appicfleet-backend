@@ -5,6 +5,7 @@
 import type { InvoiceLineRecord, InvoiceRecord } from '../../repositories/finance/finance.repository.js'
 import { invoicePaymentStatus } from '../finance/finance-rules.js'
 import { normalizeMoney } from '../../utils/money.js'
+import { formatFleetDate } from '../vehicles/fleet-timezone.js'
 import type { InvoicePdfData, InvoicePdfLine } from './invoice-pdf.js'
 
 function textOf(value: unknown): string | undefined {
@@ -13,17 +14,10 @@ function textOf(value: unknown): string | undefined {
   return text || undefined
 }
 
-function moneyDate(value: string | Date | null | undefined): string {
+function moneyDate(value: string | Date | null | undefined, timeZone: string): string {
   if (!value) return ''
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) return ''
-    return value.toISOString().slice(0, 10)
-  }
-  const text = String(value).trim()
-  if (!text) return ''
-  if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10)
-  const parsed = new Date(text)
-  return Number.isNaN(parsed.getTime()) ? text : parsed.toISOString().slice(0, 10)
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) return value.trim()
+  return formatFleetDate(value, timeZone) ?? ''
 }
 
 function moneyOf(value: unknown): string {
@@ -61,10 +55,11 @@ export function buildInvoicePdfData(input: {
   invoice: InvoiceRecord
   invoiceLines: InvoiceLineRecord[]
   trn?: string
+  timeZone: string
 }): InvoicePdfData {
-  const { invoice, invoiceLines, trn } = input
-  const starts = moneyDate(invoice.rentalStartsAt)
-  const ends = moneyDate(invoice.rentalEndsAt)
+  const { invoice, invoiceLines, trn, timeZone } = input
+  const starts = moneyDate(invoice.rentalStartsAt, timeZone)
+  const ends = moneyDate(invoice.rentalEndsAt, timeZone)
   const paymentStatus = invoicePaymentStatus(
     invoice.totalAmount,
     invoice.paidAmount,
@@ -77,8 +72,8 @@ export function buildInvoicePdfData(input: {
     status: String(invoice.status || '').toLowerCase(),
     paymentStatus,
     currency: invoice.currency || 'AED',
-    documentDate: moneyDate(invoice.documentDate),
-    dueDate: moneyDate(invoice.dueDate),
+    documentDate: moneyDate(invoice.documentDate, timeZone),
+    dueDate: moneyDate(invoice.dueDate, timeZone),
     rentalDays: invoice.rentalDays,
     rentalPeriodLabel: starts && ends ? `${starts} to ${ends}` : undefined,
     orderNumber: invoice.documentNumber?.replace(/\D/g, '') || undefined,

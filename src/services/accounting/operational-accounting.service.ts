@@ -1,4 +1,5 @@
 import { PAYMENT_METHODS } from '../../constants/finance.js'
+import { paymentMethodAccountRole } from './payment-account-role.js'
 import { emitAccountingSourceEvent } from '../../repositories/procurement/procurement.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { reverseJournal } from './posting.service.js'
@@ -30,8 +31,15 @@ export type LinkAccountingInput = {
   allocations?: Array<{ invoiceId: string; amount: string }>
   reference?: string
   useBank?: boolean
+  paymentMethod?: string
   taxAmount?: string
   taxableAmount?: string
+  revenueLines?: Array<{
+    taxableAmount: string
+    taxAmount: string
+    revenueRole: 'RENTAL_REVENUE' | 'OTHER_REVENUE'
+    description?: string
+  }>
   extraPayload?: Record<string, unknown>
 }
 
@@ -44,6 +52,8 @@ export function paymentMethodUsesBank(method?: string): boolean {
     value === PAYMENT_METHODS.CHEQUE
   )
 }
+
+export { paymentMethodAccountRole }
 
 /**
  * Posts an operational document into the double-entry ledger and records the
@@ -73,8 +83,10 @@ export async function linkOperationalDocumentToAccounting(
     allocations: input.allocations,
     contractId: input.contractId,
     useBank: input.useBank,
+    paymentMethod: input.paymentMethod,
     taxAmount: input.taxAmount,
     taxableAmount: input.taxableAmount,
+    revenueLines: input.revenueLines,
     idempotencyKey: input.idempotencyKey,
   }
 

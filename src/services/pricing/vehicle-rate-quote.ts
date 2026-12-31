@@ -4,7 +4,9 @@
  * amount only when the vehicle is selected on the rule and the rental dates
  * fall inside the rule window. Cards themselves are not rewritten.
  */
-import { FLEET_DEFAULT_TIMEZONE, RATE_TYPES, type RateType } from '../../constants/vehicles.js'
+import { RATE_TYPES, type RateType } from '../../constants/vehicles.js'
+import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
+import { resolveBranchTimezone } from '../contracts/contract-timezone.js'
 import { VehiclePriceRule } from '../../models/vehicle-fleet.model.js'
 import { findActiveRates, type VehicleRateRecord } from '../../repositories/vehicles/vehicle-rate.repository.js'
 import { toObjectId } from '../../repositories/object-id.js'
@@ -126,8 +128,10 @@ async function matchingRulePercent(input: {
   const vehicleId = toObjectId(input.vehicleId)
   if (!organizationId || !vehicleId) return undefined
 
-  const startDay = getZonedYmd(input.startsAt, FLEET_DEFAULT_TIMEZONE)
-  const endDay = getZonedYmd(input.endsAt, FLEET_DEFAULT_TIMEZONE)
+  const vehicle = await findVehicleById(input.vehicleId)
+  const timeZone = await resolveBranchTimezone(vehicle?.branchId)
+  const startDay = getZonedYmd(input.startsAt, timeZone)
+  const endDay = getZonedYmd(input.endsAt, timeZone)
   const rules = await VehiclePriceRule.find({
     organizationId,
     status: 'ACTIVE',

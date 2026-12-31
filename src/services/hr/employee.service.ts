@@ -15,6 +15,7 @@ import { revokeAllRefreshTokens } from '../../repositories/auth/refresh-token.re
 import {
   countEmployeeStats,
   findEmployeeByUserId,
+  findEmployeeByWorkEmail,
   insertEmployee,
   insertHistory,
   listDirectReports,
@@ -69,6 +70,59 @@ const EMPLOYMENT_END_STATUSES = new Set<string>([
 
 function canViewSensitive(ctx: AccessContext) {
   return hasPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_VIEW)
+}
+
+async function assertUniqueWorkEmail(
+  organizationId: string,
+  workEmail: string | null | undefined,
+  excludeEmployeeId?: string,
+) {
+  const email = workEmail?.trim().toLowerCase()
+  if (!email) return
+  const existing = await findEmployeeByWorkEmail(organizationId, email, excludeEmployeeId)
+  if (existing) throw conflict('An employee with this work email already exists.')
+}
+
+async function provisionEmployeeLogin(
+  ctx: AccessContext,
+  employee: EmployeeRecord,
+  input: {
+    email: string
+    password: string
+    category: EmployeeRecord['employeeCategory']
+    moduleAccess: readonly string[]
+  },
+  meta: RequestMeta,
+) {
+  const account = await createEmployeeLoginAccount(
+    ctx,
+    {
+      organizationId: employee.organizationId,
+      legalEntityId: employee.legalEntityId,
+      branchId: employee.branchId,
+      name: [employee.firstName, employee.middleName, employee.lastName].filter(Boolean).join(' '),
+      email: input.email,
+      phone: employee.personalPhone,
+      password: input.password,
+      employeeId: employee.id,
+      role: loginRoleForEmployeeCategory(input.category),
+    },
+    meta,
+  )
+  await syncEmployeeLoginAccess(ctx, {
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    userId: account.id,
+    category: input.category,
+    moduleAccess: input.moduleAccess,
+  })
+  const linked = await updateEmployee(employee.id, {
+    userId: account.id,
+    workEmail: input.email.trim().toLowerCase(),
+    updatedBy: ctx.userId,
+  })
+  if (!linked) throw notFound('Employee was not found.')
+  return { employee: linked, userId: account.id }
 }
 
 async function validateAssignments(
@@ -302,6 +356,7 @@ export async function createEmployee(
   if (body.createLoginAccount && (!body.workEmail?.trim() || !body.password)) {
     throw invalidField('workEmail', 'Email and password are required to create a login account.')
   }
+  await assertUniqueWorkEmail(organizationId, body.workEmail)
 
   let employee = await insertEmployee({
     organizationId,
@@ -373,34 +428,14 @@ export async function createEmployee(
       if (!email || !password) {
         throw invalidField('workEmail', 'Email and password are required to create a login account.')
       }
-      const account = await createEmployeeLoginAccount(
+      const provisioned = await provisionEmployeeLogin(
         ctx,
-        {
-          organizationId,
-          legalEntityId: employee.legalEntityId,
-          branchId: employee.branchId,
-          name: [employee.firstName, employee.middleName, employee.lastName]
-            .filter(Boolean)
-            .join(' '),
-          email,
-          phone: employee.personalPhone,
-          password,
-          employeeId: employee.id,
-          role: loginRoleForEmployeeCategory(employeeCategory),
-        },
+        employee,
+        { email, password, category: employeeCategory, moduleAccess },
         meta,
       )
-      linkedUserId = account.id
-      await syncEmployeeLoginAccess(ctx, {
-        organizationId,
-        employeeId: employee.id,
-        userId: account.id,
-        category: employeeCategory,
-        moduleAccess,
-      })
-      const linked = await updateEmployee(employee.id, { userId: account.id, updatedBy: ctx.userId })
-      if (!linked) throw notFound('Employee was not found.')
-      employee = linked
+      linkedUserId = provisioned.userId
+      employee = provisioned.employee
     }
 
     await applyEmployeeOnboardingLinks(ctx, employee, body, meta)
@@ -493,8 +528,21 @@ export async function updateEmployeeProfile(
     assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE)
   }
 
-  if (body.password !== undefined && !existing.userId) {
+  if (body.createLoginAccount) {
+    if (existing.userId) {
+      throw conflict('This employee already has a login account.')
+    }
+    assertPermission(ctx, PERMISSIONS.USERS_CREATE)
+  }
+  if (body.password !== undefined && !existing.userId && !body.createLoginAccount) {
     throw invalidField('password', 'Link a login account before setting its password.')
+  }
+  if (body.workEmail !== undefined) {
+    await assertUniqueWorkEmail(
+      existing.organizationId,
+      body.workEmail === null ? null : String(body.workEmail),
+      existing.id,
+    )
   }
   const accountPatch: { email?: string; name?: string; phone?: string | null } = {}
   if (existing.userId) {
@@ -548,7 +596,7 @@ export async function updateEmployeeProfile(
         })
       }
     }
-  } else if (body.password !== undefined) {
+  } else if (body.password !== undefined && !body.createLoginAccount) {
     throw invalidField('password', 'This employee does not have a login account.')
   }
 
@@ -590,7 +638,12 @@ export async function updateEmployeeProfile(
       ? String(body.nationality).trim()
       : (body.nationality as null | undefined),
     personalEmail: body.personalEmail as string | null | undefined,
-    workEmail: body.workEmail as string | null | undefined,
+    workEmail:
+      body.workEmail === null
+        ? null
+        : body.workEmail !== undefined
+          ? String(body.workEmail).trim().toLowerCase()
+          : undefined,
     personalPhone: body.personalPhone as string | null | undefined,
     workPhone: body.workPhone as string | null | undefined,
     employeeCategory: body.employeeCategory ? nextCategory : undefined,
@@ -726,13 +779,35 @@ export async function updateEmployeeProfile(
   })
 
   if (!updated) throw notFound('Employee was not found.')
+
+  let profile = updated
+  if (body.createLoginAccount) {
+    const email = (profile.workEmail ?? '').trim()
+    const password = body.password ? String(body.password) : ''
+    if (!email || !password) {
+      throw invalidField('workEmail', 'Email and password are required to create a login account.')
+    }
+    const provisioned = await provisionEmployeeLogin(
+      ctx,
+      profile,
+      {
+        email,
+        password,
+        category: profile.employeeCategory,
+        moduleAccess: profile.moduleAccess,
+      },
+      meta,
+    )
+    profile = provisioned.employee
+  }
+
   await applyEmployeeOnboardingLinks(
     ctx,
-    updated,
+    profile,
     {
-      hireDate: (body.hireDate as Date | undefined) ?? updated.hireDate,
+      hireDate: (body.hireDate as Date | undefined) ?? profile.hireDate,
       employmentStartsAt:
-        (body.employmentStartsAt as Date | undefined) ?? updated.employmentStartsAt,
+        (body.employmentStartsAt as Date | undefined) ?? profile.employmentStartsAt,
       basicSalary: (body.basicSalary as string | undefined) ?? undefined,
       allowanceAmount: (body.allowanceAmount as string | undefined) ?? undefined,
       compensationStructureId:
@@ -746,7 +821,7 @@ export async function updateEmployeeProfile(
     meta,
     existing,
   )
-  return toEmployeeResource(updated!, canViewSensitive(ctx))
+  return toEmployeeResource(profile, canViewSensitive(ctx))
 }
 
 export async function changeEmployeeStatus(
@@ -879,6 +954,7 @@ export async function linkEmployeeUser(
   meta: RequestMeta,
 ) {
   assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_UPDATE)
+  assertPermission(ctx, PERMISSIONS.USERS_UPDATE)
   const existing = await loadAccessibleEmployee(ctx, id)
   if (existing.userId) throw conflict('Employee is already linked to a user account.')
   const user = await findUserById(userId)
@@ -887,8 +963,21 @@ export async function linkEmployeeUser(
   }
   const other = await findEmployeeByUserId(existing.organizationId, userId)
   if (other) throw conflict('This user is already linked to another employee.')
+  await assertUniqueWorkEmail(existing.organizationId, user.email, existing.id)
 
-  const updated = await updateEmployee(existing.id, { userId, updatedBy: ctx.userId })
+  const updated = await updateEmployee(existing.id, {
+    userId,
+    workEmail: existing.workEmail ?? user.email,
+    updatedBy: ctx.userId,
+  })
+  if (!updated) throw notFound('Employee was not found.')
+  await syncEmployeeLoginAccess(ctx, {
+    organizationId: existing.organizationId,
+    employeeId: existing.id,
+    userId,
+    category: updated.employeeCategory,
+    moduleAccess: updated.moduleAccess,
+  })
   await insertHistory({
     organizationId: existing.organizationId,
     employeeId: existing.id,

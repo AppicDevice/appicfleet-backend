@@ -110,6 +110,7 @@ export function toContractDetail(input: {
     totalAmount: string
     isTaxInvoice: boolean
     disclaimer: string
+    snapshot?: Record<string, unknown>
     issuedAt?: Date
     createdAt: Date
   }>
@@ -155,6 +156,7 @@ export function toContractDetail(input: {
       totalAmount: row.totalAmount,
       isTaxInvoice: row.isTaxInvoice,
       disclaimer: row.disclaimer,
+      snapshot: row.snapshot,
       issuedAt: row.issuedAt?.toISOString(),
       createdAt: row.createdAt.toISOString(),
     })),

@@ -89,6 +89,7 @@ export type CreateJournalBody = {
   sourceType?: string
   sourceId?: string
   sourceIdempotencyKey?: string
+  customerId?: string
   lines: JournalLineBody[]
 }
 
@@ -231,6 +232,7 @@ export async function createJournalDraft(
     sourceType: body.sourceType?.toUpperCase(),
     sourceId: body.sourceId,
     sourceIdempotencyKey: body.sourceIdempotencyKey,
+    customerId: body.customerId ?? body.lines.find((line) => line.customerId)?.customerId,
     status: JOURNAL_STATUSES.DRAFT,
     currency: (body.currency ?? DEFAULT_CURRENCY).toUpperCase(),
     totalDebit,
@@ -489,6 +491,7 @@ export async function reverseJournal(
       sourceType: 'REVERSAL',
       sourceId: existing.id,
       sourceIdempotencyKey: idempotencyKey,
+      customerId: existing.customerId,
       lines: reversalLines,
     },
     meta,

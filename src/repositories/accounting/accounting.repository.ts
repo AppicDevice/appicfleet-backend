@@ -369,6 +369,7 @@ function toJournal(doc: Lean) {
     sourceType: doc.sourceType ? String(doc.sourceType) : undefined,
     sourceId: doc.sourceId ? sid(doc.sourceId) : undefined,
     sourceIdempotencyKey: doc.sourceIdempotencyKey ? String(doc.sourceIdempotencyKey) : undefined,
+    customerId: doc.customerId ? sid(doc.customerId) : undefined,
     fiscalPeriodId: doc.fiscalPeriodId ? sid(doc.fiscalPeriodId) : undefined,
     status: doc.status as JournalStatus,
     currency: String(doc.currency),
@@ -425,6 +426,7 @@ export async function insertJournal(input: Omit<JournalRecord, 'id' | 'createdAt
       legalEntityId: oid(input.legalEntityId),
       branchId: oid(input.branchId),
       sourceId: oid(input.sourceId),
+      customerId: oid(input.customerId),
       fiscalPeriodId: oid(input.fiscalPeriodId),
       createdBy: oid(input.createdBy),
       updatedBy: oid(input.updatedBy),
@@ -718,6 +720,7 @@ export async function listLedgerLines(input: {
   legalEntityId?: string
   customerId?: string
   vendorId?: string
+  sourceType?: string
   skip: number
   take: number
 }) {
@@ -731,6 +734,7 @@ export async function listLedgerLines(input: {
   }
   if (input.branchId) journalFilter.branchId = toObjectId(input.branchId)
   if (input.legalEntityId) journalFilter.legalEntityId = toObjectId(input.legalEntityId)
+  if (input.sourceType) journalFilter.sourceType = String(input.sourceType).toUpperCase()
   if (input.from || input.to) {
     journalFilter.accountingDate = {}
     if (input.from) (journalFilter.accountingDate as Record<string, Date>).$gte = input.from

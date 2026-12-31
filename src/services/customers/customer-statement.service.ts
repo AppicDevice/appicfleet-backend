@@ -1,0 +1,170 @@
+import { ACCOUNT_ROLES } from '../../constants/accounting.js'
+import { DOC_STATUSES, PAYMENT_STATUSES } from '../../constants/finance.js'
+import { PERMISSIONS } from '../../constants/permissions.js'
+import { toPublicEnum } from '../../constants/vehicles.js'
+import {
+  findMappedAccountId,
+  listLedgerLines,
+} from '../../repositories/accounting/accounting.repository.js'
+import { listInvoices, listPayments } from '../../repositories/finance/finance.repository.js'
+import type { AccessContext } from '../../types/access.js'
+import { addMoney, isZeroMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
+import { assertPermission } from '../authorization/authorization.service.js'
+import { isOrganizationWide, loadAccessibleCustomer } from './customer-access.js'
+import { invoicePaymentStatus } from '../finance/finance-rules.js'
+
+function dateIso(value?: Date) {
+  return value ? value.toISOString() : undefined
+}
+
+export async function getCustomerStatement(ctx: AccessContext, customerId: string) {
+  assertPermission(ctx, PERMISSIONS.CUSTOMER_VIEW)
+  const customer = await loadAccessibleCustomer(ctx, customerId)
+  const orgWide = isOrganizationWide(ctx)
+  const branchIds = orgWide ? undefined : [...ctx.branchIds]
+  const legalEntityIds = !orgWide && ctx.legalEntityIds.length > 0 ? [...ctx.legalEntityIds] : undefined
+
+  const [invoicesPage, paymentsPage] = await Promise.all([
+    listInvoices({
+      organizationId: customer.organizationId,
+      branchIds,
+      legalEntityIds,
+      skip: 0,
+      take: 500,
+      customerId: customer.id,
+      sort: 'documentDate',
+      order: 'asc',
+    }),
+    listPayments({
+      organizationId: customer.organizationId,
+      branchIds,
+      legalEntityIds,
+      skip: 0,
+      take: 500,
+      customerId: customer.id,
+      sort: 'paymentDate',
+      order: 'asc',
+    }),
+  ])
+
+  const invoices = invoicesPage.items.filter(
+    (row) => row.status === DOC_STATUSES.POSTED || row.status === DOC_STATUSES.VOIDED,
+  )
+  const payments = paymentsPage.items.filter(
+    (row) =>
+      row.status === PAYMENT_STATUSES.COMPLETED ||
+      row.status === PAYMENT_STATUSES.REVERSED,
+  )
+
+  let invoiced = '0.00'
+  let paid = '0.00'
+  let outstanding = '0.00'
+  for (const invoice of invoices) {
+    if (invoice.status !== DOC_STATUSES.POSTED) continue
+    invoiced = addMoney(invoiced, normalizeMoney(invoice.totalAmount))
+    paid = addMoney(paid, normalizeMoney(invoice.paidAmount))
+    outstanding = addMoney(outstanding, normalizeMoney(invoice.outstandingAmount))
+  }
+
+  const invoiceRows = invoices.map((invoice) => ({
+    id: invoice.id,
+    documentNumber: invoice.documentNumber,
+    documentDate: dateIso(invoice.documentDate),
+    status: toPublicEnum(invoice.status),
+    paymentStatus: toPublicEnum(
+      invoicePaymentStatus(invoice.totalAmount, invoice.paidAmount, invoice.outstandingAmount),
+    ),
+    totalAmount: invoice.totalAmount,
+    paidAmount: invoice.paidAmount,
+    outstandingAmount: invoice.outstandingAmount,
+    accountingJournalId: invoice.accountingJournalId,
+  }))
+
+  const paymentRows = payments.map((payment) => ({
+    id: payment.id,
+    paymentNumber: payment.paymentNumber,
+    paymentDate: dateIso(payment.completedAt ?? payment.paymentDate),
+    status: toPublicEnum(payment.status),
+    method: toPublicEnum(payment.method),
+    amount: payment.amount,
+    accountingJournalId: payment.accountingJournalId,
+  }))
+
+  const events = [
+    ...invoiceRows.map((row) => ({
+      kind: 'invoice' as const,
+      id: row.id,
+      date: row.documentDate,
+      reference: row.documentNumber ?? row.id,
+      debit: row.status === 'voided' ? '0.00' : row.totalAmount,
+      credit: '0.00',
+      journalId: row.accountingJournalId,
+    })),
+    ...paymentRows
+      .filter((row) => row.status === 'completed')
+      .map((row) => ({
+        kind: 'payment' as const,
+        id: row.id,
+        date: row.paymentDate,
+        reference: row.paymentNumber ?? row.id,
+        debit: '0.00',
+        credit: row.amount,
+        journalId: row.accountingJournalId,
+      })),
+  ].sort((a, b) => String(a.date ?? '').localeCompare(String(b.date ?? '')))
+
+  let running = '0.00'
+  const statement = events.map((row) => {
+    running = addMoney(running, normalizeMoney(row.debit))
+    running = subtractMoney(running, row.credit, true)
+    return { ...row, balance: running }
+  })
+
+  const arAccountId = await findMappedAccountId(
+    customer.organizationId,
+    customer.legalEntityId,
+    ACCOUNT_ROLES.ACCOUNTS_RECEIVABLE,
+  )
+  const ledger = arAccountId
+    ? await listLedgerLines({
+        organizationId: customer.organizationId,
+        accountId: arAccountId,
+        customerId: customer.id,
+        skip: 0,
+        take: 500,
+      })
+    : { items: [], total: 0 }
+
+  let arRunning = '0.00'
+  const ledgerLines = ledger.items.map((line) => {
+    arRunning = addMoney(arRunning, normalizeMoney(line.debit))
+    arRunning = subtractMoney(arRunning, line.credit, true)
+    return {
+      id: line.id,
+      journalId: line.journalId,
+      journalNumber: line.journalNumber,
+      accountingDate: dateIso(line.accountingDate),
+      reference: line.journalReference,
+      description: line.description ?? line.journalDescription,
+      debit: line.debit,
+      credit: line.credit,
+      balance: arRunning,
+      invoiceId: line.invoiceId,
+      paymentId: line.paymentId,
+    }
+  })
+
+  return {
+    customerId: customer.id,
+    customerName: customer.displayName,
+    currency: invoices[0]?.currency ?? payments[0]?.currency ?? 'AED',
+    invoiced,
+    paid,
+    outstanding,
+    outstandingBalanced: isZeroMoney(outstanding) || outstanding === statement.at(-1)?.balance,
+    invoices: invoiceRows,
+    payments: paymentRows,
+    statement,
+    ledgerLines,
+  }
+}

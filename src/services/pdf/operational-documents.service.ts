@@ -10,6 +10,7 @@ import {
   listContractDocuments,
 } from '../../repositories/contracts/contract-document.repository.js'
 import {
+  findContractById,
   findHandover,
   findReturn,
   listCharges,
@@ -42,7 +43,7 @@ import { listVehicleDocuments } from '../../repositories/vehicles/vehicle-docume
 import { findVehicleById } from '../../repositories/vehicles/vehicle.repository.js'
 import { FLEET_DEFAULT_TIMEZONE } from '../../constants/vehicles.js'
 import { formatFleetDate, formatFleetDateOnly, formatFleetTime } from '../vehicles/fleet-timezone.js'
-import { resolveContractTimezone } from '../contracts/contract-timezone.js'
+import { resolveBranchTimezone, resolveContractTimezone } from '../contracts/contract-timezone.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import {
@@ -972,10 +973,15 @@ export async function renderInvoicePdfFromSnapshot(invoice: InvoiceRecord): Prom
     (taxConfig?.vatRegistrationNumber ? String(taxConfig.vatRegistrationNumber).trim() : '') ||
     legalEntity?.taxIdentifier?.trim() ||
     undefined
+  const contract = invoice.contractId ? await findContractById(invoice.contractId) : null
+  const timeZone = contract
+    ? await resolveContractTimezone(contract)
+    : await resolveBranchTimezone(invoice.branchId)
   const pdfData = buildInvoicePdfData({
     invoice,
     invoiceLines: lines,
     trn,
+    timeZone,
   })
   const filename = `${invoice.documentNumber ?? invoice.contractNumber ?? invoice.id}-tax-invoice.pdf`
   const renderedBytes = await renderPdfToBuffer(

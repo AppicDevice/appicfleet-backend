@@ -117,6 +117,7 @@ const journalEntrySchema = new Schema(
     sourceType: { type: String, trim: true, maxlength: 64 },
     sourceId: { type: Schema.Types.ObjectId },
     sourceIdempotencyKey: { type: String, trim: true, maxlength: 160 },
+    customerId: { type: Schema.Types.ObjectId, ref: 'Customer' },
     fiscalPeriodId: { type: Schema.Types.ObjectId, ref: 'FiscalPeriod' },
     status: { type: String, required: true, enum: Object.values(JOURNAL_STATUSES), default: JOURNAL_STATUSES.DRAFT },
     currency: { type: String, required: true, uppercase: true, maxlength: 3 },
@@ -150,6 +151,18 @@ journalEntrySchema.index(
 journalEntrySchema.index({ organizationId: 1, branchId: 1, status: 1, accountingDate: -1 })
 journalEntrySchema.index({ organizationId: 1, legalEntityId: 1, accountingDate: -1 })
 journalEntrySchema.index({ organizationId: 1, sourceModule: 1, sourceType: 1, sourceId: 1 })
+journalEntrySchema.index(
+  { organizationId: 1, sourceType: 1, sourceId: 1 },
+  {
+    unique: true,
+    name: 'journal_source_type_id_unique',
+    partialFilterExpression: {
+      sourceId: { $type: 'objectId' },
+      sourceType: { $in: ['INVOICE', 'PAYMENT', 'REVERSAL'] },
+    },
+  },
+)
+journalEntrySchema.index({ organizationId: 1, customerId: 1, accountingDate: -1 })
 journalEntrySchema.index({ organizationId: 1, fiscalPeriodId: 1, status: 1 })
 
 const journalLineSchema = new Schema(
@@ -178,6 +191,8 @@ journalLineSchema.index({ journalId: 1, lineNumber: 1 }, { unique: true })
 journalLineSchema.index({ organizationId: 1, accountId: 1, journalId: 1 })
 journalLineSchema.index({ organizationId: 1, customerId: 1 })
 journalLineSchema.index({ organizationId: 1, vendorId: 1 })
+journalLineSchema.index({ organizationId: 1, invoiceId: 1 })
+journalLineSchema.index({ organizationId: 1, paymentId: 1 })
 
 /** Period balances maintained on post for efficient trial balance / account balance. */
 const accountBalanceSchema = new Schema(

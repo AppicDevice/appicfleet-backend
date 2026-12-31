@@ -53,6 +53,7 @@ import { migration052ReplacementFinanceLinks } from './052_replacement_finance_l
 import { migration053FinancialOperations } from './053_financial_operations.js'
 import { migration054InvoiceTaxSnapshots } from './054_invoice_tax_snapshots.js'
 import { migration055ContractTimezone } from './055_contract_timezone.js'
+import { migration056InvoicePaymentJournals } from './056_invoice_payment_journals.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -115,4 +116,5 @@ export const migrations: readonly MigrationDefinition[] = [
   migration053FinancialOperations,
   migration054InvoiceTaxSnapshots,
   migration055ContractTimezone,
+  migration056InvoicePaymentJournals,
 ]

@@ -434,6 +434,8 @@ const settlementSchema = new Schema(
     currency: { type: String, required: true, uppercase: true, maxlength: 3 },
     lines: { type: [settlementLineSchema], default: [] },
     totalAmount: { type: String, required: true },
+    /** Frozen issue-time breakdown from posted invoices, payments, and refunds. */
+    snapshot: { type: Schema.Types.Mixed },
     /** Hard marker so finance never treats this as a tax invoice. */
     isTaxInvoice: { type: Boolean, required: true, default: false },
     disclaimer: {

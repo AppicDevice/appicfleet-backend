@@ -12,7 +12,8 @@ import {
   canViewFinancialReports,
   resolveReportScope,
 } from './reporting-access.js'
-import { percentChange, previousPeriod, resolveReportDateRange, resolveUpcomingWindow } from './date-range.js'
+import { dateOnlyUtcRange, percentChange, previousPeriod, resolveReportDateRange, resolveUpcomingWindow } from './date-range.js'
+import { resolveReportTimezone } from './report-timezone.js'
 
 function pickGroupBy(from: Date, toExclusive: Date): RevenueGroupBy {
   const days = (toExclusive.getTime() - from.getTime()) / (24 * 60 * 60 * 1000)
@@ -40,15 +41,16 @@ export async function getDashboardOverview(
 ) {
   assertDashboardAccess(ctx)
   const scope = resolveReportScope(ctx, query)
+  const timezone = await resolveReportTimezone(ctx, query)
   const range = resolveReportDateRange({
     preset: query.preset,
     from: query.from,
     to: query.to,
-    timezone: query.timezone,
+    timezone,
   })
   const prev = previousPeriod(range)
   const groupBy = pickGroupBy(range.from, range.toExclusive)
-  const upcoming = resolveUpcomingWindow(query.upcomingWindow as UpcomingReturnWindow | undefined)
+  const upcoming = resolveUpcomingWindow(query.upcomingWindow as UpcomingReturnWindow | undefined, new Date(), range.timezone)
   const financial = canViewFinancialReports(ctx)
   const generatedAt = new Date().toISOString()
 
@@ -95,17 +97,17 @@ export async function getDashboardOverview(
     repo.fleetStatusCounts(scope),
     financial ? repo.sumOutstandingReceivables(scope) : Promise.resolve({ amount: null as string | null, count: 0, currency: null }),
     financial
-      ? repo.sumCompletedPayments(scope, range.from, range.toExclusive)
+      ? repo.sumCompletedPayments(scope, dateOnlyUtcRange(range).from, dateOnlyUtcRange(range).toExclusive)
       : Promise.resolve({ amount: null as string | null, count: 0 }),
-    financial ? repo.revenueTrend(scope, range.from, range.toExclusive, groupBy) : Promise.resolve([]),
-    repo.bookingTrend(scope, range.from, range.toExclusive, groupBy),
-    repo.contractTrend(scope, range.from, range.toExclusive, groupBy),
-    repo.customerTrend(scope, range.from, range.toExclusive, groupBy),
+    financial ? repo.revenueTrend(scope, range.from, range.toExclusive, groupBy, range.timezone) : Promise.resolve([]),
+    repo.bookingTrend(scope, range.from, range.toExclusive, groupBy, range.timezone),
+    repo.contractTrend(scope, range.from, range.toExclusive, groupBy, range.timezone),
+    repo.customerTrend(scope, range.from, range.toExclusive, groupBy, range.timezone),
     financial
-      ? repo.sumPendingPayments(scope, range.from, range.toExclusive)
+      ? repo.sumPendingPayments(scope, dateOnlyUtcRange(range).from, dateOnlyUtcRange(range).toExclusive)
       : Promise.resolve({ amount: null as string | null, count: 0, currency: null }),
     financial
-      ? repo.paymentTrend(scope, range.from, range.toExclusive, groupBy)
+      ? repo.paymentTrend(scope, dateOnlyUtcRange(range).from, dateOnlyUtcRange(range).toExclusive, groupBy)
       : Promise.resolve({ currency: null, series: [] as Array<{ period: string; paid: string; pending: string }> }),
     repo.listUpcomingReturns(scope, upcoming.from, upcoming.toExclusive, 15),
     repo.listOverdueContracts(scope, new Date(), 15),

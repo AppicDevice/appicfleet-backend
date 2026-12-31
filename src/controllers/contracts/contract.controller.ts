@@ -343,7 +343,7 @@ export const resumeContractHandler = asyncHandler(async (req, res) => {
 export const completeContractHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
   const contract = await completeContract(requireAccess(req), params.id, getRequestMeta(req))
-  sendSuccess(res, 'Contract completed successfully.', contract)
+  sendSuccess(res, 'Contract closed successfully.', contract)
 })
 
 export const cancelContractHandler = asyncHandler(async (req, res) => {

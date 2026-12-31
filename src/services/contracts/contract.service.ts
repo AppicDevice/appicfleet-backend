@@ -116,6 +116,7 @@ import {
   updateVehicle,
   type VehicleRecord,
 } from '../../repositories/vehicles/vehicle.repository.js'
+import { VehicleInspection } from '../../models/vehicle-fleet.model.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { addMoney, compareMoney, isZeroMoney, multiplyMoney, normalizeMoney, percentOfMoney, subtractMoney } from '../../utils/money.js'
@@ -1009,7 +1010,13 @@ export async function getContract(ctx: AccessContext, id: string): Promise<Contr
   } catch {
     // Opening a contract must succeed even if add-on invoice repair fails.
   }
-  return detail(contract)
+  const closure = await recomputeClosureState(contract, ctx.userId)
+  const withClosure =
+    (await patchContractClosure(contract.id, contract.organizationId, closure)) ?? {
+      ...contract,
+      closure,
+    }
+  return detail(withClosure)
 }
 
 /** Contract-level ISO currency from form details, else org default. */
@@ -1481,11 +1488,14 @@ export async function updateDraft(
 ): Promise<ContractDetail> {
   assertPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
   const contract = await loadAccessibleContract(ctx, id)
-  if (contract.status === CONTRACT_STATUSES.ACTIVE) {
+  if (
+    contract.status === CONTRACT_STATUSES.ACTIVE ||
+    contract.status === CONTRACT_STATUSES.SUSPENDED
+  ) {
     return updateActive(ctx, contract, input, meta)
   }
   if (contract.status !== CONTRACT_STATUSES.DRAFT) {
-    throw invalidField('status', 'Only a draft contract can be edited.')
+    throw invalidField('status', 'Only a draft, active, or suspended contract can be edited.')
   }
   const type = input.type ?? contract.type
   const vehicleId = input.vehicleId === null ? undefined : (input.vehicleId ?? contract.currentVehicleId)
@@ -1621,7 +1631,7 @@ async function updateActive(
     input.terms !== undefined ||
     input.signerName !== undefined
   ) {
-    throw invalidField('status', 'Customer, vehicle, dates, terms, and signature cannot be changed on an active contract.')
+    throw invalidField('status', 'Customer, vehicle, dates, terms, and signature cannot be changed on an active or suspended contract.')
   }
 
   for (const key of LOCKED_ACTIVE_DETAIL_KEYS) {
@@ -2370,14 +2380,13 @@ export async function completeContract(ctx: AccessContext, id: string, meta: Req
   const contract = await loadAccessibleContract(ctx, id)
   const vehicleReturn = await findReturn(contract.id)
   if (contract.status === CONTRACT_STATUSES.COMPLETED) {
-    const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
-    const open = openAssignment(rows)
-    if (open) await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
-    await releaseContractHolds(contract, true)
-    await freeContractVehicle(contract.currentVehicleId ?? open?.vehicleId, contract.organizationId)
-    const closure = await recomputeClosureState(contract, ctx.userId)
-    const refreshed = (await patchContractClosure(contract.id, contract.organizationId, closure)) ?? contract
-    return detail(refreshed)
+    throw conflict('This contract is already closed.')
+  }
+  if (
+    contract.status !== CONTRACT_STATUSES.ACTIVE &&
+    contract.status !== CONTRACT_STATUSES.SUSPENDED
+  ) {
+    throw invalidField('status', 'Only an active or suspended contract can be closed.')
   }
   if (!vehicleReturn) throw invalidField('return', 'Record the vehicle return before completing the contract.')
   const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
@@ -3332,6 +3341,12 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
   const newFuelPercent = input.newFuelPercent
   if (newMileageKm == null) throw invalidField('newMileageKm', 'Enter KM Out for the new vehicle.')
   if (newFuelPercent == null) throw invalidField('newFuelPercent', 'Enter fuel level for the new vehicle.')
+  if (newMileageKm < next.mileageKm) {
+    throw invalidField(
+      'newMileageKm',
+      'KM Out on the replacement vehicle cannot be lower than that vehicle\'s recorded mileage.',
+    )
+  }
 
   const original = originalContractAssignment(rows)
   const originalHandover = originalHandoverForContract(contract, {
@@ -3452,6 +3467,34 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
   }
   if (newMileageKm > next.mileageKm) {
     await updateVehicle(next.id, next.organizationId, { mileageKm: newMileageKm })
+  }
+  try {
+    await VehicleInspection.create({
+      organizationId: contract.organizationId,
+      vehicleId: open.vehicleId,
+      contractId: contract.id,
+      kind: 'RETURN',
+      status: 'COMPLETED',
+      occurredAt: input.occurredAt,
+      mileageKm: input.previousMileageKm,
+      fuelPercent: input.previousFuelPercent,
+      damageNotes: damageNotes ?? '',
+      createdBy: ctx.userId,
+    })
+    await VehicleInspection.create({
+      organizationId: contract.organizationId,
+      vehicleId: next.id,
+      contractId: contract.id,
+      kind: 'HANDOVER',
+      status: 'COMPLETED',
+      occurredAt: input.occurredAt,
+      mileageKm: newMileageKm,
+      fuelPercent: newFuelPercent,
+      damageNotes: '',
+      createdBy: ctx.userId,
+    })
+  } catch {
+    // Assignment custody remains the source of truth if a vehicle inspection row cannot be stored.
   }
 
   const details = (contract.details ?? {}) as Record<string, unknown>
@@ -4455,8 +4498,10 @@ export async function recordReturn(ctx: AccessContext, id: string, input: Return
     if (input.occurredAt < new Date(handover.occurredAt)) {
       throw invalidField('occurredAt', 'Return cannot be before handover.')
     }
-    const kmOut = open.kmOut ?? Number(handover.mileageKm)
-    if (input.mileageKm < kmOut) {
+    const kmOut =
+      open.kmOut ??
+      (isOriginalContractAssignment(open) ? Number(handover.mileageKm) : undefined)
+    if (kmOut != null && input.mileageKm < kmOut) {
       throw invalidField('mileageKm', 'Return mileage cannot be less than the current vehicle KM Out.')
     }
   }

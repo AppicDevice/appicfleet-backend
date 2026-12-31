@@ -617,3 +617,16 @@ export async function listRefunds(input: {
   ])
   return { items: items.map((doc) => toRefund(doc as Lean)), total }
 }
+
+export async function listRefundsForContract(
+  organizationId: string,
+  contractId: string,
+): Promise<RefundRecord[]> {
+  const orgId = toObjectId(organizationId)
+  const scopedContractId = toObjectId(contractId)
+  if (!orgId || !scopedContractId) return []
+  const docs = await Refund.find({ organizationId: orgId, contractId: scopedContractId })
+    .sort({ createdAt: 1 })
+    .lean()
+  return docs.map((doc) => toRefund(doc as Lean))
+}

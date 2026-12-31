@@ -14,6 +14,11 @@ import { UTILIZATION_ELIGIBLE_STATUSES } from '../../constants/reporting.js'
 import { ASSIGNMENT_STATUSES, VEHICLE_STATUSES } from '../../constants/vehicles.js'
 import { toObjectId, toObjectIds } from '../object-id.js'
 import { addMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
+import { formatFleetDate } from '../../services/vehicles/fleet-timezone.js'
+
+function trendDateToString(format: string, dateField: string, timezone = 'UTC') {
+  return { $dateToString: { format, date: dateField, timezone: timezone.trim() || 'UTC' } }
+}
 
 /** Same VAT portion used across contracts/invoices: amount × 5/105. */
 const VAT_PORTION = 5 / 105
@@ -129,6 +134,7 @@ export async function revenueTrend(
   from: Date,
   toExclusive: Date,
   groupBy: 'DAY' | 'WEEK' | 'MONTH',
+  timezone = 'UTC',
 ): Promise<Array<{ period: string; amount: string; count: number }>> {
   const dateFormat =
     groupBy === 'MONTH' ? '%Y-%m' : groupBy === 'WEEK' ? '%G-W%V' : '%Y-%m-%d'
@@ -144,7 +150,7 @@ export async function revenueTrend(
       $group: {
         _id: {
           currency: '$currency',
-          period: { $dateToString: { format: dateFormat, date: '$documentDate' } },
+          period: trendDateToString(dateFormat, '$documentDate', timezone),
         },
         amount: decimalSum('totalAmount'),
         count: { $sum: 1 },
@@ -189,6 +195,7 @@ export async function bookingTrend(
   from: Date,
   toExclusive: Date,
   groupBy: 'DAY' | 'WEEK' | 'MONTH',
+  timezone = 'UTC',
 ): Promise<Array<{ period: string; count: number }>> {
   const dateFormat =
     groupBy === 'MONTH' ? '%Y-%m' : groupBy === 'WEEK' ? '%G-W%V' : '%Y-%m-%d'
@@ -201,7 +208,7 @@ export async function bookingTrend(
     },
     {
       $group: {
-        _id: { $dateToString: { format: dateFormat, date: '$createdAt' } },
+        _id: trendDateToString(dateFormat, '$createdAt', timezone),
         count: { $sum: 1 },
       },
     },
@@ -215,6 +222,7 @@ export async function contractTrend(
   from: Date,
   toExclusive: Date,
   groupBy: 'DAY' | 'WEEK' | 'MONTH',
+  timezone = 'UTC',
 ): Promise<Array<{ period: string; count: number }>> {
   const dateFormat =
     groupBy === 'MONTH' ? '%Y-%m' : groupBy === 'WEEK' ? '%G-W%V' : '%Y-%m-%d'
@@ -227,7 +235,7 @@ export async function contractTrend(
     },
     {
       $group: {
-        _id: { $dateToString: { format: dateFormat, date: '$createdAt' } },
+        _id: trendDateToString(dateFormat, '$createdAt', timezone),
         count: { $sum: 1 },
       },
     },
@@ -241,6 +249,7 @@ export async function customerTrend(
   from: Date,
   toExclusive: Date,
   groupBy: 'DAY' | 'WEEK' | 'MONTH',
+  timezone = 'UTC',
 ): Promise<Array<{ period: string; count: number }>> {
   const dateFormat =
     groupBy === 'MONTH' ? '%Y-%m' : groupBy === 'WEEK' ? '%G-W%V' : '%Y-%m-%d'
@@ -253,7 +262,7 @@ export async function customerTrend(
     },
     {
       $group: {
-        _id: { $dateToString: { format: dateFormat, date: '$createdAt' } },
+        _id: trendDateToString(dateFormat, '$createdAt', timezone),
         count: { $sum: 1 },
       },
     },
@@ -486,7 +495,7 @@ export async function paymentTrend(
       $group: {
         _id: {
           currency: '$currency',
-          period: { $dateToString: { format: dateFormat, date: '$paymentDate' } },
+          period: trendDateToString(dateFormat, '$paymentDate', 'UTC'),
           status: '$status',
         },
         amount: decimalSum('amount'),
@@ -1061,6 +1070,7 @@ export async function listContractsReport(
       endsAt: doc.endsAt as Date,
       status: String(doc.status),
       branchId: doc.branchId.toString(),
+      timezone: doc.timezone ? String(doc.timezone) : undefined,
       currency: doc.currency ? String(doc.currency) : null,
       outstandingBalance: outstandingMap.get(doc._id.toString()) ?? '0.00',
       extended: Boolean(doc.originalEndsAt && doc.endsAt && (doc.endsAt as Date) > (doc.originalEndsAt as Date)),
@@ -1667,6 +1677,7 @@ export async function listSalesReport(
     status?: string
     vehicleId?: string
     search?: string
+    timezone?: string
     skip: number
     take: number
     sort: string
@@ -2024,7 +2035,7 @@ export async function listSalesReport(
     totalWithVat = addMoney(totalWithVat, withVat)
     totalWithoutVat = addMoney(totalWithoutVat, withoutVat)
 
-    const dayKey = (row.createdAt as Date).toISOString().slice(0, 10)
+    const dayKey = formatFleetDate(row.createdAt as Date, filters.timezone || 'UTC') ?? (row.createdAt as Date).toISOString().slice(0, 10)
     trendMap.set(dayKey, (trendMap.get(dayKey) ?? 0) + moneyNumber(withVat))
   }
 

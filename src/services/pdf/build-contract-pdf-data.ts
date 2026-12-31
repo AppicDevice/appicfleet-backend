@@ -197,7 +197,7 @@ export async function buildReplacementVehicleSections(input: {
         : latest.previousMileageKm != null
           ? String(latest.previousMileageKm)
           : context.kmIn,
-    fuelPercent: previousFallbacks.fuelOut ?? context.fuelPercent,
+    fuelPercent: previousFallbacks.fuelOut,
     fuelIn:
       previousAssignment?.fuelIn != null
         ? String(previousAssignment.fuelIn)
