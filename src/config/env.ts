@@ -2,6 +2,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
 import { z } from 'zod'
+import { parseDurationSeconds } from '../utils/duration.js'
 
 // Always load backend/.env from this package root (not the process cwd).
 dotenv.config({
@@ -9,7 +10,7 @@ dotenv.config({
   quiet: true,
 })
 
-const durationSchema = z.string().regex(/^\d+[smhd]$/, 'Use a duration such as 15m, 12h, or 7d')
+const durationSchema = z.string().regex(/^\d+[smhd]$/, 'Use a duration such as 1h, 12h, or 7d')
 
 const envSchema = z
   .object({
@@ -25,7 +26,7 @@ const envSchema = z
       ),
     JWT_ACCESS_SECRET: z.string().min(32),
     JWT_REFRESH_SECRET: z.string().min(32),
-    JWT_ACCESS_EXPIRES_IN: durationSchema.default('15m'),
+    JWT_ACCESS_EXPIRES_IN: durationSchema.default('1h'),
     JWT_REFRESH_EXPIRES_IN: durationSchema.default('7d'),
     CORS_ORIGIN: z.string().min(1).default('http://localhost:5173'),
     LOG_LEVEL: z.enum(['error', 'warn', 'info', 'debug']).optional(),
@@ -122,7 +123,8 @@ function loadEnv() {
     mongoUri: value.MONGODB_URI,
     jwtAccessSecret: value.JWT_ACCESS_SECRET,
     jwtRefreshSecret: value.JWT_REFRESH_SECRET,
-    jwtAccessExpiresIn: value.JWT_ACCESS_EXPIRES_IN,
+    jwtAccessExpiresIn:
+      parseDurationSeconds(value.JWT_ACCESS_EXPIRES_IN) < 3600 ? '1h' : value.JWT_ACCESS_EXPIRES_IN,
     jwtRefreshExpiresIn: value.JWT_REFRESH_EXPIRES_IN,
     corsOrigins,
     logLevel:

@@ -4,9 +4,32 @@ import { RefreshToken } from '../../models/refresh-token.model.js'
 
 export type RotateResult = 'rotated' | 'reused' | 'missing' | 'expired'
 
+/** Same-device refresh races can present a just-rotated token. Do not treat that as theft. */
+const REFRESH_REUSE_GRACE_MS = 30_000
+
 function asObjectId(value: string): Types.ObjectId | null {
   if (!Types.ObjectId.isValid(value)) return null
   return new Types.ObjectId(value)
+}
+
+async function revokeRefreshChain(userId: string, startId: Types.ObjectId): Promise<void> {
+  const seen = new Set<string>()
+  let currentId: Types.ObjectId | null = startId
+
+  while (currentId && !seen.has(currentId.toString())) {
+    seen.add(currentId.toString())
+    const current = await RefreshToken.findById(currentId).lean()
+    if (!current || current.userId.toString() !== userId) return
+
+    if (!current.revokedAt) {
+      await RefreshToken.updateOne(
+        { _id: current._id, revokedAt: null },
+        { $set: { revokedAt: new Date() } },
+      )
+    }
+
+    currentId = current.replacedById
+  }
 }
 
 export async function saveRefreshToken(input: {
@@ -58,7 +81,16 @@ export async function rotateRefreshToken(input: {
   const presentedHash = hashToken(input.presentedToken)
   const matches = tokenHashesMatch(current.tokenHash, presentedHash)
   if (current.revokedAt || !matches) {
-    await revokeAllRefreshTokens(input.userId)
+    if (!matches) {
+      await RefreshToken.updateOne({ _id: currentId, revokedAt: null }, { $set: { revokedAt: new Date() } })
+      return 'reused'
+    }
+
+    const revokedAt = current.revokedAt?.getTime() ?? 0
+    const withinGrace = Date.now() - revokedAt <= REFRESH_REUSE_GRACE_MS
+    if (!withinGrace) {
+      await revokeRefreshChain(input.userId, current.replacedById ?? currentId)
+    }
     return 'reused'
   }
 
@@ -67,7 +99,6 @@ export async function rotateRefreshToken(input: {
     { $set: { revokedAt: new Date(), replacedById: nextId } },
   )
   if (revoked.modifiedCount !== 1) {
-    await revokeAllRefreshTokens(input.userId)
     return 'reused'
   }
 
@@ -93,12 +124,15 @@ export async function revokePresentedRefreshToken(input: {
   if (!current || current.userId.toString() !== userId.toString()) return
 
   const matches = tokenHashesMatch(current.tokenHash, hashToken(input.presentedToken))
-  if (current.revokedAt || !matches) {
-    await revokeAllRefreshTokens(input.userId)
+  if (!matches && !current.revokedAt) {
+    await RefreshToken.updateOne({ _id: currentId }, { $set: { revokedAt: new Date() } })
     return
   }
 
-  await RefreshToken.updateOne({ _id: currentId }, { $set: { revokedAt: new Date() } })
+  await revokeRefreshChain(input.userId, current.replacedById ?? currentId)
+  if (!current.revokedAt) {
+    await RefreshToken.updateOne({ _id: currentId }, { $set: { revokedAt: new Date() } })
+  }
 }
 
 /** D092 — list refresh sessions for revocation UI (token hashes never exposed). */

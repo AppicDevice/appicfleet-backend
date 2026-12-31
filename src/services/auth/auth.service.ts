@@ -11,6 +11,7 @@ import {
 } from '../../lib/jwt/index.js'
 import {
   revokeAllRefreshTokens,
+  revokePresentedRefreshToken,
   rotateRefreshToken,
   saveRefreshToken,
 } from '../../repositories/auth/refresh-token.repository.js'
@@ -312,13 +313,18 @@ export async function refresh(refreshToken: string): Promise<IssuedSession> {
   }
 }
 
-function readRefreshUserId(refreshToken: string): string | null {
+function readRefreshClaims(refreshToken: string): { sub: string; jti: string } | null {
   try {
-    return verifyRefreshToken(refreshToken).sub
+    return verifyRefreshToken(refreshToken)
   } catch {
     const decoded = jwt.decode(refreshToken)
-    if (typeof decoded === 'object' && decoded !== null && typeof decoded.sub === 'string') {
-      return decoded.sub
+    if (
+      typeof decoded === 'object' &&
+      decoded !== null &&
+      typeof decoded.sub === 'string' &&
+      typeof decoded.jti === 'string'
+    ) {
+      return { sub: decoded.sub, jti: decoded.jti }
     }
     return null
   }
@@ -330,12 +336,17 @@ export async function logout(
 ): Promise<void> {
   if (!refreshToken) return
 
-  const userId = readRefreshUserId(refreshToken)
-  if (!userId) return
+  const claims = readRefreshClaims(refreshToken)
+  if (!claims) return
 
-  // Sign-out ends every refresh session for this account, not only the current token.
-  await revokeAllRefreshTokens(userId)
+  // Sign-out ends only this device session. Other devices stay signed in.
+  await revokePresentedRefreshToken({
+    jti: claims.jti,
+    userId: claims.sub,
+    presentedToken: refreshToken,
+  })
 
+  const userId = claims.sub
   const account = await findUserById(userId)
   await recordAuditEvent({
     action: AUDIT_ACTIONS.AUTH_LOGOUT,

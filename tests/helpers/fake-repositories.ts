@@ -261,7 +261,6 @@ export const refreshTokenRepository = {
     const current = db.refreshTokens.get(input.jti)
     if (!current || current.userId !== input.userId) return 'missing' as const
     if (current.revoked || current.token !== input.presentedToken) {
-      await refreshTokenRepository.revokeAllRefreshTokens(input.userId)
       return 'reused' as const
     }
     current.revoked = true
@@ -272,8 +271,10 @@ export const refreshTokenRepository = {
     })
     return 'rotated' as const
   },
-  async revokePresentedRefreshToken() {
-    // Not used by the current services.
+  async revokePresentedRefreshToken(input: { jti: string; userId: string; presentedToken: string }) {
+    const current = db.refreshTokens.get(input.jti)
+    if (!current || current.userId !== input.userId) return
+    current.revoked = true
   },
 }
 
