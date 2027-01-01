@@ -87,11 +87,19 @@ export const openApiDocument = {
       post: { summary: 'Create expense', security: [{ bearerAuth: [] }] },
     },
     '/expenses/categories': { get: { summary: 'List expense categories', security: [{ bearerAuth: [] }] } },
+    '/expenses/vehicles/{vehicleId}/summary': {
+      get: { summary: 'Vehicle expense totals and profitability', security: [{ bearerAuth: [] }] },
+    },
     '/expenses/{id}': {
       get: { summary: 'Get expense', security: [{ bearerAuth: [] }] },
-      patch: { summary: 'Update expense', security: [{ bearerAuth: [] }] },
+      patch: { summary: 'Update draft expense', security: [{ bearerAuth: [] }] },
       delete: { summary: 'Soft-delete expense', security: [{ bearerAuth: [] }] },
     },
+    '/expenses/{id}/submit': { post: { summary: 'Submit expense', security: [{ bearerAuth: [] }] } },
+    '/expenses/{id}/approve': { post: { summary: 'Approve expense', security: [{ bearerAuth: [] }] } },
+    '/expenses/{id}/reject': { post: { summary: 'Reject expense', security: [{ bearerAuth: [] }] } },
+    '/expenses/{id}/post': { post: { summary: 'Post expense to accounting', security: [{ bearerAuth: [] }] } },
+    '/expenses/{id}/pay': { post: { summary: 'Record expense payment', security: [{ bearerAuth: [] }] } },
     '/work-orders': {
       get: { summary: 'List work orders', security: [{ bearerAuth: [] }] },
       post: { summary: 'Create work order', security: [{ bearerAuth: [] }] },

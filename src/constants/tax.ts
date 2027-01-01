@@ -8,6 +8,7 @@ export const TAX_TREATMENTS = {
   EXEMPT: 'EXEMPT',
   OUT_OF_SCOPE: 'OUT_OF_SCOPE',
   REVERSE_CHARGE: 'REVERSE_CHARGE',
+  OTHER: 'OTHER',
 } as const
 export type TaxTreatment = (typeof TAX_TREATMENTS)[keyof typeof TAX_TREATMENTS]
 
@@ -35,8 +36,29 @@ export const TAX_SOURCE_TYPES = {
   INVOICE: 'INVOICE',
   CREDIT_NOTE: 'CREDIT_NOTE',
   DEBIT_NOTE: 'DEBIT_NOTE',
+  EXPENSE: 'EXPENSE',
+  VENDOR_BILL: 'VENDOR_BILL',
+  SUPPLIER_CREDIT_NOTE: 'SUPPLIER_CREDIT_NOTE',
 } as const
 export type TaxSourceType = (typeof TAX_SOURCE_TYPES)[keyof typeof TAX_SOURCE_TYPES]
+
+export const TAX_SALES_SOURCE_TYPES = [
+  TAX_SOURCE_TYPES.INVOICE,
+  TAX_SOURCE_TYPES.CREDIT_NOTE,
+  TAX_SOURCE_TYPES.DEBIT_NOTE,
+] as const
+
+export const TAX_PURCHASE_SOURCE_TYPES = [
+  TAX_SOURCE_TYPES.EXPENSE,
+  TAX_SOURCE_TYPES.VENDOR_BILL,
+  TAX_SOURCE_TYPES.SUPPLIER_CREDIT_NOTE,
+] as const
+
+export const TAX_ADJUSTMENT_SOURCE_TYPES = [
+  TAX_SOURCE_TYPES.CREDIT_NOTE,
+  TAX_SOURCE_TYPES.DEBIT_NOTE,
+  TAX_SOURCE_TYPES.SUPPLIER_CREDIT_NOTE,
+] as const
 
 export const EINVOICE_STATUSES = {
   NOT_READY: 'NOT_READY',
@@ -48,6 +70,8 @@ export const EINVOICE_STATUSES = {
   REJECTED: 'REJECTED',
   FAILED: 'FAILED',
   CANCELLED: 'CANCELLED',
+  DELIVERED: 'DELIVERED',
+  REPORTING_ACKNOWLEDGED: 'REPORTING_ACKNOWLEDGED',
 } as const
 export type EInvoiceStatus = (typeof EINVOICE_STATUSES)[keyof typeof EINVOICE_STATUSES]
 
@@ -114,3 +138,9 @@ export const TAX_TRANSACTION_SORT_FIELDS = ['transactionDate', 'documentNumber',
 export const EINVOICE_SORT_FIELDS = ['issueDate', 'documentNumber', 'createdAt', 'status'] as const
 
 export const DEFAULT_CURRENCY = 'AED'
+
+export const TAX_ADVISER_NOTE =
+  'Tax mappings require tax adviser approval before production use. This report is not a filed VAT return.'
+
+export const EINVOICE_SANDBOX_NOTE =
+  'Sandbox e-invoicing is a non-production stub. It is not an approved UAE ASP integration and does not meet PINT-AE regulatory requirements.'

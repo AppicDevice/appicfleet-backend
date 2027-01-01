@@ -11,8 +11,13 @@ import {
   getEmployee,
   getEmployeeStats,
   getEmployeeHistory,
+  createEmployeeDisciplinary,
   linkEmployeeUser,
   listEmployeeDirectory,
+  listEmployeeDisciplinary,
+  listEmployeeSalaryHistory,
+  promoteEmployee,
+  reviseEmployeeSalary,
   transferEmployee,
   unlinkEmployeeUser,
   updateEmployeeProfile,
@@ -33,6 +38,7 @@ import {
   archiveEmployeeDocument,
   downloadEmployeeDocument,
   listDocumentExpiry,
+  listEmployeeDocumentAccess,
   listEmployeeDocuments,
   uploadEmployeeDocument,
 } from '../../services/hr/hr-document.service.js'
@@ -100,6 +106,73 @@ export const transferHandler = asyncHandler(async (req, res) => {
     res,
     'Employee transferred.',
     await transferEmployee(requireAccess(req), params.id, body as never, getRequestMeta(req)),
+  )
+})
+
+export const salaryRevisionHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<Record<string, unknown>, unknown, { id: string }>>(
+    req,
+  )
+  sendSuccess(
+    res,
+    'Salary revised.',
+    await reviseEmployeeSalary(requireAccess(req), params.id, body as never, getRequestMeta(req)),
+  )
+})
+
+export const listSalaryHistoryHandler = asyncHandler(async (req, res) => {
+  const { params, query } = getValidated<
+    ValidatedRequest<unknown, Record<string, unknown>, { id: string }>
+  >(req)
+  sendSuccess(
+    res,
+    'Salary history loaded.',
+    await listEmployeeSalaryHistory(requireAccess(req), params.id, query as never),
+  )
+})
+
+export const promoteHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<Record<string, unknown>, unknown, { id: string }>>(
+    req,
+  )
+  sendSuccess(
+    res,
+    'Employee promoted.',
+    await promoteEmployee(requireAccess(req), params.id, body as never, getRequestMeta(req)),
+  )
+})
+
+export const listDisciplinaryHandler = asyncHandler(async (req, res) => {
+  const { params, query } = getValidated<
+    ValidatedRequest<unknown, Record<string, unknown>, { id: string }>
+  >(req)
+  sendSuccess(
+    res,
+    'Disciplinary records loaded.',
+    await listEmployeeDisciplinary(requireAccess(req), params.id, query as never),
+  )
+})
+
+export const createDisciplinaryHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<Record<string, unknown>, unknown, { id: string }>>(
+    req,
+  )
+  sendSuccess(
+    res,
+    'Disciplinary record created.',
+    await createEmployeeDisciplinary(requireAccess(req), params.id, body as never, getRequestMeta(req)),
+    201,
+  )
+})
+
+export const listDocumentAccessHandler = asyncHandler(async (req, res) => {
+  const { params, query } = getValidated<
+    ValidatedRequest<unknown, Record<string, unknown>, { id: string }>
+  >(req)
+  sendSuccess(
+    res,
+    'Document access history loaded.',
+    await listEmployeeDocumentAccess(requireAccess(req), params.id, query as never),
   )
 })
 

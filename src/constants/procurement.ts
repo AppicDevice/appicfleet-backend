@@ -74,6 +74,7 @@ export const EXPENSE_STATUSES = {
   SUBMITTED: 'SUBMITTED',
   APPROVED: 'APPROVED',
   POSTED: 'POSTED',
+  REJECTED: 'REJECTED',
   CANCELLED: 'CANCELLED',
 } as const
 export type ExpenseStatus = (typeof EXPENSE_STATUSES)[keyof typeof EXPENSE_STATUSES]
@@ -82,26 +83,78 @@ export const DEFAULT_EXPENSE_CATEGORIES = [
   'FUEL',
   'MAINTENANCE',
   'REPAIRS',
-  'TYRES',
-  'CLEANING',
   'INSURANCE',
   'REGISTRATION',
+  'SALIK',
   'PARKING',
-  'TOWING',
-  'SPARE_PARTS',
   'OFFICE',
   'UTILITIES',
-  'TECHNOLOGY',
+  'SALARIES',
   'MARKETING',
+  'TECHNOLOGY',
+  'ADMIN',
   'OTHER',
+  'TYRES',
+  'CLEANING',
+  'TOWING',
+  'SPARE_PARTS',
+] as const
+
+export const DEFAULT_EXPENSE_CATEGORY_NAMES: Record<(typeof DEFAULT_EXPENSE_CATEGORIES)[number], string> = {
+  FUEL: 'Fuel',
+  MAINTENANCE: 'Vehicle servicing',
+  REPAIRS: 'Repairs',
+  INSURANCE: 'Insurance',
+  REGISTRATION: 'Registration',
+  SALIK: 'Salik and tolls',
+  PARKING: 'Parking',
+  OFFICE: 'Office rent',
+  UTILITIES: 'Utilities',
+  SALARIES: 'Salaries',
+  MARKETING: 'Marketing',
+  TECHNOLOGY: 'Software subscriptions',
+  ADMIN: 'Administrative expenses',
+  OTHER: 'Other',
+  TYRES: 'Tyres',
+  CLEANING: 'Cleaning',
+  TOWING: 'Towing',
+  SPARE_PARTS: 'Spare parts',
+}
+
+/** Categories that must be linked to a vehicle. */
+export const VEHICLE_EXPENSE_CATEGORIES = [
+  'FUEL',
+  'MAINTENANCE',
+  'REPAIRS',
+  'INSURANCE',
+  'REGISTRATION',
+  'SALIK',
+  'PARKING',
+  'TYRES',
+  'CLEANING',
+  'TOWING',
+  'SPARE_PARTS',
+] as const
+
+export const MAINTENANCE_EXPENSE_CATEGORIES = [
+  'MAINTENANCE',
+  'REPAIRS',
+  'TYRES',
+  'SPARE_PARTS',
+  'TOWING',
 ] as const
 
 export const EXPENSE_PAYMENT_STATUSES = {
   PAID: 'PAID',
+  PARTIAL: 'PARTIAL',
+  UNPAID: 'UNPAID',
+  /** Legacy alias stored by earlier expense saves. */
   PENDING: 'PENDING',
 } as const
 export type ExpensePaymentStatus =
   (typeof EXPENSE_PAYMENT_STATUSES)[keyof typeof EXPENSE_PAYMENT_STATUSES]
+
+export const EXPENSE_TAX_CODES = ['STANDARD', 'ZERO_RATED', 'EXEMPT', 'OUT_OF_SCOPE'] as const
 
 export const EXPENSE_PAYMENT_TYPES = {
   CASH: 'CASH',
@@ -176,7 +229,15 @@ export const MATCH_RESULTS = {
   AMOUNT_MISMATCH: 'AMOUNT_MISMATCH',
   VENDOR_MISMATCH: 'VENDOR_MISMATCH',
   CURRENCY_MISMATCH: 'CURRENCY_MISMATCH',
+  RECEIPT_MISSING: 'RECEIPT_MISSING',
 } as const
+
+export const RECEIPT_CONDITIONS = {
+  GOOD: 'GOOD',
+  DAMAGED: 'DAMAGED',
+  REJECTED: 'REJECTED',
+} as const
+export type ReceiptCondition = (typeof RECEIPT_CONDITIONS)[keyof typeof RECEIPT_CONDITIONS]
 
 /** Configurable approval bands (AED). Policy foundation — not hard legal rules. */
 export const DEFAULT_APPROVAL_THRESHOLDS = [

@@ -1,21 +1,13 @@
 import {
-  ACCOUNT_STATUSES,
-  DEFAULT_CHART_SEED,
   LEDGER_STATUSES,
   PERIOD_STATUSES,
 } from '../../constants/accounting.js'
 import {
-  findAccountByCode,
-  findAccountByRole,
-  findMappedAccountId,
   findOpenPeriodCovering,
-  insertAccount,
   insertFiscalPeriod,
   insertFiscalYear,
   listFiscalPeriods,
   listFiscalYears,
-  updateAccount,
-  upsertAccountMapping,
 } from '../../repositories/accounting/accounting.repository.js'
 import {
   findActiveBranchDimension,
@@ -26,7 +18,7 @@ import {
 import { findBranchById } from '../../repositories/branches/branch.repository.js'
 import { findLegalEntityById } from '../../repositories/legal-entities/legal-entity.repository.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
-import { normalBalanceForType } from './accounting-rules.js'
+import { ensureDefaultChartAccounts } from './chart-seed.service.js'
 
 function yearBounds(accountingDate: Date): { year: number; startDate: Date; endDate: Date } {
   const year = accountingDate.getUTCFullYear()
@@ -99,56 +91,7 @@ async function ensureLedger(
 }
 
 async function ensureChartMappings(organizationId: string, legalEntityId: string, actorUserId: string) {
-  const parentCodes = new Set(
-    DEFAULT_CHART_SEED.map((seed) => seed.parentCode).filter((code): code is string => Boolean(code)),
-  )
-  const codeToId = new Map<string, string>()
-
-  for (const seed of DEFAULT_CHART_SEED) {
-    let account =
-      (seed.role ? await findAccountByRole(organizationId, seed.role) : null) ??
-      (await findAccountByCode(organizationId, seed.code))
-    if (!account) {
-      const parentAccountId = seed.parentCode ? codeToId.get(seed.parentCode) : undefined
-      const isHeader = parentCodes.has(seed.code) || !seed.role
-      try {
-        account = await insertAccount({
-          organizationId,
-          legalEntityId,
-          code: seed.code,
-          name: seed.name,
-          accountType: seed.accountType,
-          normalBalance: normalBalanceForType(seed.accountType),
-          parentAccountId,
-          isSystem: Boolean(seed.role),
-          systemRole: seed.role,
-          isPostable: !isHeader || Boolean(seed.role),
-          status: ACCOUNT_STATUSES.ACTIVE,
-          isActive: true,
-          createdBy: actorUserId,
-        })
-      } catch {
-        account =
-          (seed.role ? await findAccountByRole(organizationId, seed.role) : null) ??
-          (await findAccountByCode(organizationId, seed.code))
-      }
-    }
-    if (!account) continue
-    codeToId.set(seed.code, account.id)
-    if (seed.role && !account.systemRole) {
-      await updateAccount(account.id, { systemRole: seed.role, isSystem: true, updatedBy: actorUserId })
-    }
-    if (!seed.role) continue
-    const mapped = await findMappedAccountId(organizationId, legalEntityId, seed.role)
-    if (mapped) continue
-    await upsertAccountMapping({
-      organizationId,
-      legalEntityId,
-      role: seed.role,
-      accountId: account.id,
-      updatedBy: actorUserId,
-    })
-  }
+  await ensureDefaultChartAccounts(organizationId, legalEntityId, actorUserId)
 }
 
 async function ensureOpenPeriod(

@@ -14,7 +14,7 @@ import {
   CUSTOMER_STATUSES,
   CUSTOMER_TYPES,
 } from '../../constants/customers.js'
-import { EMPLOYEE_CATEGORIES, EMPLOYMENT_STATUSES } from '../../constants/hr.js'
+import { EMPLOYEE_CATEGORIES, WORKING_EMPLOYMENT_STATUSES } from '../../constants/hr.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   ASSIGNMENT_STATUSES,
@@ -122,6 +122,7 @@ import {
   evaluateMileageReading,
   isDuplicateKeyError,
 } from '../vehicles/vehicle-mileage.js'
+import { applyVehicleCustodyReading } from '../vehicles/vehicle-custody-sync.service.js'
 import {
   latestInspectionReading,
   resolveCurrentCustodyReadings,
@@ -529,7 +530,7 @@ async function resolveStaffDriverEmployee(
   if (employee.employeeCategory !== EMPLOYEE_CATEGORIES.DRIVER) {
     throw invalidField('details.staffDriver', 'The selected employee must be a driver.')
   }
-  if (employee.status !== EMPLOYMENT_STATUSES.ACTIVE) {
+  if (!WORKING_EMPLOYMENT_STATUSES.includes(employee.status as never)) {
     throw invalidField('details.staffDriver', 'The selected staff driver must be active.')
   }
 
@@ -782,6 +783,11 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
           contract.organizationId,
           Number(vehicleReturn.mileageKm),
         )
+        if (vehicleReturn.fuelPercent != null) {
+          await updateVehicle(returnedVehicleId, contract.organizationId, {
+            fuelPercent: Number(vehicleReturn.fuelPercent),
+          })
+        }
       } catch {
         // Contract details must still load if the returned vehicle was removed.
       }
@@ -1864,6 +1870,12 @@ export async function cancelContract(ctx: AccessContext, id: string, reason: str
   } catch {
     // Cancel must succeed even if invoice void / GL reverse fails.
   }
+  try {
+    const { syncContractRevenueSchedule } = await import('../accounting/accrual.service.js')
+    await syncContractRevenueSchedule(ctx, saved.id, { cancelled: true })
+  } catch {
+    // Cancel must succeed even if the revenue schedule cannot be updated.
+  }
   return detail(saved)
 }
 
@@ -2539,6 +2551,12 @@ export async function terminateContract(ctx: AccessContext, id: string, reason: 
   } catch {
     // Terminate must succeed even if invoice void / GL reverse fails.
   }
+  try {
+    const { syncContractRevenueSchedule } = await import('../accounting/accrual.service.js')
+    await syncContractRevenueSchedule(ctx, saved.id, { terminatedAt: new Date() })
+  } catch {
+    // Terminate must succeed even if the revenue schedule cannot be updated.
+  }
   return detail(saved)
 }
 
@@ -2891,6 +2909,12 @@ export async function extendContract(ctx: AccessContext, id: string, input: Exte
   const latestExtended = (await findContractById(contract.id)) ?? extendedContract
   const { persistContractFinancialSnapshot } = await import('./contract-financial-summary.service.js')
   const syncedExtended = await persistContractFinancialSnapshot(latestExtended).catch(() => latestExtended)
+  try {
+    const { syncContractRevenueSchedule } = await import('../accounting/accrual.service.js')
+    await syncContractRevenueSchedule(ctx, latestExtended.id)
+  } catch {
+    // Extension must succeed even if the revenue schedule cannot be updated.
+  }
   return detail(syncedExtended)
   } catch (error) {
     if (!committed) await abortAmendmentIdempotency(contract.organizationId, gate.key)
@@ -3323,6 +3347,12 @@ export async function amendPricing(ctx: AccessContext, id: string, input: AmendP
   const latestAmended = (await findContractById(contract.id)) ?? contract
   const { persistContractFinancialSnapshot } = await import('./contract-financial-summary.service.js')
   const syncedAmended = await persistContractFinancialSnapshot(latestAmended).catch(() => latestAmended)
+  try {
+    const { syncContractRevenueSchedule } = await import('../accounting/accrual.service.js')
+    await syncContractRevenueSchedule(ctx, latestAmended.id)
+  } catch {
+    // Amendment must succeed even if the revenue schedule cannot be updated.
+  }
   return detail(syncedAmended)
   } catch (error) {
     if (!committed) await abortAmendmentIdempotency(contract.organizationId, gate.key)
@@ -3546,18 +3576,30 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
   const otherChargesTotalMoney =
     otherChargesTotal > 0 ? formatMoney(otherChargesTotal) : undefined
 
-  // Persist odometer on both vehicles when the reading advances. Never decrease.
+  // Persist odometer and fuel on both vehicles. Never decrease without an authorized correction.
   const previousVehicleLive = await findVehicleById(open.vehicleId)
   if (previousVehicleLive) {
-    const advanced = await advanceVehicleMileage(
-      previousVehicleLive.id,
-      previousVehicleLive.organizationId,
-      input.previousMileageKm,
-    )
-    if (!advanced) throw notFound('The previous vehicle was not found.')
+    await applyVehicleCustodyReading({
+      vehicleId: previousVehicleLive.id,
+      organizationId: previousVehicleLive.organizationId,
+      mileageKm: input.previousMileageKm,
+      fuelPercent: input.previousFuelPercent,
+      source: 'REPLACEMENT',
+      contractId: contract.id,
+      occurredAt: input.occurredAt,
+      createdBy: ctx.userId,
+    })
   }
-  const advancedNext = await advanceVehicleMileage(next.id, next.organizationId, newMileageKm)
-  if (!advancedNext) throw notFound('The replacement vehicle was not found.')
+  await applyVehicleCustodyReading({
+    vehicleId: next.id,
+    organizationId: next.organizationId,
+    mileageKm: newMileageKm,
+    fuelPercent: newFuelPercent,
+    source: 'REPLACEMENT',
+    contractId: contract.id,
+    occurredAt: input.occurredAt,
+    createdBy: ctx.userId,
+  })
   try {
     await VehicleInspection.create({
       organizationId: contract.organizationId,
@@ -4308,19 +4350,27 @@ export async function restoreOriginalVehicle(
 
   const replacementVehicle = await findVehicleById(open.vehicleId)
   if (replacementVehicle) {
-    const advancedReplacement = await advanceVehicleMileage(
-      replacementVehicle.id,
-      replacementVehicle.organizationId,
-      input.replacementMileageKm,
-    )
-    if (!advancedReplacement) throw notFound('The replacement vehicle was not found.')
+    await applyVehicleCustodyReading({
+      vehicleId: replacementVehicle.id,
+      organizationId: replacementVehicle.organizationId,
+      mileageKm: input.replacementMileageKm,
+      fuelPercent: input.replacementFuelPercent,
+      source: 'REPLACEMENT',
+      contractId: contract.id,
+      occurredAt: input.occurredAt,
+      createdBy: ctx.userId,
+    })
   }
-  const advancedOriginal = await advanceVehicleMileage(
-    original.id,
-    original.organizationId,
-    input.originalMileageKm,
-  )
-  if (!advancedOriginal) throw notFound('The original vehicle was not found.')
+  await applyVehicleCustodyReading({
+    vehicleId: original.id,
+    organizationId: original.organizationId,
+    mileageKm: input.originalMileageKm,
+    fuelPercent: input.originalFuelPercent,
+    source: 'REPLACEMENT',
+    contractId: contract.id,
+    occurredAt: input.occurredAt,
+    createdBy: ctx.userId,
+  })
   const nextReplacementStatus = resolvePreviousVehicleStatus({
     replacementKind: 'PERMANENT',
     requested: input.replacementVehicleStatus,
@@ -4548,7 +4598,13 @@ export async function recordHandover(ctx: AccessContext, id: string, input: Hand
       approvedBy: ctx.userId,
     },
   })
-  await syncVehicleMileageFromReading(open.vehicleId, contract.organizationId, mileageCheck.mileageKm)
+  await syncVehicleMileageFromReading(open.vehicleId, contract.organizationId, mileageCheck.mileageKm, null, {
+    fuelPercent: input.fuelPercent,
+    source: 'HANDOVER',
+    contractId: contract.id,
+    createdBy: ctx.userId,
+    occurredAt: input.occurredAt,
+  })
   try {
     await VehicleInspection.create({
       organizationId: contract.organizationId,
@@ -4660,7 +4716,27 @@ async function syncVehicleMileageFromReading(
   organizationId: string,
   mileageKm: number,
   session?: import('mongoose').ClientSession | null,
+  extras?: {
+    fuelPercent?: number
+    source: 'HANDOVER' | 'RETURN' | 'REPLACEMENT'
+    contractId?: string
+    createdBy?: string
+    occurredAt?: Date
+  },
 ) {
+  if (extras?.createdBy) {
+    return applyVehicleCustodyReading({
+      vehicleId,
+      organizationId,
+      mileageKm,
+      fuelPercent: extras.fuelPercent,
+      source: extras.source,
+      contractId: extras.contractId,
+      occurredAt: extras.occurredAt,
+      createdBy: extras.createdBy,
+      session,
+    })
+  }
   const live = await findVehicleById(vehicleId)
   if (!live) throw notFound('The returned vehicle was not found.')
   const saved = await advanceVehicleMileage(vehicleId, organizationId, mileageKm, session)
@@ -4781,6 +4857,13 @@ export async function recordReturn(ctx: AccessContext, id: string, input: Return
         contract.organizationId,
         mileageCheck.mileageKm,
         session,
+        {
+          fuelPercent: input.fuelPercent,
+          source: 'RETURN',
+          contractId: contract.id,
+          createdBy: ctx.userId,
+          occurredAt: input.occurredAt,
+        },
       )
       await recordReturnInspection({
         organizationId: contract.organizationId,
@@ -4800,7 +4883,13 @@ export async function recordReturn(ctx: AccessContext, id: string, input: Return
     if (!isDuplicateKeyError(error)) throw error
     const saved = await findReturn(contract.id)
     if (!saved) throw error
-    await syncVehicleMileageFromReading(open.vehicleId, contract.organizationId, Number(saved.mileageKm))
+    await syncVehicleMileageFromReading(open.vehicleId, contract.organizationId, Number(saved.mileageKm), null, {
+      fuelPercent: Number(saved.fuelPercent),
+      source: 'RETURN',
+      contractId: contract.id,
+      createdBy: ctx.userId,
+      occurredAt: saved.occurredAt instanceof Date ? saved.occurredAt : new Date(String(saved.occurredAt)),
+    })
   }
 
   // D035 — optional mileage/fuel event charges (unique sourceId; duplicates rejected).
@@ -5126,6 +5215,7 @@ async function settlePaidBookingInvoice(
         method: 'CASH',
         paymentDate: new Date(),
         notes: `Paid on booking for contract ${contract.contractNumber}.`,
+        idempotencyKey: `contract-pay-${contract.id}-${invoice.id}`,
         allocations: [{ invoiceId: invoice.id, amount }],
       },
       meta,

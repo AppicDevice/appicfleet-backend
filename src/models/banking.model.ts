@@ -83,12 +83,16 @@ const bankStatementLineSchema = new Schema(
     /** Signed amount: positive = credit to bank, negative = debit from bank. */
     amount: money,
     reference: { type: String, trim: true, maxlength: 120 },
+    counterparty: { type: String, trim: true, maxlength: 200 },
+    bankTransactionId: { type: String, trim: true, maxlength: 120 },
     matchStatus: {
       type: String,
       required: true,
       enum: Object.values(BANK_LINE_MATCH_STATUSES),
       default: BANK_LINE_MATCH_STATUSES.UNMATCHED,
     },
+    ignoreReason: { type: String, trim: true, maxlength: 500 },
+    unmatchedBucket: { type: String, trim: true, maxlength: 40 },
     sortOrder: { type: Number, required: true, min: 0, default: 0 },
   },
   { timestamps: true, collection: 'bank_statement_lines' },

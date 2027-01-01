@@ -17,6 +17,7 @@ import {
   lockTaxPeriodHandler,
   overviewHandler,
   reopenTaxPeriodHandler,
+  refreshEInvoiceHandler,
   retryEInvoiceHandler,
   seedTaxCodesHandler,
   submitEInvoiceHandler,
@@ -80,7 +81,14 @@ taxRouter.put(
 )
 taxRouter.get(
   '/applicable',
-  requireAnyPermission([PERMISSIONS.TAX_VIEW, PERMISSIONS.CONTRACT_CREATE, PERMISSIONS.CONTRACT_UPDATE]),
+  requireAnyPermission([
+    PERMISSIONS.TAX_VIEW,
+    PERMISSIONS.CONTRACT_CREATE,
+    PERMISSIONS.CONTRACT_UPDATE,
+    PERMISSIONS.EXPENSE_CREATE,
+    PERMISSIONS.EXPENSE_EDIT,
+    PERMISSIONS.VENDOR_BILL_CREATE,
+  ]),
   validate({ query: applicableTaxQuerySchema }),
   getApplicableTaxHandler,
 )
@@ -89,5 +97,6 @@ taxRouter.get('/einvoices', requirePermission(PERMISSIONS.EINVOICE_VIEW), valida
 taxRouter.get('/einvoices/:id', requirePermission(PERMISSIONS.EINVOICE_VIEW), validate({ params: idParamsSchema }), getEInvoiceHandler)
 taxRouter.post('/einvoices/generate', requirePermission(PERMISSIONS.EINVOICE_GENERATE), validate({ body: generateEInvoiceBodySchema }), generateEInvoiceHandler)
 taxRouter.post('/einvoices/:id/submit', requirePermission(PERMISSIONS.EINVOICE_SUBMIT), validate({ params: idParamsSchema }), submitEInvoiceHandler)
+taxRouter.post('/einvoices/:id/refresh', requirePermission(PERMISSIONS.EINVOICE_SUBMIT), validate({ params: idParamsSchema }), refreshEInvoiceHandler)
 taxRouter.post('/einvoices/:id/retry', requirePermission(PERMISSIONS.EINVOICE_RETRY), validate({ params: idParamsSchema }), retryEInvoiceHandler)
 taxRouter.post('/einvoices/:id/cancel', requirePermission(PERMISSIONS.EINVOICE_CANCEL), validate({ params: idParamsSchema, body: reasonBodySchema }), cancelEInvoiceHandler)

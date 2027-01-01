@@ -14,6 +14,7 @@ import { findContractById } from '../../repositories/contracts/contract.reposito
 import {
   allocateDocumentNumber,
   applyInvoicePaidDelta,
+  findPaymentById,
   insertDeposit,
   insertDepositEvent,
   listDepositEvents,
@@ -113,12 +114,33 @@ export async function listDepositDirectory(ctx: AccessContext, query: ListQuery)
     sort: (query.sort as 'createdAt') ?? 'createdAt',
     order: query.order ?? 'desc',
   })
-  return toPaginated(page.items.map(toDepositResource), pagination.page, pagination.limit, page.total)
+  const items = []
+  for (const row of page.items) {
+    const contract = await findContractById(row.contractId)
+    items.push({
+      ...toDepositResource(row),
+      contractNumber: contract?.contractNumber,
+      refundableAmount: row.remainingAmount,
+      deductions: row.appliedAmount,
+      refundAmount: row.releasedAmount,
+      outstandingLiability: row.remainingAmount,
+    })
+  }
+  return toPaginated(items, pagination.page, pagination.limit, page.total)
 }
 
 export async function getDeposit(ctx: AccessContext, id: string) {
   assertPermission(ctx, PERMISSIONS.DEPOSIT_VIEW)
-  return detail(await loadAccessibleDeposit(ctx, id))
+  const deposit = await loadAccessibleDeposit(ctx, id)
+  const contract = await findContractById(deposit.contractId)
+  return {
+    ...(await detail(deposit)),
+    contractNumber: contract?.contractNumber,
+    refundableAmount: deposit.remainingAmount,
+    deductions: deposit.appliedAmount,
+    refundAmount: deposit.releasedAmount,
+    outstandingLiability: deposit.remainingAmount,
+  }
 }
 
 export async function createDeposit(ctx: AccessContext, body: CreateDepositBody, meta: RequestMeta) {
@@ -186,6 +208,10 @@ export async function createDeposit(ctx: AccessContext, body: CreateDepositBody,
     metadata: { depositNumber, amount },
     meta,
   })
+  const linkedPayment = body.paymentId ? await findPaymentById(body.paymentId) : null
+  if (body.paymentId && linkedPayment && String(linkedPayment.status).toUpperCase() !== 'COMPLETED') {
+    return detail(deposit)
+  }
   const depositJournal = await linkOperationalDocumentToAccounting(
     ctx,
     {
@@ -204,7 +230,10 @@ export async function createDeposit(ctx: AccessContext, body: CreateDepositBody,
       idempotencyKey: `deposit.created:${deposit.id}`,
       customerId: deposit.customerId,
       contractId: deposit.contractId,
-      extraPayload: { depositNumber: deposit.depositNumber },
+      paymentId: body.paymentId,
+      useBank: linkedPayment ? String(linkedPayment.method).toUpperCase() !== 'CASH' : true,
+      paymentMethod: linkedPayment?.method,
+      extraPayload: { depositNumber: deposit.depositNumber, paymentId: body.paymentId },
     },
     meta,
   )
@@ -362,6 +391,7 @@ export async function releaseDeposit(
       customerId: deposit.customerId,
       contractId: deposit.contractId,
       extraPayload: { depositId: deposit.id },
+      useBank: true,
     },
     meta,
   )

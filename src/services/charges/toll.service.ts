@@ -51,7 +51,13 @@ type CreateTollBody = {
 
 function initialStatus(resolution: string): TollStatus {
   if (resolution === ASSIGNMENT_RESOLUTIONS.ASSIGNED) return TOLL_STATUSES.ASSIGNED
-  return TOLL_STATUSES.PENDING_REVIEW
+  if (
+    resolution === ASSIGNMENT_RESOLUTIONS.OVERLAP_CONFLICT ||
+    resolution === ASSIGNMENT_RESOLUTIONS.REVIEW_REQUIRED
+  ) {
+    return TOLL_STATUSES.PENDING_REVIEW
+  }
+  return TOLL_STATUSES.RECORDED
 }
 
 async function detail(toll: TollRecord) {
@@ -220,7 +226,8 @@ export async function reviewToll(
   if (
     !canTransitionToll(existing.status, TOLL_STATUSES.ASSIGNED) &&
     existing.status !== TOLL_STATUSES.PENDING_REVIEW &&
-    existing.status !== TOLL_STATUSES.IMPORTED
+    existing.status !== TOLL_STATUSES.IMPORTED &&
+    existing.status !== TOLL_STATUSES.RECORDED
   ) {
     throw invalidField('status', `Toll cannot be reviewed from ${toPublicEnum(existing.status)}`)
   }
@@ -339,7 +346,11 @@ export async function updateTollFields(
 ) {
   assertPermission(ctx, PERMISSIONS.TOLL_EDIT)
   const existing = await loadAccessibleToll(ctx, id)
-  if (![TOLL_STATUSES.IMPORTED, TOLL_STATUSES.PENDING_REVIEW, TOLL_STATUSES.ASSIGNED].includes(existing.status as typeof TOLL_STATUSES.IMPORTED)) {
+  if (
+    ![TOLL_STATUSES.RECORDED, TOLL_STATUSES.IMPORTED, TOLL_STATUSES.PENDING_REVIEW, TOLL_STATUSES.ASSIGNED].includes(
+      existing.status as typeof TOLL_STATUSES.IMPORTED,
+    )
+  ) {
     throw conflict('Only early-lifecycle tolls can be edited.')
   }
   const updated = await updateToll(existing.id, body)
@@ -355,4 +366,37 @@ export async function updateTollFields(
     meta,
   })
   return detail(updated)
+}
+
+export async function cancelToll(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.TOLL_EDIT)
+  const existing = await loadAccessibleToll(ctx, id)
+  if (!canTransitionToll(existing.status, TOLL_STATUSES.CANCELLED)) {
+    throw invalidField('status', `Toll cannot be cancelled from ${toPublicEnum(existing.status)}`)
+  }
+  const cancelled = await transitionToll(existing.id, existing.status, TOLL_STATUSES.CANCELLED, {
+    reviewReason: reason,
+  })
+  if (!cancelled) throw conflict('Toll could not be cancelled.')
+  await recordChargeStatusEvent({
+    entityType: 'toll',
+    entityId: cancelled.id,
+    organizationId: cancelled.organizationId,
+    branchId: cancelled.branchId,
+    fromStatus: existing.status,
+    toStatus: TOLL_STATUSES.CANCELLED,
+    reason,
+    actorUserId: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.TOLL_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.TOLL,
+    entityId: cancelled.id,
+    actorUserId: ctx.userId,
+    organizationId: cancelled.organizationId,
+    branchId: cancelled.branchId,
+    metadata: { reason },
+    meta,
+  })
+  return detail(cancelled)
 }

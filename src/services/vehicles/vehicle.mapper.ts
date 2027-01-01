@@ -122,6 +122,7 @@ export type OwnershipLinksResource = {
   fixedAssetId?: string
   depreciable: boolean
   purchasable: boolean
+  accountingTreatment?: string
 }
 
 export type ComplianceItemResource = { expiresOn: string | null; state: ComplianceState }
@@ -135,6 +136,7 @@ export type VehicleResource = Omit<VehicleListResource, 'complianceState'> & {
   seatingCapacity: number
   engineNumber?: string
   mileageKm: number
+  fuelPercent?: number
   purchasedOn?: string
   salikTagNumber?: string
   mulkiyaNumber?: string
@@ -271,6 +273,7 @@ export function toVehicleResource(vehicle: VehicleRecord, now: Date): VehicleRes
     seatingCapacity: vehicle.seatingCapacity,
     engineNumber: vehicle.engineNumber,
     mileageKm: vehicle.mileageKm,
+    fuelPercent: vehicle.fuelPercent,
     purchasedOn: optionalDateOnly(vehicle.purchasedOn),
     salikTagNumber: vehicle.salikTagNumber,
     mulkiyaNumber: vehicle.mulkiyaNumber,

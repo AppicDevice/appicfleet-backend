@@ -1,6 +1,7 @@
 /** Stored uppercase. API uses lowercase via `toPublicEnum`. */
 export const DOC_STATUSES = {
   DRAFT: 'DRAFT',
+  APPROVED: 'APPROVED',
   POSTED: 'POSTED',
   VOIDED: 'VOIDED',
 } as const
@@ -56,6 +57,16 @@ export const INVOICE_LINE_SOURCES = {
   MANUAL: 'MANUAL',
   CONTRACT_CHARGE: 'CONTRACT_CHARGE',
 } as const
+
+export const INVOICE_KINDS = {
+  RENTAL: 'RENTAL',
+  EXTENSION: 'EXTENSION',
+  SERVICE: 'SERVICE',
+  FINE: 'FINE',
+  DAMAGE: 'DAMAGE',
+  OTHER: 'OTHER',
+} as const
+export type InvoiceKind = (typeof INVOICE_KINDS)[keyof typeof INVOICE_KINDS]
 
 export const INVOICE_PAYMENT_STATUSES = {
   UNPAID: 'UNPAID',

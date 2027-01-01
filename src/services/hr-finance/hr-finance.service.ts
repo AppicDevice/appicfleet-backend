@@ -872,13 +872,19 @@ export async function createSettlement(ctx: AccessContext, body: Record<string, 
     organizationId: employee.organizationId,
     employeeId: employee.id,
     payrollAlreadySettled: Boolean(body.payrollAlreadySettled),
+    lastWorkingDate: String(body.lastWorkingDate),
   })
   const amounts = {
     outstandingSalary: preview.outstandingSalary,
     eligibleCommission: preview.eligibleCommission,
     approvedReimbursements: preview.approvedReimbursements,
     leaveEncashment: preview.leaveEncashment,
-    gratuityAmount: moneyOf('gratuityAmount', body.gratuityAmount ?? '0.00'),
+    gratuityAmount: moneyOf(
+      'gratuityAmount',
+      body.gratuityAmount && String(body.gratuityAmount) !== '0.00'
+        ? body.gratuityAmount
+        : preview.gratuityAmount,
+    ),
     outstandingAdvances: preview.outstandingAdvances,
     authorizedRecoveries: preview.authorizedRecoveries,
   }
@@ -919,8 +925,12 @@ export async function approveSettlement(ctx: AccessContext, id: string, meta: Re
   assertPermission(ctx, PERMISSIONS.HR_SETTLEMENT_APPROVE)
   const row = await findSettlementById(id)
   if (!row) throw notFound('Final settlement was not found.')
-  if (row.status !== SETTLEMENT_STATUSES.DRAFT && row.status !== SETTLEMENT_STATUSES.PENDING_APPROVAL) {
-    throw conflict('Only a draft settlement can be approved.')
+  if (
+    row.status !== SETTLEMENT_STATUSES.DRAFT &&
+    row.status !== SETTLEMENT_STATUSES.PENDING_APPROVAL &&
+    row.status !== SETTLEMENT_STATUSES.HR_APPROVED
+  ) {
+    throw conflict('Only a draft or HR-approved settlement can be approved.')
   }
   const elevated = ctx.roleCodes.some((code) =>
     ['SUPER_ADMIN', 'ADMIN', 'ORG_ADMIN', 'MANAGER', 'BRANCH_MANAGER'].includes(code),
@@ -928,11 +938,28 @@ export async function approveSettlement(ctx: AccessContext, id: string, meta: Re
   if (row.createdBy === ctx.userId && !ctx.accessAllOrganizations && !elevated) {
     throw conflict('The settlement preparer cannot approve the same settlement.')
   }
-  const updated = await updateSettlement(id, {
-    status: SETTLEMENT_STATUSES.APPROVED,
-    approvedBy: ctx.userId,
-    approvedAt: new Date(),
-  })
+  const hrStep = row.status !== SETTLEMENT_STATUSES.HR_APPROVED
+  if (
+    !hrStep &&
+    row.hrApprovedBy === ctx.userId &&
+    !ctx.accessAllOrganizations &&
+    !elevated
+  ) {
+    throw conflict('Legal approval must be completed by a different approver.')
+  }
+  const updated = await updateSettlement(id, hrStep
+    ? {
+        status: SETTLEMENT_STATUSES.HR_APPROVED,
+        hrApprovedBy: ctx.userId,
+        hrApprovedAt: new Date(),
+      }
+    : {
+        status: SETTLEMENT_STATUSES.APPROVED,
+        legalApprovedBy: ctx.userId,
+        legalApprovedAt: new Date(),
+        approvedBy: ctx.userId,
+        approvedAt: new Date(),
+      })
   await recordAuditEvent({
     action: AUDIT_ACTIONS.HR_SETTLEMENT_APPROVED,
     entityType: AUDIT_ENTITY_TYPES.EMPLOYEE_SETTLEMENT,
@@ -950,7 +977,10 @@ export async function postSettlement(ctx: AccessContext, id: string, meta: Reque
   if (!row) throw notFound('Final settlement was not found.')
   if (row.status !== SETTLEMENT_STATUSES.APPROVED) throw conflict('Only an approved settlement can be posted.')
   const employee = await findEmployeeById(row.employeeId)
-  if (employee && employee.status === 'ACTIVE') {
+  if (
+    employee &&
+    ['ACTIVE', 'PROBATION', 'CONFIRMED', 'ON_LEAVE', 'SUSPENDED'].includes(employee.status)
+  ) {
     await changeEmployeeStatus(
       ctx,
       employee.id,
@@ -976,7 +1006,7 @@ export async function postSettlement(ctx: AccessContext, id: string, meta: Reque
 
 export async function previewSettlementService(
   ctx: AccessContext,
-  query: { organizationId?: string; employeeId: string; payrollAlreadySettled?: boolean },
+  query: { organizationId?: string; employeeId: string; payrollAlreadySettled?: boolean; lastWorkingDate?: string },
 ) {
   return previewSettlementAmounts(ctx, query)
 }

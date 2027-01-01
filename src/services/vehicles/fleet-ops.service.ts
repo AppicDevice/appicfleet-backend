@@ -31,6 +31,7 @@ import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { assertVehicleCoordinates } from '../../validations/vehicle.validation.js'
 import { assertBranchAccess, assertPermission } from '../authorization/authorization.service.js'
 import { AUDIT_ACTIONS, recordAuditEvent } from '../audit/audit.service.js'
+import { capitalizeRecognizedVehicle } from '../accounting/depreciation.service.js'
 import { assertAcquisitionMatchesOwnership } from './ownership-links.js'
 import { loadAccessibleVehicle } from './vehicle-access.js'
 import { reconcileVehicleMileageFromCustody } from './vehicle-mileage-sync.service.js'
@@ -236,7 +237,13 @@ export async function createVehicleInspection(
   meta: RequestMeta,
 ) {
   assertPermission(ctx, PERMISSIONS.VEHICLE_UPDATE)
-  const vehicle = await loadAccessibleVehicle(ctx, vehicleId)
+  const vehicle = await reconcileVehicleMileageFromCustody(await loadAccessibleVehicle(ctx, vehicleId))
+  if (body.mileageKm !== undefined && body.mileageKm < vehicle.mileageKm) {
+    throw invalidField(
+      'mileageKm',
+      `Mileage cannot be lower than the last recorded reading (${vehicle.mileageKm} km). Use an authorized mileage correction.`,
+    )
+  }
   const createsCustomerLiability = Boolean(body.createsCustomerLiability)
   // D028 acceptance: new damage observation is not automatic customer liability.
   const doc = await VehicleInspection.create({
@@ -253,8 +260,19 @@ export async function createVehicleInspection(
     signatureName: body.signatureName ?? '',
     createdBy: oid(ctx.userId),
   })
-  if (body.mileageKm !== undefined && body.mileageKm > vehicle.mileageKm) {
-    await updateVehicle(vehicle.id, vehicle.organizationId, { mileageKm: body.mileageKm })
+  if (body.mileageKm !== undefined) {
+    const { applyVehicleCustodyReading } = await import('./vehicle-custody-sync.service.js')
+    await applyVehicleCustodyReading({
+      vehicleId: vehicle.id,
+      organizationId: vehicle.organizationId,
+      mileageKm: body.mileageKm,
+      fuelPercent: body.fuelPercent,
+      source: 'INSPECTION',
+      occurredAt: new Date(body.occurredAt),
+      createdBy: ctx.userId,
+    })
+  } else if (body.fuelPercent != null) {
+    await updateVehicle(vehicle.id, vehicle.organizationId, { fuelPercent: body.fuelPercent })
   }
   await recordAuditEvent({
     action: AUDIT_ACTIONS.VEHICLE_UPDATE,
@@ -457,7 +475,13 @@ export async function addFuelLog(
   meta: RequestMeta,
 ) {
   assertPermission(ctx, PERMISSIONS.VEHICLE_UPDATE)
-  const vehicle = await loadAccessibleVehicle(ctx, vehicleId)
+  const vehicle = await reconcileVehicleMileageFromCustody(await loadAccessibleVehicle(ctx, vehicleId))
+  if (body.odometerKm !== undefined && body.odometerKm < vehicle.mileageKm) {
+    throw invalidField(
+      'odometerKm',
+      `Mileage cannot be lower than the last recorded reading (${vehicle.mileageKm} km). Use an authorized mileage correction.`,
+    )
+  }
   const doc = await VehicleFuelLog.create({
     organizationId: oid(vehicle.organizationId),
     vehicleId: oid(vehicle.id),
@@ -469,6 +493,17 @@ export async function addFuelLog(
     notes: body.notes ?? '',
     createdBy: oid(ctx.userId),
   })
+  if (body.odometerKm !== undefined) {
+    const { applyVehicleCustodyReading } = await import('./vehicle-custody-sync.service.js')
+    await applyVehicleCustodyReading({
+      vehicleId: vehicle.id,
+      organizationId: vehicle.organizationId,
+      mileageKm: body.odometerKm,
+      source: 'INSPECTION',
+      occurredAt: new Date(body.occurredAt),
+      createdBy: ctx.userId,
+    })
+  }
   await recordAuditEvent({
     action: AUDIT_ACTIONS.VEHICLE_UPDATE,
     entityType: 'vehicle_fuel_log',
@@ -604,6 +639,9 @@ export async function updateAcquisition(
     next.assetRecognized = true
   }
   await updateVehicle(vehicle.id, vehicle.organizationId, { acquisition: next })
+  if (next.assetRecognized && !existing.assetRecognized) {
+    await capitalizeRecognizedVehicle(ctx, vehicle, next.landedCost, meta)
+  }
   await recordAuditEvent({
     action: AUDIT_ACTIONS.VEHICLE_UPDATE,
     entityType: 'vehicle',
@@ -1704,12 +1742,13 @@ export async function getVehicle360(ctx: AccessContext, vehicleId: string) {
     acquisition: vehicle.acquisition ?? null,
     metrics: {
       mileageKm: vehicle.mileageKm,
+      fuelPercent: vehicle.fuelPercent ?? null,
       activeRates: rates.length,
       fuelEntries: fuel.length,
       fuelSpend: fuelSpend.toFixed(2),
       openClaims: claimOpen,
       inspections,
     },
-    note: 'Replacement revenue allocation uses contract replacement intervals when present.',
+    note: 'Replacement revenue allocation uses contract assignment intervals.',
   }
 }

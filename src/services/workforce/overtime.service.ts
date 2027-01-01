@@ -23,6 +23,9 @@ import {
   requireWorkforceOrganization,
 } from './workforce-access.js'
 import { parseWorkforcePage } from './workforce-paging.js'
+import { assertWorkforceDateMutable } from './workforce-lock.js'
+import { findPayrollPeriodCoveringDate } from '../../repositories/payroll/payroll.repository.js'
+import { CLOSED_PAYROLL_STATUSES } from '../../constants/payroll.js'
 
 /**
  * Attendance owns overtime hours. On approval, a payroll_overtime input is created
@@ -46,6 +49,7 @@ export async function createOvertimeRequest(
   if (!Number.isInteger(body.minutes) || body.minutes <= 0) {
     throw invalidField('minutes', 'Overtime minutes must be a positive integer.')
   }
+  await assertWorkforceDateMutable(employee.organizationId, employee.legalEntityId, body.workDate)
   const ot = await insertAttendanceOvertime({
     organizationId: employee.organizationId,
     legalEntityId: employee.legalEntityId,
@@ -85,12 +89,26 @@ export async function approveOvertimeRequest(
     return ot
   }
 
+  await assertWorkforceDateMutable(ot.organizationId, ot.legalEntityId, ot.workDate)
+  const period = await findPayrollPeriodCoveringDate(
+    ot.organizationId,
+    ot.legalEntityId,
+    new Date(`${ot.workDate}T12:00:00.000Z`),
+  )
+  if (
+    period &&
+    CLOSED_PAYROLL_STATUSES.includes(period.status as (typeof CLOSED_PAYROLL_STATUSES)[number])
+  ) {
+    throw conflict('Closed payroll cannot receive new overtime.')
+  }
+
   const currency = (body.currency ?? 'AED').toUpperCase()
   const payrollOt = await insertOvertime({
     organizationId: ot.organizationId,
     legalEntityId: ot.legalEntityId,
     branchId: ot.branchId,
     employeeId: ot.employeeId,
+    payrollPeriodId: period?.id,
     sourceAttendanceOvertimeId: ot.id,
     workDate: new Date(`${ot.workDate}T00:00:00.000Z`),
     hours: ot.hours,

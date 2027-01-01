@@ -14,7 +14,7 @@ import {
 import { conflict, invalidField } from '../../utils/httpErrors.js'
 import { compareMoney, normalizeMoney } from '../../utils/money.js'
 import type { OwnershipLinksResource } from './vehicle.mapper.js'
-import { isDepreciableOwnership, isPurchasableOwnership } from './ownership-rules.js'
+import { isDepreciableOwnership, isPurchasableOwnership, ownershipAccountingTreatment } from './ownership-rules.js'
 
 export function agreementTypeForOwnership(type: OwnershipType): FinanceAgreementType {
   switch (type) {
@@ -49,6 +49,7 @@ export async function loadOwnershipLinks(vehicle: VehicleRecord): Promise<Owners
     fixedAssetId: asset?.id,
     depreciable: isDepreciableOwnership(vehicle.ownershipType),
     purchasable: isPurchasableOwnership(vehicle.ownershipType),
+    accountingTreatment: ownershipAccountingTreatment(vehicle.ownershipType),
   }
 }
 

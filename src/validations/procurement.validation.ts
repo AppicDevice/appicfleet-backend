@@ -6,6 +6,7 @@ import {
   EXPENSE_PAYMENT_STATUSES,
   EXPENSE_PAYMENT_TYPES,
   EXPENSE_SORT_FIELDS,
+  EXPENSE_STATUSES,
   LPO_SORT_FIELDS,
   LPO_STATUSES,
   PAYMENT_TERMS,
@@ -14,6 +15,7 @@ import {
   SERVICE_PRIORITIES,
   SERVICE_TYPES,
   VENDOR_BILL_STATUSES,
+  RECEIPT_CONDITIONS,
   VENDOR_CONTACT_ROLES,
   VENDOR_SORT_FIELDS,
   VENDOR_STATUSES,
@@ -61,6 +63,8 @@ const moneyLineSchema = z.object({
   unitPrice: moneySchema,
   discountAmount: moneySchema.optional(),
   taxRatePercent: moneySchema.optional(),
+  taxCode: z.string().trim().max(32).optional(),
+  pricingMode: z.string().trim().max(16).optional(),
   vehicleId: objectIdSchema.optional(),
   notes: optionalText(500),
   lpoLineId: objectIdSchema.optional(),
@@ -94,6 +98,10 @@ export const createVendorBodySchema = z.object({
   vatCertificateMimeType: optionalText(120),
   paymentTerms: paymentTermsInput.optional(),
   customPaymentDays: z.coerce.number().int().positive().max(365).optional(),
+  currency: currencySchema.optional(),
+  bankName: optionalText(120),
+  bankAccountNumber: optionalText(64),
+  iban: optionalText(34),
   notes: optionalText(2000),
   contacts: z.array(contactSchema).optional(),
 })
@@ -208,6 +216,7 @@ export const createExpenseBodySchema = z.object({
   description: z.string().trim().min(1).max(500),
   amount: moneySchema,
   taxRatePercent: moneySchema.optional(),
+  taxCode: z.string().trim().max(32).optional(),
   addVat: z.boolean().optional(),
   amountContainsVat: z.boolean().optional(),
   addToVehiclePnL: z.boolean().optional(),
@@ -233,6 +242,8 @@ export const updateExpenseBodySchema = createExpenseBodySchema
 
 export const listExpensesQuerySchema = paginationQuerySchema.extend({
   organizationId: objectIdSchema.optional(),
+  status: enumInput(Object.values(EXPENSE_STATUSES)).optional(),
+  paymentStatus: enumInput(Object.values(EXPENSE_PAYMENT_STATUSES)).optional(),
   categoryCode: z.string().trim().max(64).optional(),
   vendorId: objectIdSchema.optional(),
   vehicleId: objectIdSchema.optional(),
@@ -242,6 +253,15 @@ export const listExpensesQuerySchema = paginationQuerySchema.extend({
   expenseTo: instantSchema.optional(),
   sort: z.enum(EXPENSE_SORT_FIELDS).optional(),
   order: z.enum(['asc', 'desc']).optional(),
+})
+
+export const payExpenseBodySchema = z.object({
+  amount: moneySchema,
+  paymentType: enumInput(Object.values(EXPENSE_PAYMENT_TYPES)).optional(),
+})
+
+export const vehicleIdParamsSchema = z.object({
+  vehicleId: objectIdSchema,
 })
 
 const workOrderAttachmentSchema = z.object({
@@ -374,6 +394,32 @@ export const reasonBodySchema = z.object({
   reason: z.string().trim().min(1).max(500),
 })
 
+export const receiveLpoBodySchema = z.object({
+  receivedAt: instantSchema,
+  notes: optionalText(2000),
+  overReceiveApproved: z.boolean().optional(),
+  lines: z
+    .array(
+      z.object({
+        lpoLineId: objectIdSchema,
+        quantity: z.coerce.number().int().positive(),
+        condition: enumInput(Object.values(RECEIPT_CONDITIONS)).optional(),
+        notes: optionalText(500),
+      }),
+    )
+    .min(1),
+})
+
+export const creditNoteBodySchema = z.object({
+  amount: moneySchema,
+  reason: z.string().trim().min(1).max(500),
+})
+
+export const apReconciliationQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  legalEntityId: objectIdSchema,
+})
+
 const expenseOcrImageSchema = z.object({
   filename: z.string().trim().min(1).max(255),
   mimeType: z.enum(ALLOWED_UPLOAD_MIME_TYPES),
@@ -398,6 +444,7 @@ export type CreateExpenseCategoryBody = z.infer<typeof createExpenseCategoryBody
 export type CreateExpenseBody = z.infer<typeof createExpenseBodySchema>
 export type UpdateExpenseBody = z.infer<typeof updateExpenseBodySchema>
 export type ListExpensesQuery = z.infer<typeof listExpensesQuerySchema>
+export type PayExpenseBody = z.infer<typeof payExpenseBodySchema>
 export type ExpenseDocumentOcrBody = z.infer<typeof expenseDocumentOcrBodySchema>
 export type CreateWorkOrderBody = z.infer<typeof createWorkOrderBodySchema>
 export type UpdateWorkOrderBody = z.infer<typeof updateWorkOrderBodySchema>
@@ -410,3 +457,6 @@ export type CreateBorrowTermBody = z.infer<typeof createBorrowTermBodySchema>
 export type AllocateBorrowCostBody = z.infer<typeof allocateBorrowCostBodySchema>
 export type CreateApPaymentBody = z.infer<typeof createApPaymentBodySchema>
 export type AllocateApPaymentBody = z.infer<typeof allocateApPaymentBodySchema>
+export type ReceiveLpoBody = z.infer<typeof receiveLpoBodySchema>
+export type CreditNoteBody = z.infer<typeof creditNoteBodySchema>
+export type ApReconciliationQuery = z.infer<typeof apReconciliationQuerySchema>

@@ -19,6 +19,7 @@ import {
   insertLeavePolicy,
   insertLeaveRequest,
   insertLeaveType,
+  findOverlappingLeaveRequest,
   listLeaveBalances,
   listLeavePolicies,
   listLeaveRequests,
@@ -43,7 +44,9 @@ import {
   AUDIT_ENTITY_TYPES,
   recordAuditEvent,
 } from '../audit/audit.service.js'
+import { applyApprovedLeaveToAttendance } from './attendance.service.js'
 import { computeLeaveDaysRequested } from './leave-days-request.js'
+import { assertWorkforceRangeMutable } from './workforce-lock.js'
 import { emitWorkforceNotificationIntent, publishWorkforceEvent } from './workforce-notifications.js'
 
 export { computeLeaveDaysRequested } from './leave-days-request.js'
@@ -81,6 +84,7 @@ export async function createLeaveType(
     description?: string
     paid?: boolean
     requiresApproval?: boolean
+    requiresHrApproval?: boolean
     requiresDocument?: boolean
   },
   meta?: RequestMeta,
@@ -95,6 +99,7 @@ export async function createLeaveType(
     description: body.description,
     paid: body.paid ?? true,
     requiresApproval: body.requiresApproval ?? true,
+    requiresHrApproval: body.requiresHrApproval ?? true,
     requiresDocument: body.requiresDocument ?? false,
     status: ENTITY_ACTIVE_STATUSES.ACTIVE,
     createdBy: ctx.userId,
@@ -683,6 +688,22 @@ export async function submitLeaveRequest(
     throw invalidField('documentStorageKey', 'Supporting document is required.')
   }
 
+  const overlapping = await findOverlappingLeaveRequest({
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    startDate: body.startDate,
+    endDate: body.endDate,
+  })
+  if (overlapping) {
+    throw conflict('This employee already has leave covering those dates.')
+  }
+  await assertWorkforceRangeMutable(
+    employee.organizationId,
+    employee.legalEntityId,
+    body.startDate,
+    body.endDate,
+  )
+
   const dayPart = body.dayPart ?? LEAVE_DAY_PARTS.FULL_DAY
   const daysRequested = computeLeaveDaysRequested({
     startDate: body.startDate,
@@ -854,6 +875,40 @@ export async function approveLeaveRequest(
   const request = await findLeaveRequestById(id)
   if (!request) throw notFound('Leave request was not found.')
   await requireWorkforceOrganization(ctx, request.organizationId)
+  await assertWorkforceRangeMutable(
+    request.organizationId,
+    request.legalEntityId,
+    request.startDate,
+    request.endDate,
+  )
+
+  const leaveType = await findLeaveTypeById(request.leaveTypeId)
+  const needsHr =
+    Boolean(leaveType?.requiresHrApproval) && request.status === LEAVE_REQUEST_STATUSES.SUBMITTED
+
+  if (needsHr) {
+    const updated = await updateLeaveRequest(
+      id,
+      {
+        status: LEAVE_REQUEST_STATUSES.UNDER_REVIEW,
+        reviewedBy: ctx.userId,
+        reviewedAt: new Date(),
+        reviewNotes: body.notes,
+        updatedBy: ctx.userId,
+      },
+      [LEAVE_REQUEST_STATUSES.SUBMITTED],
+    )
+    if (!updated) throw conflict('Leave request is not awaiting manager approval.')
+    await insertLeaveApproval({
+      organizationId: updated.organizationId,
+      leaveRequestId: updated.id,
+      step: 1,
+      actorUserId: ctx.userId,
+      action: 'APPROVE',
+      notes: body.notes,
+    })
+    return updated
+  }
 
   const year = Number(request.startDate.slice(0, 4))
   const balance = await findLeaveBalance(
@@ -872,6 +927,10 @@ export async function approveLeaveRequest(
     }
   }
 
+  const fromStatuses = leaveType?.requiresHrApproval
+    ? [LEAVE_REQUEST_STATUSES.UNDER_REVIEW]
+    : [LEAVE_REQUEST_STATUSES.SUBMITTED, LEAVE_REQUEST_STATUSES.UNDER_REVIEW]
+
   const updated = await updateLeaveRequest(
     id,
     {
@@ -881,15 +940,24 @@ export async function approveLeaveRequest(
       reviewNotes: body.notes,
       updatedBy: ctx.userId,
     },
-    [LEAVE_REQUEST_STATUSES.SUBMITTED, LEAVE_REQUEST_STATUSES.UNDER_REVIEW],
+    fromStatuses,
   )
   if (!updated) throw conflict('Leave request is not awaiting approval.')
 
   await releasePendingAndApplyUsage({ request: updated, actorUserId: ctx.userId, approve: true })
+  await applyApprovedLeaveToAttendance({
+    ctx,
+    organizationId: updated.organizationId,
+    legalEntityId: updated.legalEntityId,
+    employeeId: updated.employeeId,
+    leaveRequestId: updated.id,
+    startDate: updated.startDate,
+    endDate: updated.endDate,
+  })
   await insertLeaveApproval({
     organizationId: updated.organizationId,
     leaveRequestId: updated.id,
-    step: 1,
+    step: leaveType?.requiresHrApproval ? 2 : 1,
     actorUserId: ctx.userId,
     action: 'APPROVE',
     notes: body.notes,
@@ -928,6 +996,12 @@ export async function rejectLeaveRequest(
   const request = await findLeaveRequestById(id)
   if (!request) throw notFound('Leave request was not found.')
   await requireWorkforceOrganization(ctx, request.organizationId)
+  await assertWorkforceRangeMutable(
+    request.organizationId,
+    request.legalEntityId,
+    request.startDate,
+    request.endDate,
+  )
 
   const updated = await updateLeaveRequest(
     id,
@@ -986,6 +1060,12 @@ export async function cancelLeaveRequest(
   }
 
   if (request.status === LEAVE_REQUEST_STATUSES.CANCELLED) return request
+  await assertWorkforceRangeMutable(
+    request.organizationId,
+    request.legalEntityId,
+    request.startDate,
+    request.endDate,
+  )
 
   const fromStatuses = [
     LEAVE_REQUEST_STATUSES.DRAFT,

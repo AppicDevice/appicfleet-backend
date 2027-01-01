@@ -16,7 +16,7 @@ export async function requestFineWaiverCredit(
 ) {
   const recovery = await findRecoveryBySource(fine.organizationId, 'FINE', fine.id)
   const chargeId = recovery?.contractChargeId ? String(recovery.contractChargeId) : undefined
-  if (!chargeId) return { requested: false, skippedReason: 'not_recovered' }
+  if (!chargeId) return { requested: false, skippedReason: 'not_charged' }
   const line = await findInvoiceLineBySource(fine.organizationId, INVOICE_LINE_SOURCES.CONTRACT_CHARGE, chargeId)
   if (!line) return { requested: false, skippedReason: 'not_invoiced' }
   const invoice = await findInvoiceById(line.invoiceId)

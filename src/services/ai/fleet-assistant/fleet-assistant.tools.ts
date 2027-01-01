@@ -38,6 +38,8 @@ import {
   executeFleetAssistantWriteOp,
   validateFleetAssistantWrite,
 } from './fleet-assistant.writes.js'
+import { FLEET_DEFAULT_TIMEZONE } from '../../../constants/vehicles.js'
+import { formatAssistantInstant } from './fleet-assistant.time.js'
 
 const LIST_LIMIT = 50
 
@@ -120,7 +122,17 @@ function pickCustomer(row: Record<string, unknown>) {
   }
 }
 
+function recordZone(row: Record<string, unknown>) {
+  return typeof row.timezone === 'string' && row.timezone.trim() ? row.timezone : FLEET_DEFAULT_TIMEZONE
+}
+
+function localInstant(value: unknown, timeZone: string) {
+  if (value instanceof Date) return formatAssistantInstant(value, timeZone)
+  return typeof value === 'string' ? formatAssistantInstant(value, timeZone) : value
+}
+
 function pickContract(row: Record<string, unknown>) {
+  const timeZone = recordZone(row)
   return {
     id: row.id,
     contractNumber: row.contractNumber,
@@ -128,21 +140,24 @@ function pickContract(row: Record<string, unknown>) {
     type: row.type,
     customerName: row.customerName,
     currentPlate: row.currentPlate,
-    startsAt: row.startsAt,
-    endsAt: row.endsAt,
+    startsAt: localInstant(row.startsAt, timeZone),
+    endsAt: localInstant(row.endsAt, timeZone),
+    timezone: timeZone,
     notes: row.notes,
   }
 }
 
 function pickBooking(row: Record<string, unknown>) {
+  const timeZone = recordZone(row)
   return {
     id: row.id,
     bookingNumber: row.bookingNumber,
     status: row.status,
     customerDisplayName: row.customerDisplayName,
     vehiclePlate: row.vehiclePlate,
-    startsAt: row.startsAt,
-    endsAt: row.endsAt,
+    startsAt: localInstant(row.startsAt, timeZone),
+    endsAt: localInstant(row.endsAt, timeZone),
+    timezone: timeZone,
   }
 }
 

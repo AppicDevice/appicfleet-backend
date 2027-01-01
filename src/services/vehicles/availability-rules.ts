@@ -87,6 +87,8 @@ export const AVAILABILITY_REASONS = {
   OUT_OF_SERVICE: 'vehicle_out_of_service',
   MAINTENANCE: 'vehicle_maintenance',
   INSPECTION: 'vehicle_inspection',
+  ACCIDENT: 'vehicle_accident',
+  SOLD: 'vehicle_sold',
   ASSIGNMENT_OVERLAP: 'assignment_overlap',
   DAMAGE: 'vehicle_damage',
   PREPARATION: 'vehicle_preparation',
@@ -100,6 +102,8 @@ const STATUS_REASON: Partial<Record<VehicleStatus, AvailabilityReason>> = {
   [VEHICLE_STATUSES.OUT_OF_SERVICE]: AVAILABILITY_REASONS.OUT_OF_SERVICE,
   [VEHICLE_STATUSES.MAINTENANCE]: AVAILABILITY_REASONS.MAINTENANCE,
   [VEHICLE_STATUSES.INSPECTION]: AVAILABILITY_REASONS.INSPECTION,
+  [VEHICLE_STATUSES.ACCIDENT]: AVAILABILITY_REASONS.ACCIDENT,
+  [VEHICLE_STATUSES.SOLD]: AVAILABILITY_REASONS.SOLD,
 }
 
 export type AvailabilityDecision<T extends AssignmentWindow> = {

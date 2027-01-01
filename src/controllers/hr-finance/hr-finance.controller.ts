@@ -129,7 +129,10 @@ export const listSettlementsHandler = asyncHandler(async (req, res) => {
 
 export const previewSettlementHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<
-    ValidatedRequest<unknown, { organizationId?: string; employeeId: string; payrollAlreadySettled?: boolean }>
+    ValidatedRequest<
+      unknown,
+      { organizationId?: string; employeeId: string; payrollAlreadySettled?: boolean; lastWorkingDate?: string }
+    >
   >(req)
   sendSuccess(res, 'Final settlement preview loaded.', await previewSettlementService(requireAccess(req), query))
 })

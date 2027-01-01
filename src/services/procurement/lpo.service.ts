@@ -1,7 +1,7 @@
 import {
   DEFAULT_CURRENCY,
-  DEFAULT_TAX_RATE,
   LPO_STATUSES,
+  RECEIPT_CONDITIONS,
   type LpoStatus,
 } from '../../constants/procurement.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
@@ -9,7 +9,12 @@ import { toPublicEnum } from '../../constants/vehicles.js'
 import {
   allocateProcurementNumber,
   emitAccountingSourceEvent,
+  incrementLpoLineReceived,
+  insertGoodsReceipt,
+  insertGoodsReceiptLines,
   insertLpo,
+  listGoodsReceiptLinesByLpo,
+  listGoodsReceiptsByLpo,
   listLpoLines,
   listLpos,
   listStatusEvents,
@@ -25,12 +30,18 @@ import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
 import { calculateInvoice } from '../finance/invoice-calc.js'
+import { stampDocumentTaxLines } from '../tax/tax-engine.service.js'
 import {
   isOrganizationWide,
   loadAccessibleLpo,
   resolveProcurementOrganization,
 } from './procurement-access.js'
-import { approvalLevelForAmount, assertLpoMutable, canTransitionLpo } from './procurement-rules.js'
+import {
+  approvalLevelForAmount,
+  assertLpoMutable,
+  canTransitionLpo,
+  remainingReceivableQty,
+} from './procurement-rules.js'
 import { toLpoDetail, toLpoResource } from './procurement.mapper.js'
 import { requireActiveVendor } from './vendor.service.js'
 
@@ -40,6 +51,8 @@ type LineBody = {
   unitPrice: string
   discountAmount?: string
   taxRatePercent?: string
+  taxCode?: string
+  pricingMode?: string
   vehicleId?: string
   notes?: string
 }
@@ -57,8 +70,30 @@ type CreateLpoBody = {
 }
 
 async function detail(lpo: LpoRecord) {
-  const [lines, history] = await Promise.all([listLpoLines(lpo.id), listStatusEvents('lpo', lpo.id)])
-  return toLpoDetail(lpo, lines as Array<Record<string, unknown>>, history as Array<Record<string, unknown>>)
+  const [lines, history, receipts, receiptLines] = await Promise.all([
+    listLpoLines(lpo.id),
+    listStatusEvents('lpo', lpo.id),
+    listGoodsReceiptsByLpo(lpo.id),
+    listGoodsReceiptLinesByLpo(lpo.id),
+  ])
+  return {
+    ...toLpoDetail(lpo, lines as Array<Record<string, unknown>>, history as Array<Record<string, unknown>>),
+    receipts: receipts.map((row) => ({
+      id: String(row._id),
+      documentNumber: String(row.documentNumber),
+      receivedAt: new Date(row.receivedAt as Date).toISOString(),
+      notes: row.notes ? String(row.notes) : undefined,
+      overReceiveApproved: Boolean(row.overReceiveApproved),
+      lines: receiptLines
+        .filter((line) => String(line.goodsReceiptId) === String(row._id))
+        .map((line) => ({
+          id: String(line._id),
+          lpoLineId: String(line.lpoLineId),
+          quantity: Number(line.quantity),
+          condition: String(line.condition).toLowerCase(),
+        })),
+    })),
+  }
 }
 
 export async function listLpoDirectory(ctx: AccessContext, query: Record<string, unknown>) {
@@ -96,16 +131,24 @@ export async function createLpoDraft(ctx: AccessContext, body: CreateLpoBody, me
   assertPermission(ctx, PERMISSIONS.LPO_CREATE)
   const vendor = await requireActiveVendor(ctx, body.vendorId)
   if (!body.lines?.length) throw invalidField('lines', 'At least one LPO line is required.')
-  const totals = calculateInvoice(
+  const stamped = await stampDocumentTaxLines(
+    {
+      organizationId: vendor.organizationId,
+      legalEntityId: vendor.legalEntityId,
+      at: body.orderDate,
+      vatApplicable: true,
+      transactionType: 'LPO',
+    },
     body.lines.map((line) => ({
       description: line.description,
       quantity: line.quantity,
       unitPrice: line.unitPrice,
       discountAmount: line.discountAmount,
-      taxRatePercent: line.taxRatePercent ?? DEFAULT_TAX_RATE,
+      taxCode: line.taxCode,
+      pricingMode: line.pricingMode,
     })),
-    DEFAULT_TAX_RATE,
   )
+  const totals = calculateInvoice(stamped)
   const lpo = await insertLpo({
     organizationId: vendor.organizationId,
     legalEntityId: vendor.legalEntityId,
@@ -182,16 +225,24 @@ export async function updateLpo(ctx: AccessContext, id: string, body: Partial<Cr
     totalAmount: existing.totalAmount,
   }
   if (body.lines) {
-    const calculated = calculateInvoice(
+    const stamped = await stampDocumentTaxLines(
+      {
+        organizationId: existing.organizationId,
+        legalEntityId: existing.legalEntityId,
+        at: existing.orderDate,
+        vatApplicable: true,
+        transactionType: 'LPO',
+      },
       body.lines.map((line) => ({
         description: line.description,
         quantity: line.quantity,
         unitPrice: line.unitPrice,
         discountAmount: line.discountAmount,
-        taxRatePercent: line.taxRatePercent ?? DEFAULT_TAX_RATE,
+        taxCode: line.taxCode,
+        pricingMode: line.pricingMode,
       })),
-      DEFAULT_TAX_RATE,
     )
+    const calculated = calculateInvoice(stamped)
     totals = calculated
     await replaceLpoLines(
       existing.id,
@@ -317,6 +368,153 @@ export async function approveLpo(ctx: AccessContext, id: string, meta: RequestMe
     meta,
   })
   return detail(approved)
+}
+
+async function moveLpo(
+  ctx: AccessContext,
+  id: string,
+  to: LpoStatus,
+  permission: (typeof PERMISSIONS)[keyof typeof PERMISSIONS],
+  reason: string,
+  meta: RequestMeta,
+  extra: Record<string, unknown> = {},
+) {
+  assertPermission(ctx, permission)
+  const existing = await loadAccessibleLpo(ctx, id)
+  if (!canTransitionLpo(existing.status, to)) {
+    throw invalidField('status', `An LPO cannot move from ${toPublicEnum(existing.status)} to ${toPublicEnum(to)}`)
+  }
+  const updated = await transitionLpo(existing.id, existing.status, to, extra)
+  if (!updated) throw conflict('LPO could not be updated.')
+  await recordStatusEvent({
+    entityType: 'lpo',
+    entityId: updated.id,
+    organizationId: updated.organizationId,
+    branchId: updated.branchId,
+    fromStatus: existing.status,
+    toStatus: to,
+    reason,
+    actorUserId: ctx.userId,
+  })
+  return detail(updated)
+}
+
+export async function sendLpo(ctx: AccessContext, id: string, meta: RequestMeta) {
+  const lpo = await moveLpo(ctx, id, LPO_STATUSES.SENT, PERMISSIONS.LPO_EDIT, 'sent', meta)
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.LPO_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.LPO,
+    entityId: lpo.id,
+    actorUserId: ctx.userId,
+    organizationId: lpo.organizationId,
+    branchId: lpo.branchId,
+    metadata: { sent: true },
+    meta,
+  })
+  return lpo
+}
+
+export async function rejectLpo(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {
+  return moveLpo(ctx, id, LPO_STATUSES.DRAFT, PERMISSIONS.LPO_APPROVE, reason, meta)
+}
+
+export async function closeLpo(ctx: AccessContext, id: string, meta: RequestMeta) {
+  return moveLpo(ctx, id, LPO_STATUSES.CLOSED, PERMISSIONS.LPO_APPROVE, 'closed', meta)
+}
+
+export async function receiveLpo(
+  ctx: AccessContext,
+  id: string,
+  body: {
+    receivedAt: Date
+    notes?: string
+    overReceiveApproved?: boolean
+    lines: Array<{ lpoLineId: string; quantity: number; condition?: string; notes?: string }>
+  },
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.LPO_EDIT)
+  const existing = await loadAccessibleLpo(ctx, id)
+  if (![LPO_STATUSES.APPROVED, LPO_STATUSES.SENT, LPO_STATUSES.PARTIALLY_RECEIVED].includes(existing.status)) {
+    throw conflict('Only approved, sent, or partially received LPOs can be received.')
+  }
+  if (!body.lines?.length) throw invalidField('lines', 'At least one receipt line is required.')
+
+  const lpoLines = await listLpoLines(existing.id)
+  let overReceive = false
+  for (const line of body.lines) {
+    if (!Number.isFinite(line.quantity) || line.quantity <= 0) {
+      throw invalidField('quantity', 'Received quantity must be greater than zero.')
+    }
+    const matched = lpoLines.find((row) => String(row._id) === line.lpoLineId)
+    if (!matched) throw invalidField('lines', 'LPO line was not found on the selected LPO.')
+    const remaining = remainingReceivableQty(Number(matched.quantity), Number(matched.receivedQuantity ?? 0))
+    if (line.quantity > remaining) overReceive = true
+  }
+  if (overReceive && !body.overReceiveApproved) {
+    throw conflict('Receiving more than the authorized quantity requires approval.')
+  }
+  if (overReceive) assertPermission(ctx, PERMISSIONS.LPO_APPROVE)
+
+  const documentNumber = await allocateProcurementNumber(existing.organizationId, 'goods_receipt')
+  const receipt = await insertGoodsReceipt({
+    organizationId: existing.organizationId,
+    legalEntityId: existing.legalEntityId,
+    branchId: existing.branchId,
+    lpoId: existing.id,
+    vendorId: existing.vendorId,
+    documentNumber,
+    receivedAt: body.receivedAt,
+    notes: body.notes,
+    overReceiveApproved: overReceive,
+    createdBy: ctx.userId,
+  })
+  await insertGoodsReceiptLines(
+    String(receipt._id),
+    existing.organizationId,
+    existing.id,
+    body.lines.map((line) => ({
+      lpoLineId: line.lpoLineId,
+      quantity: line.quantity,
+      condition: (line.condition ?? RECEIPT_CONDITIONS.GOOD).toUpperCase(),
+      notes: line.notes,
+    })),
+  )
+  for (const line of body.lines) {
+    await incrementLpoLineReceived(line.lpoLineId, line.quantity)
+  }
+
+  const updatedLines = await listLpoLines(existing.id)
+  const fullyReceived = updatedLines.every(
+    (row) => Number(row.receivedQuantity ?? 0) >= Number(row.quantity),
+  )
+  const nextStatus = fullyReceived ? LPO_STATUSES.RECEIVED : LPO_STATUSES.PARTIALLY_RECEIVED
+  if (existing.status !== nextStatus) {
+    const received = await transitionLpo(existing.id, existing.status, nextStatus, {})
+    if (!received) throw conflict('LPO receipt status could not be updated.')
+    await recordStatusEvent({
+      entityType: 'lpo',
+      entityId: existing.id,
+      organizationId: existing.organizationId,
+      branchId: existing.branchId,
+      fromStatus: existing.status,
+      toStatus: nextStatus,
+      reason: `received ${documentNumber}`,
+      actorUserId: ctx.userId,
+    })
+    await recordAuditEvent({
+      action: AUDIT_ACTIONS.LPO_UPDATE,
+      entityType: AUDIT_ENTITY_TYPES.LPO,
+      entityId: existing.id,
+      actorUserId: ctx.userId,
+      organizationId: existing.organizationId,
+      branchId: existing.branchId,
+      metadata: { documentNumber, nextStatus, overReceive },
+      meta,
+    })
+    return detail(received)
+  }
+  return detail(existing)
 }
 
 export async function cancelLpo(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {

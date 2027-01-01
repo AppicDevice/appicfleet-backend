@@ -33,6 +33,7 @@ import {
   paymentWebhookHandler,
   postCreditNoteHandler,
   postDebitNoteHandler,
+  approveInvoiceHandler,
   postInvoiceHandler,
   releaseDepositHandler,
   reversePaymentHandler,
@@ -107,6 +108,7 @@ invoiceRouter.patch(
   validate({ params: idParamsSchema, body: updateInvoiceBodySchema }),
   updateInvoiceHandler,
 )
+invoiceRouter.post('/:id/approve', requirePermission(PERMISSIONS.INVOICE_EDIT), validate({ params: idParamsSchema }), approveInvoiceHandler)
 invoiceRouter.post('/:id/post', requirePermission(PERMISSIONS.INVOICE_POST), validate({ params: idParamsSchema }), postInvoiceHandler)
 invoiceRouter.post(
   '/:id/void',

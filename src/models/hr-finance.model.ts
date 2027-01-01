@@ -219,6 +219,10 @@ const settlementSchema = new Schema(
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     approvedAt: { type: Date },
+    hrApprovedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    hrApprovedAt: { type: Date },
+    legalApprovedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    legalApprovedAt: { type: Date },
   },
   { timestamps: true, collection: 'employee_final_settlements' },
 )
@@ -227,7 +231,9 @@ settlementSchema.index(
   { organizationId: 1, employeeId: 1 },
   {
     unique: true,
-    partialFilterExpression: { status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'POSTED', 'PAID'] } },
+    partialFilterExpression: {
+      status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'HR_APPROVED', 'APPROVED', 'POSTED', 'PAID'] },
+    },
   },
 )
 

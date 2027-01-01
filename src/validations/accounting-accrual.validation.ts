@@ -34,6 +34,12 @@ export const previewAccrualQuerySchema = z.object({
   to: instantSchema,
 })
 
+export const revenueConceptsQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  legalEntityId: objectIdSchema,
+})
+
 export type ListAccrualsQuery = z.infer<typeof listAccrualsQuerySchema>
 export type CreateAccrualBody = z.infer<typeof createAccrualBodySchema>
 export type RecognizeAccrualBody = z.infer<typeof recognizeAccrualBodySchema>
+export type RevenueConceptsQuery = z.infer<typeof revenueConceptsQuerySchema>

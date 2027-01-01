@@ -5,10 +5,12 @@ import type { AccessContext, RequestMeta } from '../../../types/access.js'
 import { invalidField } from '../../../utils/httpErrors.js'
 import { createAddonBodySchema } from '../../../validations/addon.validation.js'
 import {
+  cancelBookingBodySchema,
   createBookingBodySchema,
   updateBookingBodySchema,
 } from '../../../validations/booking.validation.js'
 import { objectIdSchema } from '../../../validations/common.validation.js'
+import { type ContractType } from '../../../constants/contracts.js'
 import { createContractBodySchema } from '../../../validations/contract.validation.js'
 import {
   createCustomerBodySchema,
@@ -26,6 +28,7 @@ import {
   createExpenseBodySchema,
   createVendorBodySchema,
   createWorkOrderBodySchema,
+  scheduleWorkOrderBodySchema,
 } from '../../../validations/procurement.validation.js'
 import {
   createVehicleBodySchema,
@@ -33,8 +36,10 @@ import {
 } from '../../../validations/vehicle.validation.js'
 import { addAddon, listAddonDirectory } from '../../addons/addon.service.js'
 import { assertPermission } from '../../authorization/authorization.service.js'
-import { createDraft as createBookingDraft, getBooking, updateDraft as updateBookingDraft } from '../../bookings/booking.service.js'
+import { cancelBooking, confirmBooking, createDraft as createBookingDraft, getBooking, listBookingDirectory, placeHold, updateDraft as updateBookingDraft } from '../../bookings/booking.service.js'
+import { bookingIntervalsOverlap } from '../../bookings/booking-rules.js'
 import { listBranchDirectory } from '../../branches/branch.service.js'
+import { requiredCustomerType } from '../../contracts/contract-rules.js'
 import { createDraft as createContractDraft, getContract } from '../../contracts/contract.service.js'
 import { addCustomer, changeCustomer, getCustomer, listCustomerDirectory } from '../../customers/customer.service.js'
 import { createInvoiceDraft, getInvoice } from '../../finance/invoice.service.js'
@@ -42,8 +47,15 @@ import { createPayment, getPayment } from '../../finance/payment.service.js'
 import { createEmployee, getEmployee, listEmployeeDirectory, updateEmployeeProfile } from '../../hr/employee.service.js'
 import { createExpenseDraft } from '../../procurement/expense.service.js'
 import { createVendor, listVendorDirectory } from '../../procurement/vendor.service.js'
-import { createWorkOrderDraft } from '../../procurement/work-order.service.js'
+import { createWorkOrderDraft, scheduleWorkOrder } from '../../procurement/work-order.service.js'
+import { evaluateVehicleAvailability } from '../../vehicles/vehicle-availability.service.js'
 import { addVehicle, changeVehicle, getVehicle, listVehicleDirectory } from '../../vehicles/vehicle.service.js'
+import { assistantInstant, assistantTimeZoneForVehicle, formatAssistantInstant } from './fleet-assistant.time.js'
+import {
+  isFleetAssistantContractType,
+  LPO_BILLING_BASES,
+  NRC_REASONS,
+} from './fleet-assistant.contract-form.js'
 import type { FleetAssistantWriteTool } from './fleet-assistant.model.js'
 
 export type FleetAssistantWriteResult = { ok: true; data: unknown } | { ok: false; error: string }
@@ -115,6 +127,68 @@ function idArg(args: Record<string, unknown>, key = 'id'): string {
   return parsed.data
 }
 
+function compactPlate(value: string) {
+  return value.replace(/\s+/g, '').toLowerCase()
+}
+
+async function resolveCustomerId(
+  ctx: AccessContext,
+  organizationId: string,
+  args: Record<string, unknown>,
+): Promise<string | undefined> {
+  const given = textArg(args, 'customerId')
+  if (given && objectIdSchema.safeParse(given).success) return given
+  const search = given ?? textArg(args, 'customerName') ?? textArg(args, 'customer')
+  if (!search) return undefined
+  const page = await listCustomerDirectory(ctx, { organizationId, page: 1, limit: 50, search })
+  const rows = Array.isArray(asRecord(page).items) ? (asRecord(page).items as unknown[]).map(asRecord) : []
+  const needle = search.toLowerCase()
+  const matches = rows.filter((row) => {
+    const name = String(row.displayName ?? '').toLowerCase()
+    const number = String(row.customerNumber ?? '').toLowerCase()
+    return name === needle || number === needle || name.includes(needle)
+  })
+  if (matches.length === 1 && typeof matches[0]?.id === 'string') return matches[0].id
+  if (matches.length > 1) throw invalidField('customerId', `More than one customer matched "${search}". Choose the customer from the list.`)
+  throw invalidField('customerId', `No customer matched "${search}".`)
+}
+
+async function resolveBookingId(
+  ctx: AccessContext,
+  organizationId: string,
+  args: Record<string, unknown>,
+): Promise<string> {
+  const given = textArg(args, 'id') ?? textArg(args, 'bookingId')
+  if (given && objectIdSchema.safeParse(given).success) return given
+  const search = given ?? textArg(args, 'bookingNumber') ?? textArg(args, 'booking')
+  if (!search) throw invalidField('id', 'Choose the booking.')
+  const page = await listBookingDirectory(ctx, { organizationId, page: 1, limit: 50, search })
+  const rows = Array.isArray(asRecord(page).items) ? (asRecord(page).items as unknown[]).map(asRecord) : []
+  const needle = search.toLowerCase()
+  const matches = rows.filter((row) => String(row.bookingNumber ?? '').toLowerCase() === needle || String(row.id ?? '') === search)
+  if (matches.length === 1 && typeof matches[0]?.id === 'string') return matches[0].id
+  if (matches.length > 1) throw invalidField('id', `More than one booking matched "${search}". Choose the booking from the list.`)
+  throw invalidField('id', `No booking matched "${search}".`)
+}
+
+async function resolveVehicleId(
+  ctx: AccessContext,
+  organizationId: string,
+  args: Record<string, unknown>,
+): Promise<string | undefined> {
+  const given = textArg(args, 'vehicleId')
+  if (given && objectIdSchema.safeParse(given).success) return given
+  const search = given ?? textArg(args, 'vehiclePlate') ?? textArg(args, 'plate') ?? textArg(args, 'plateNumber')
+  if (!search) return undefined
+  const page = await listVehicleDirectory(ctx, { organizationId, page: 1, limit: 50, search })
+  const rows = Array.isArray(asRecord(page).items) ? (asRecord(page).items as unknown[]).map(asRecord) : []
+  const needle = compactPlate(search)
+  const matches = rows.filter((row) => compactPlate(String(row.plateNumber ?? '')) === needle)
+  if (matches.length === 1 && typeof matches[0]?.id === 'string') return matches[0].id
+  if (matches.length > 1) throw invalidField('vehicleId', `More than one vehicle matched "${search}". Choose the vehicle from the list.`)
+  throw invalidField('vehicleId', `No vehicle matched "${search}".`)
+}
+
 async function listBranches(ctx: AccessContext, organizationId: string) {
   const page = await listBranchDirectory(ctx, { organizationId, page: 1, limit: 50 })
   const record = asRecord(page)
@@ -145,8 +219,9 @@ async function contractDetailsFromArgs(
   ctx: AccessContext,
   organizationId: string,
   args: Record<string, unknown>,
+  options?: { vatRequired?: boolean },
 ): Promise<Record<string, unknown>> {
-  const vatMode = lowerEnum(textArg(args, 'vatMode'))
+  const vatMode = lowerEnum(textArg(args, 'vatMode')) ?? (options?.vatRequired === false ? 'none' : undefined)
   if (!vatMode || !['none', 'add', 'included'].includes(vatMode)) {
     throw invalidField('vatMode', 'Choose how VAT should apply: none, add, or included.')
   }
@@ -252,8 +327,81 @@ async function resolveBranch(
   throw invalidField('branchId', names ? `Choose a branch: ${names}` : 'A branch is required.')
 }
 
+const OPEN_BOOKING_STATUSES = new Set(['draft', 'hold', 'confirmed'])
+
+async function assertAssistantBookingWindowAvailable(
+  ctx: AccessContext,
+  organizationId: string,
+  input: {
+    vehicleId: string
+    startsAt: Date
+    endsAt: Date
+    excludeBookingId?: string
+  },
+) {
+  const vehicle = await getVehicle(ctx, input.vehicleId)
+  const availability = await evaluateVehicleAvailability(
+    {
+      id: vehicle.id,
+      organizationId: vehicle.organizationId,
+      branchId: vehicle.branchId,
+      status: String(vehicle.status).toUpperCase() as never,
+      physicalStatus: String(vehicle.physicalStatus ?? 'ready').toUpperCase() as never,
+      preparationRequired: Boolean(vehicle.preparationRequired),
+      complianceState: String(
+        (vehicle as { complianceState?: string }).complianceState ?? 'valid',
+      ).toUpperCase() as never,
+    },
+    { startsAt: input.startsAt, endsAt: input.endsAt },
+    { assignmentOnly: true },
+  )
+
+  const page = await listBookingDirectory(ctx, {
+    organizationId,
+    page: 1,
+    limit: 100,
+    vehicleId: input.vehicleId,
+  })
+  const overlapping = (Array.isArray(asRecord(page).items) ? (asRecord(page).items as unknown[]) : [])
+    .map(asRecord)
+    .filter((row) => {
+      if (input.excludeBookingId && row.id === input.excludeBookingId) return false
+      if (!OPEN_BOOKING_STATUSES.has(String(row.status ?? '').toLowerCase())) return false
+      const startsAt = typeof row.startsAt === 'string' ? new Date(row.startsAt) : undefined
+      const endsAt = typeof row.endsAt === 'string' ? new Date(row.endsAt) : undefined
+      if (!startsAt || !endsAt || Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime())) return false
+      return bookingIntervalsOverlap(
+        { starts: startsAt, ends: endsAt },
+        { starts: input.startsAt, ends: input.endsAt },
+      )
+    })
+
+  if (overlapping.length > 0) {
+    const first = overlapping[0]
+    const number = typeof first?.bookingNumber === 'string' ? first.bookingNumber : 'an existing booking'
+    throw invalidField(
+      'startsAt',
+      `The requested reservation overlaps ${number} for this vehicle. Choose different dates or another vehicle.`,
+    )
+  }
+  if (!availability.available) {
+    throw invalidField(
+      'startsAt',
+      'That vehicle is no longer available for this period. Choose another vehicle or time.',
+    )
+  }
+}
+
 function isoNow() {
   return new Date().toISOString()
+}
+
+function instantArg(args: Record<string, unknown>, key: string, timeZone: string): string | undefined {
+  return assistantInstant(textArg(args, key), timeZone)
+}
+
+function defaultDowntimeEnd(startsAt: string): string {
+  return new Date(new Date(startsAt).getTime() + 2 * 60 * 60 * 1000).toISOString()
 }
 
 function defaultDue(documentDate: string) {
@@ -422,21 +570,45 @@ async function prepareWrite(
     }
     case 'create_booking': {
       assertPermission(ctx, PERMISSIONS.BOOKING_CREATE)
+      const vehicleId = (await resolveVehicleId(ctx, organizationId, args)) ?? textArg(args, 'vehicleId')
+      const timeZone = await assistantTimeZoneForVehicle(ctx, vehicleId)
       const body = createBookingBodySchema.parse({
         organizationId,
-        customerId: textArg(args, 'customerId'),
-        vehicleId: textArg(args, 'vehicleId'),
-        startsAt: textArg(args, 'startsAt'),
-        endsAt: textArg(args, 'endsAt'),
+        customerId: (await resolveCustomerId(ctx, organizationId, args)) ?? textArg(args, 'customerId'),
+        vehicleId,
+        startsAt: instantArg(args, 'startsAt', timeZone),
+        endsAt: instantArg(args, 'endsAt', timeZone),
         emirate: textArg(args, 'emirate'),
         returnBranchId: textArg(args, 'returnBranchId'),
         unitAmount: textArg(args, 'unitAmount'),
         notes: textArg(args, 'notes'),
+        paid: boolArg(args, 'paid') === true,
+      })
+      await assertAssistantBookingWindowAvailable(ctx, organizationId, {
+        vehicleId: body.vehicleId,
+        startsAt: body.startsAt,
+        endsAt: body.endsAt,
       })
       return {
-        preview: body,
+        preview: {
+          ...body,
+          status: 'draft',
+          startsAt: formatAssistantInstant(body.startsAt, timeZone),
+          endsAt: formatAssistantInstant(body.endsAt, timeZone),
+          timezone: timeZone,
+          note: 'This saves a draft booking. Confirming the booking is a separate action and is not part of this create.',
+        },
         execute: async (meta) => {
-          const created = await createBookingDraft(ctx, body, meta)
+          await assertAssistantBookingWindowAvailable(ctx, organizationId, {
+            vehicleId: body.vehicleId,
+            startsAt: body.startsAt,
+            endsAt: body.endsAt,
+          })
+          const created = await createBookingDraft(ctx, body, meta, { keepDraft: true })
+          if (String(created.status).toLowerCase() !== 'draft') {
+            throw invalidField('status', `Booking ${created.bookingNumber} was saved as ${created.status}, not draft.`)
+          }
+          const zone = created.timezone || timeZone
           return {
             id: created.id,
             bookingNumber: created.bookingNumber,
@@ -445,6 +617,9 @@ async function prepareWrite(
             vehiclePlate: created.vehiclePlate,
             startsAt: created.startsAt,
             endsAt: created.endsAt,
+            timezone: zone,
+            startsAtLocal: formatAssistantInstant(created.startsAt, zone),
+            endsAtLocal: formatAssistantInstant(created.endsAt, zone),
           }
         },
       }
@@ -453,45 +628,367 @@ async function prepareWrite(
       assertPermission(ctx, PERMISSIONS.BOOKING_UPDATE)
       const id = idArg(args)
       const current = await getBooking(ctx, id)
+      const timeZone = await assistantTimeZoneForVehicle(ctx, current.vehicleId, current.timezone)
       const body = updateBookingBodySchema.parse({
-        ...(textArg(args, 'startsAt') ? { startsAt: textArg(args, 'startsAt') } : {}),
-        ...(textArg(args, 'endsAt') ? { endsAt: textArg(args, 'endsAt') } : {}),
+        ...(textArg(args, 'startsAt') ? { startsAt: instantArg(args, 'startsAt', timeZone) } : {}),
+        ...(textArg(args, 'endsAt') ? { endsAt: instantArg(args, 'endsAt', timeZone) } : {}),
         ...(textArg(args, 'vehicleId') ? { vehicleId: textArg(args, 'vehicleId') } : {}),
         ...(textArg(args, 'notes') ? { notes: textArg(args, 'notes') } : {}),
         ...(textArg(args, 'emirate') ? { emirate: textArg(args, 'emirate') } : {}),
       })
+      const nextVehicleId = body.vehicleId ?? current.vehicleId
+      const nextStartsAt = body.startsAt ?? new Date(current.startsAt)
+      const nextEndsAt = body.endsAt ?? new Date(current.endsAt)
+      if (nextVehicleId) {
+        await assertAssistantBookingWindowAvailable(ctx, organizationId, {
+          vehicleId: nextVehicleId,
+          startsAt: nextStartsAt,
+          endsAt: nextEndsAt,
+          excludeBookingId: id,
+        })
+      }
       return {
-        preview: { id, before: { startsAt: current.startsAt, endsAt: current.endsAt, vehiclePlate: current.vehiclePlate }, after: body },
+        preview: {
+          id,
+          startsAt: formatAssistantInstant(nextStartsAt, timeZone),
+          endsAt: formatAssistantInstant(nextEndsAt, timeZone),
+          timezone: timeZone,
+          before: {
+            startsAt: formatAssistantInstant(current.startsAt, timeZone),
+            endsAt: formatAssistantInstant(current.endsAt, timeZone),
+            vehiclePlate: current.vehiclePlate,
+          },
+          after: {
+            ...body,
+            ...(body.startsAt ? { startsAt: formatAssistantInstant(body.startsAt, timeZone) } : {}),
+            ...(body.endsAt ? { endsAt: formatAssistantInstant(body.endsAt, timeZone) } : {}),
+          },
+        },
         execute: async (meta) => {
+          if (nextVehicleId) {
+            await assertAssistantBookingWindowAvailable(ctx, organizationId, {
+              vehicleId: nextVehicleId,
+              startsAt: nextStartsAt,
+              endsAt: nextEndsAt,
+              excludeBookingId: id,
+            })
+          }
           const updated = await updateBookingDraft(ctx, id, body, meta)
-          return { id: updated.id, bookingNumber: updated.bookingNumber, status: updated.status, startsAt: updated.startsAt, endsAt: updated.endsAt }
+          const zone = updated.timezone || timeZone
+          return {
+            id: updated.id,
+            bookingNumber: updated.bookingNumber,
+            status: updated.status,
+            startsAt: updated.startsAt,
+            endsAt: updated.endsAt,
+            timezone: zone,
+            startsAtLocal: formatAssistantInstant(updated.startsAt, zone),
+            endsAtLocal: formatAssistantInstant(updated.endsAt, zone),
+          }
+        },
+      }
+    }
+    case 'confirm_booking': {
+      assertPermission(ctx, PERMISSIONS.BOOKING_MANAGE_HOLDS)
+      assertPermission(ctx, PERMISSIONS.BOOKING_CONFIRM)
+      const id = await resolveBookingId(ctx, organizationId, args)
+      const current = await getBooking(ctx, id)
+      const timeZone = await assistantTimeZoneForVehicle(ctx, current.vehicleId, current.timezone)
+      const status = String(current.status ?? '').toLowerCase()
+      if (status === 'confirmed') {
+        return {
+          preview: {
+            id,
+            bookingNumber: current.bookingNumber,
+            status,
+            startsAt: formatAssistantInstant(current.startsAt, timeZone),
+            endsAt: formatAssistantInstant(current.endsAt, timeZone),
+            timezone: timeZone,
+            note: 'This booking is already confirmed.',
+          },
+          execute: async () => ({
+            id: current.id,
+            bookingNumber: current.bookingNumber,
+            status: current.status,
+            startsAt: current.startsAt,
+            endsAt: current.endsAt,
+            timezone: timeZone,
+          }),
+        }
+      }
+      if (!['draft', 'hold'].includes(status)) {
+        throw invalidField('id', `Booking ${current.bookingNumber} cannot be confirmed from status ${current.status}.`)
+      }
+      return {
+        preview: {
+          id,
+          bookingNumber: current.bookingNumber,
+          status: current.status,
+          vehiclePlate: current.vehiclePlate,
+          startsAt: formatAssistantInstant(current.startsAt, timeZone),
+          endsAt: formatAssistantInstant(current.endsAt, timeZone),
+          timezone: timeZone,
+          note:
+            status === 'draft'
+              ? 'Confirming places a hold, then confirms the booking and reserves the vehicle.'
+              : 'Confirming reserves the vehicle for this pickup and return window.',
+        },
+        execute: async (meta) => {
+          if (status === 'draft') {
+            await placeHold(ctx, id, {}, meta)
+          }
+          const saved = await confirmBooking(ctx, id, meta)
+          if (String(saved.status).toLowerCase() !== 'confirmed') {
+            throw invalidField('id', `Booking ${saved.bookingNumber} was not confirmed.`)
+          }
+          return {
+            id: saved.id,
+            bookingNumber: saved.bookingNumber,
+            status: saved.status,
+            vehiclePlate: saved.vehiclePlate,
+            startsAt: saved.startsAt,
+            endsAt: saved.endsAt,
+            timezone: saved.timezone || timeZone,
+          }
+        },
+      }
+    }
+    case 'cancel_booking': {
+      assertPermission(ctx, PERMISSIONS.BOOKING_CANCEL)
+      const id = await resolveBookingId(ctx, organizationId, args)
+      const current = await getBooking(ctx, id)
+      const body = cancelBookingBodySchema.parse({
+        reason: textArg(args, 'reason') ?? 'Cancelled from the fleet assistant',
+      })
+      const timeZone = await assistantTimeZoneForVehicle(ctx, current.vehicleId, current.timezone)
+      const status = String(current.status ?? '').toLowerCase()
+      if (status === 'cancelled') {
+        return {
+          preview: {
+            id,
+            bookingNumber: current.bookingNumber,
+            status,
+            reason: body.reason,
+            startsAt: formatAssistantInstant(current.startsAt, timeZone),
+            endsAt: formatAssistantInstant(current.endsAt, timeZone),
+            timezone: timeZone,
+          },
+          execute: async () => ({
+            id: current.id,
+            bookingNumber: current.bookingNumber,
+            status: current.status,
+            startsAt: current.startsAt,
+            endsAt: current.endsAt,
+            timezone: timeZone,
+          }),
+        }
+      }
+      if (!['draft', 'hold', 'confirmed'].includes(status)) {
+        throw invalidField('id', `Booking ${current.bookingNumber} cannot be cancelled from status ${current.status}.`)
+      }
+      return {
+        preview: {
+          id,
+          bookingNumber: current.bookingNumber,
+          status: current.status,
+          vehiclePlate: current.vehiclePlate,
+          startsAt: formatAssistantInstant(current.startsAt, timeZone),
+          endsAt: formatAssistantInstant(current.endsAt, timeZone),
+          timezone: timeZone,
+          reason: body.reason,
+        },
+        execute: async (meta) => {
+          const saved = await cancelBooking(ctx, id, body, meta)
+          if (String(saved.status).toLowerCase() !== 'cancelled') {
+            throw invalidField('id', `Booking ${saved.bookingNumber} was not cancelled.`)
+          }
+          return {
+            id: saved.id,
+            bookingNumber: saved.bookingNumber,
+            status: saved.status,
+            vehiclePlate: saved.vehiclePlate,
+            startsAt: saved.startsAt,
+            endsAt: saved.endsAt,
+            timezone: saved.timezone || timeZone,
+            reason: body.reason,
+          }
         },
       }
     }
     case 'create_contract': {
       assertPermission(ctx, PERMISSIONS.CONTRACT_CREATE)
-      const details = await contractDetailsFromArgs(ctx, organizationId, args)
+      const type = lowerEnum(textArg(args, 'type'))
+      if (!isFleetAssistantContractType(type)) {
+        throw invalidField('type', 'Choose a contract type before filling the remaining fields.')
+      }
+      const customerId = await resolveCustomerId(ctx, organizationId, args)
+      const vehicleId = await resolveVehicleId(ctx, organizationId, args)
+      const timeZone = await assistantTimeZoneForVehicle(ctx, vehicleId)
+      const startsAt = instantArg(args, 'startsAt', timeZone)
+      const endsAt = instantArg(args, 'endsAt', timeZone)
+      const storedType = type.toUpperCase() as ContractType
+      const requiredCustomer = requiredCustomerType(storedType)
+
+      if (type !== 'non_revenue' && type !== 'borrow' && !customerId) {
+        throw invalidField('customerId', 'Choose a customer for this contract type.')
+      }
+      if (customerId) {
+        const customer = asRecord(await getCustomer(ctx, customerId))
+        const customerType = String(customer.type ?? '').toLowerCase()
+        if (requiredCustomer === 'INDIVIDUAL' && customerType !== 'individual') {
+          throw invalidField('customerId', 'This contract type requires an individual customer.')
+        }
+        if (requiredCustomer === 'CORPORATE' && customerType !== 'corporate') {
+          throw invalidField('customerId', 'This contract type requires a corporate customer.')
+        }
+      }
+      if (vehicleId) {
+        const vehicle = asRecord(await getVehicle(ctx, vehicleId))
+        if (type === 'borrow' && String(vehicle.ownershipType ?? '').toLowerCase() !== 'borrowed') {
+          throw invalidField('vehicleId', 'A borrow contract requires a borrowed vehicle.')
+        }
+      }
+
+      let details: Record<string, unknown>
+      if (type === 'non_revenue') {
+        const reason = lowerEnum(textArg(args, 'nrcReason'))
+        if (!reason || !(NRC_REASONS as readonly string[]).includes(reason)) {
+          throw invalidField('nrcReason', 'Choose a reason for non-revenue usage.')
+        }
+        if (!vehicleId) throw invalidField('vehicleId', 'Choose a vehicle for this non-revenue contract.')
+        if (!startsAt || !endsAt) throw invalidField('startsAt', 'Enter the non-revenue start and end.')
+        const staffDriverEmployeeId = textArg(args, 'staffDriverEmployeeId')
+        const staffDriverName = textArg(args, 'staffDriverName')
+        if (!staffDriverEmployeeId && !staffDriverName) {
+          throw invalidField('staffDriverEmployeeId', 'Choose a staff driver or enter the staff driver name.')
+        }
+        const rentalAmount = textArg(args, 'dailyRate')
+        if (rentalAmount && Number(rentalAmount) !== 0) {
+          throw invalidField('dailyRate', 'A non-revenue contract must stay at zero value.')
+        }
+        details = {
+          dailyRate: '0',
+          addVat: false,
+          amountContainsVat: false,
+          staffDriver: staffDriverEmployeeId,
+          staffDriverEmployeeId,
+          staffDriverName,
+          remarks: textArg(args, 'notes'),
+          nrc: {
+            staffDriverEmployeeId,
+            staffDriverName,
+            vehicleId,
+            reason,
+            remarks: textArg(args, 'notes'),
+          },
+        }
+      } else if (type === 'borrow') {
+        if (!vehicleId) throw invalidField('vehicleId', 'Choose a borrowed vehicle.')
+        if (!startsAt || !endsAt) throw invalidField('startsAt', 'Enter the borrow start and end.')
+        const lenderName = textArg(args, 'lenderName')
+        const terms = textArg(args, 'terms')
+        if (!lenderName) throw invalidField('lenderName', 'Enter the lender or related supplier.')
+        if (!terms || terms.length < 3) throw invalidField('terms', 'Enter the borrowing terms.')
+        details = {
+          addVat: false,
+          amountContainsVat: false,
+          lenderName,
+          vendorId: textArg(args, 'vendorId'),
+          borrowTerms: terms,
+        }
+      } else if (type === 'old_contract') {
+        const historicalContractNumber = textArg(args, 'historicalContractNumber')
+        if (!historicalContractNumber) {
+          throw invalidField('historicalContractNumber', 'Enter the historical contract reference.')
+        }
+        if (!startsAt || !endsAt) throw invalidField('startsAt', 'Enter the historical pickup and return.')
+        details = {
+          ...(await contractDetailsFromArgs(ctx, organizationId, args)),
+          historicalContractNumber,
+        }
+      } else if (type === 'lpo') {
+        const lpoNumber = textArg(args, 'lpoNumber')
+        const billingBasis = lowerEnum(textArg(args, 'billingBasis')) ?? 'daily'
+        if (!lpoNumber) throw invalidField('lpoNumber', 'Enter the purchase order reference.')
+        if (!(LPO_BILLING_BASES as readonly string[]).includes(billingBasis)) {
+          throw invalidField('billingBasis', 'Choose a billing basis: daily, weekly, or monthly.')
+        }
+        if (!vehicleId) throw invalidField('vehicleId', 'Choose a vehicle for this LPO contract.')
+        if (!startsAt || !endsAt) throw invalidField('startsAt', 'Enter the LPO start and end.')
+        details = {
+          ...(await contractDetailsFromArgs(ctx, organizationId, { ...args, vatMode: textArg(args, 'vatMode') ?? 'none' })),
+          lpo: {
+            lpoNumber,
+            billingBasis,
+            paymentTerms: lowerEnum(textArg(args, 'paymentTerms')),
+            supplierId: textArg(args, 'vendorId'),
+          },
+        }
+      } else {
+        details = await contractDetailsFromArgs(ctx, organizationId, args)
+        const billingArrangement = textArg(args, 'billingArrangement')
+        const businessName = textArg(args, 'businessName')
+        if (businessName) details.businessName = businessName
+        if (billingArrangement) details.billingArrangement = billingArrangement
+        const driverName = textArg(args, 'driverName')
+        if (driverName) details.drvName = driverName
+      }
+
       const body = createContractBodySchema.parse({
         organizationId,
-        type: lowerEnum(textArg(args, 'type')) ?? 'b2c',
-        customerId: textArg(args, 'customerId'),
-        vehicleId: textArg(args, 'vehicleId'),
-        startsAt: textArg(args, 'startsAt'),
-        endsAt: textArg(args, 'endsAt'),
+        type,
+        customerId,
+        vehicleId,
+        startsAt,
+        endsAt,
         notes: textArg(args, 'notes'),
+        driverName: textArg(args, 'driverName') ?? textArg(args, 'staffDriverName'),
+        authorizedContactName: textArg(args, 'authorizedContactName'),
+        lenderName: textArg(args, 'lenderName'),
+        borrowCost: textArg(args, 'borrowCost'),
+        terms: textArg(args, 'terms'),
         details,
         createKey: textArg(args, 'createKey') ?? `asst-${Date.now()}`,
       })
       return {
-        preview: body,
+        preview: {
+          ...body,
+          type,
+          lpoNumber: textArg(args, 'lpoNumber'),
+          historicalContractNumber: textArg(args, 'historicalContractNumber'),
+          nrcReason: textArg(args, 'nrcReason'),
+          billingArrangement: textArg(args, 'billingArrangement'),
+          startsAt: startsAt ? formatAssistantInstant(startsAt, timeZone) : undefined,
+          endsAt: endsAt ? formatAssistantInstant(endsAt, timeZone) : undefined,
+          timezone: timeZone,
+        },
         execute: async (meta) => {
-          const created = await createContractDraft(ctx, body, meta)
+          const created = await createContractDraft(ctx, body, meta, { keepDraft: true })
           const detail = asRecord(created)
+          const createdId = typeof detail.id === 'string' ? detail.id : ''
+          if (!createdId) throw invalidField('id', 'The contract was not created.')
+          const saved = asRecord(await getContract(ctx, createdId))
+          if (!saved.id || typeof saved.contractNumber !== 'string' || !saved.contractNumber) {
+            throw invalidField('id', 'The contract was not created.')
+          }
           return {
-            id: detail.id,
-            contractNumber: detail.contractNumber,
-            status: detail.status,
-            type: detail.type,
+            id: saved.id,
+            contractNumber: saved.contractNumber,
+            status: saved.status,
+            type: saved.type,
+            customerId: saved.customerId,
+            vehiclePlate: saved.currentPlate,
+            startsAt: saved.startsAt,
+            endsAt: saved.endsAt,
+            timezone: typeof saved.timezone === 'string' ? saved.timezone : timeZone,
+            startsAtLocal: formatAssistantInstant(
+              typeof saved.startsAt === 'string' ? saved.startsAt : startsAt,
+              typeof saved.timezone === 'string' ? saved.timezone : timeZone,
+            ),
+            endsAtLocal: formatAssistantInstant(
+              typeof saved.endsAt === 'string' ? saved.endsAt : endsAt,
+              typeof saved.timezone === 'string' ? saved.timezone : timeZone,
+            ),
           }
         },
       }
@@ -596,6 +1093,7 @@ async function prepareWrite(
         paymentDate: textArg(args, 'paymentDate') ?? isoNow(),
         notes: textArg(args, 'notes'),
         idempotencyKey: textArg(args, 'idempotencyKey') ?? `asst-pay-${Date.now()}`,
+        treatAsCredit: !(invoiceId && amount),
         allocations: invoiceId && amount ? [{ invoiceId, amount }] : undefined,
       })
       return {
@@ -661,6 +1159,7 @@ async function prepareWrite(
     }
     case 'create_work_order': {
       assertPermission(ctx, PERMISSIONS.SERVICE_CREATE)
+      assertPermission(ctx, PERMISSIONS.SERVICE_SCHEDULE)
       const body = createWorkOrderBodySchema.parse({
         organizationId,
         vehicleId: textArg(args, 'vehicleId'),
@@ -671,11 +1170,55 @@ async function prepareWrite(
         estimatedCost: textArg(args, 'estimatedCost'),
         notes: textArg(args, 'notes'),
       })
+      const timeZone = await assistantTimeZoneForVehicle(ctx, body.vehicleId)
+      const scheduledAt = instantArg(args, 'scheduledAt', timeZone)
+      if (!scheduledAt) {
+        throw invalidField('scheduledAt', 'A scheduled date and time is required to schedule this maintenance job.')
+      }
+      const downtimeStartsAt = instantArg(args, 'downtimeStartsAt', timeZone) ?? scheduledAt
+      const downtimeEndsAt = instantArg(args, 'downtimeEndsAt', timeZone) ?? defaultDowntimeEnd(downtimeStartsAt)
+      const scheduleBody = scheduleWorkOrderBodySchema.parse({
+        scheduledAt,
+        downtimeStartsAt,
+        downtimeEndsAt,
+      })
       return {
-        preview: body,
+        preview: {
+          ...body,
+          scheduledAt: formatAssistantInstant(scheduleBody.scheduledAt, timeZone),
+          downtimeStartsAt: formatAssistantInstant(scheduleBody.downtimeStartsAt, timeZone),
+          downtimeEndsAt: formatAssistantInstant(scheduleBody.downtimeEndsAt, timeZone),
+          timezone: timeZone,
+        },
         execute: async (meta) => {
           const created = asRecord(await createWorkOrderDraft(ctx, body, meta))
-          return { id: created.id, documentNumber: created.documentNumber, status: created.status, vehiclePlate: created.vehiclePlate }
+          const createdId = typeof created.id === 'string' ? created.id : ''
+          if (!createdId) throw invalidField('id', 'The work order was created without an id.')
+          try {
+            const scheduled = asRecord(await scheduleWorkOrder(ctx, createdId, scheduleBody, meta))
+            return {
+              id: scheduled.id,
+              documentNumber: scheduled.documentNumber,
+              status: scheduled.status,
+              vehiclePlate: scheduled.vehiclePlate,
+              serviceType: scheduled.serviceType,
+              estimatedCost: scheduled.estimatedCost,
+              scheduledAt: scheduled.scheduledAt,
+              downtimeStartsAt: scheduled.downtimeStartsAt,
+              downtimeEndsAt: scheduled.downtimeEndsAt,
+              timezone: timeZone,
+              scheduledAtLocal: formatAssistantInstant(
+                typeof scheduled.scheduledAt === 'string' ? scheduled.scheduledAt : scheduledAt,
+                timeZone,
+              ),
+            }
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : 'Scheduling failed.'
+            throw invalidField(
+              'scheduledAt',
+              `Work order ${String(created.documentNumber ?? createdId)} was created but not scheduled. ${reason}`,
+            )
+          }
         },
       }
     }

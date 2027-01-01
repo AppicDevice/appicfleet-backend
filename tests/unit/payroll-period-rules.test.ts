@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { PAYROLL_PERIOD_STATUSES, PAYROLL_RUN_STATUSES } from '../../src/constants/payroll.js'
+import {
+  CLOSED_PAYROLL_STATUSES,
+  PAYROLL_PERIOD_STATUSES,
+  PAYROLL_RUN_STATUSES,
+} from '../../src/constants/payroll.js'
 
 describe('payroll period and run immutability rules', () => {
-  it('treats approved and paid periods as locked', () => {
-    const locked = new Set([PAYROLL_PERIOD_STATUSES.APPROVED, PAYROLL_PERIOD_STATUSES.PAID])
-    assert.equal(locked.has(PAYROLL_PERIOD_STATUSES.APPROVED), true)
+  it('treats posted, paid, and reconciled periods as locked', () => {
+    const locked = new Set<string>(CLOSED_PAYROLL_STATUSES)
+    assert.equal(locked.has(PAYROLL_PERIOD_STATUSES.POSTED), true)
     assert.equal(locked.has(PAYROLL_PERIOD_STATUSES.PAID), true)
+    assert.equal(locked.has(PAYROLL_PERIOD_STATUSES.RECONCILED), true)
     assert.equal(locked.has(PAYROLL_PERIOD_STATUSES.OPEN), false)
   })
 

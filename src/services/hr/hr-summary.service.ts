@@ -27,7 +27,10 @@ export async function getHrSummary(ctx: AccessContext, organizationId?: string) 
     generatedAt: new Date().toISOString(),
     totals: {
       employees: total,
-      active: byStatus[EMPLOYMENT_STATUSES.ACTIVE] ?? 0,
+      active:
+        (byStatus[EMPLOYMENT_STATUSES.ACTIVE] ?? 0) +
+        (byStatus[EMPLOYMENT_STATUSES.PROBATION] ?? 0) +
+        (byStatus[EMPLOYMENT_STATUSES.CONFIRMED] ?? 0),
       onLeave: byStatus[EMPLOYMENT_STATUSES.ON_LEAVE] ?? 0,
       suspended: byStatus[EMPLOYMENT_STATUSES.SUSPENDED] ?? 0,
       terminated: byStatus[EMPLOYMENT_STATUSES.TERMINATED] ?? 0,

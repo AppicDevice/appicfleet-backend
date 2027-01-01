@@ -111,6 +111,7 @@ const vehicleSchema = new Schema<IVehicle>(
     seatingCapacity: { type: Number, required: true, min: 1, max: 60, validate: Number.isInteger },
     engineNumber: { type: String, trim: true, maxlength: 60 },
     mileageKm: { type: Number, required: true, min: 0, default: 0, validate: Number.isInteger },
+    fuelPercent: { type: Number, min: 0, max: 100 },
     purchasedOn: { type: Date },
     salikTagNumber: { type: String, trim: true, maxlength: 40 },
     mulkiyaNumber: { type: String, trim: true, maxlength: 60 },

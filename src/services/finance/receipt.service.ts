@@ -7,6 +7,7 @@ import {
   listReceipts,
 } from '../../repositories/finance/finance.repository.js'
 import type { AccessContext } from '../../types/access.js'
+import { addMoney } from '../../utils/money.js'
 import { notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
@@ -78,10 +79,15 @@ export async function getReceipt(ctx: AccessContext, id: string) {
         invoiceId: idOf(row.invoiceId),
         invoiceNumber: invoice?.documentNumber,
         amount: String(row.amount ?? '0.00'),
+        remainingBalance: invoice?.outstandingAmount,
         createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : undefined,
       }
     }),
   )
+  let remainingBalance = payment?.unallocatedAmount ?? '0.00'
+  for (const row of allocationRows) {
+    remainingBalance = addMoney(remainingBalance, row.remainingBalance ?? '0.00')
+  }
   return {
     ...toReceiptResource(receipt),
     paymentNumber: payment?.paymentNumber,
@@ -89,6 +95,7 @@ export async function getReceipt(ctx: AccessContext, id: string) {
     paymentStatus: payment ? toPublicEnum(payment.status) : undefined,
     allocatedAmount: payment?.allocatedAmount,
     unallocatedAmount: payment?.unallocatedAmount,
+    remainingBalance,
     externalReference: payment?.externalReference,
     allocations: allocationRows,
   }

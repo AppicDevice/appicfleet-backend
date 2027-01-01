@@ -8,9 +8,17 @@ import {
   createSalaryComponent,
   listAssignmentsService,
   listCompensationStructuresService,
+  approveSalaryComponent,
   listSalaryComponentsService,
   updateSalaryComponentService,
 } from '../../services/payroll/compensation.service.js'
+import {
+  approvePayrollFormulaHrService,
+  approvePayrollFormulaLegalService,
+  approvePayrollFormulaService,
+  getPayrollFormulaService,
+  savePayrollFormulaService,
+} from '../../services/payroll/formula.service.js'
 import {
   approveAdjustment,
   approveAdvance,
@@ -43,14 +51,18 @@ import {
   updatePayrollPeriodService,
 } from '../../services/payroll/period.service.js'
 import {
+  approveInactivePayrollException,
   approvePayrollRun,
   calculatePayrollRun,
   cancelPayrollRun,
   createPayrollRun,
   getPayrollRunService,
+  hrReviewPayrollRun,
   listPayrollRunsService,
   listPayslipsForRunService,
   payPayrollRun,
+  preparePayrollPayment,
+  reconcilePayrollRun,
   reviewPayrollRun,
   submitPayrollRun,
 } from '../../services/payroll/run.service.js'
@@ -79,6 +91,72 @@ export const createComponentHandler = asyncHandler(async (req, res) => {
     'Salary component created.',
     await createSalaryComponent(requireAccess(req), body, getRequestMeta(req)),
     201,
+  )
+})
+
+export const approveComponentHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string }>>(req)
+  sendSuccess(
+    res,
+    'Salary component approved.',
+    await approveSalaryComponent(requireAccess(req), params.id, getRequestMeta(req)),
+  )
+})
+
+export const getFormulaHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, Record<string, unknown>>>(req)
+  sendSuccess(
+    res,
+    'Payroll formulas loaded.',
+    await getPayrollFormulaService(requireAccess(req), query.organizationId as string | undefined),
+  )
+})
+
+export const saveFormulaHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<Record<string, unknown>>>(req)
+  sendSuccess(
+    res,
+    'Payroll formulas saved.',
+    await savePayrollFormulaService(requireAccess(req), body, getRequestMeta(req)),
+  )
+})
+
+export const approveFormulaHrHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<Record<string, unknown>>>(req)
+  sendSuccess(
+    res,
+    'Payroll formulas HR-approved.',
+    await approvePayrollFormulaHrService(
+      requireAccess(req),
+      body.organizationId as string | undefined,
+      getRequestMeta(req),
+    ),
+  )
+})
+
+export const approveFormulaLegalHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<Record<string, unknown>>>(req)
+  sendSuccess(
+    res,
+    'Payroll formulas legally approved.',
+    await approvePayrollFormulaLegalService(
+      requireAccess(req),
+      body.organizationId as string | undefined,
+      getRequestMeta(req),
+    ),
+  )
+})
+
+export const approveFormulaFinanceHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<Record<string, unknown>>>(req)
+  sendSuccess(
+    res,
+    'Payroll formulas finance-approved.',
+    await approvePayrollFormulaService(
+      requireAccess(req),
+      body.organizationId as string | undefined,
+      getRequestMeta(req),
+    ),
   )
 })
 
@@ -220,6 +298,15 @@ export const submitRunHandler = asyncHandler(async (req, res) => {
   )
 })
 
+export const hrReviewRunHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string }>>(req)
+  sendSuccess(
+    res,
+    'Payroll HR review completed.',
+    await hrReviewPayrollRun(requireAccess(req), params.id, getRequestMeta(req)),
+  )
+})
+
 export const approveRunHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string }>>(req)
   sendSuccess(
@@ -235,6 +322,39 @@ export const cancelRunHandler = asyncHandler(async (req, res) => {
     res,
     'Payroll cancelled.',
     await cancelPayrollRun(requireAccess(req), params.id, getRequestMeta(req)),
+  )
+})
+
+export const preparePayRunHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<
+    ValidatedRequest<Record<string, unknown>, unknown, { id: string }>
+  >(req)
+  sendSuccess(
+    res,
+    'Payroll payment file prepared.',
+    await preparePayrollPayment(requireAccess(req), params.id, body ?? {}, getRequestMeta(req)),
+  )
+})
+
+export const reconcileRunHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<
+    ValidatedRequest<Record<string, unknown>, unknown, { id: string }>
+  >(req)
+  sendSuccess(
+    res,
+    'Payroll reconciled.',
+    await reconcilePayrollRun(requireAccess(req), params.id, body ?? {}, getRequestMeta(req)),
+  )
+})
+
+export const inactiveExceptionHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<
+    ValidatedRequest<Record<string, unknown>, unknown, { id: string }>
+  >(req)
+  sendSuccess(
+    res,
+    'Inactive payroll exception approved.',
+    await approveInactivePayrollException(requireAccess(req), params.id, body ?? {}, getRequestMeta(req)),
   )
 })
 

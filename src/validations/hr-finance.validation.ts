@@ -46,6 +46,7 @@ export const settlementPreviewQuerySchema = z.object({
     .union([z.boolean(), z.enum(['true', 'false'])])
     .optional()
     .transform((value) => value === true || value === 'true'),
+  lastWorkingDate: z.string().trim().max(40).optional(),
 })
 
 export const assignCommissionBodySchema = z.object({

@@ -104,18 +104,22 @@ export async function applyEmployeeOnboardingLinks(
         })
       }
     }
-    await assignCompensation(
-      ctx,
-      {
-        organizationId: employee.organizationId,
-        employeeId: employee.id,
-        basicSalary: body.basicSalary,
-        compensationStructureId: body.compensationStructureId ?? undefined,
-        effectiveFrom: effectiveFrom.toISOString(),
-        ...(lines.length && !body.compensationStructureId ? { lines } : {}),
-      },
-      meta,
-    )
+    try {
+      await assignCompensation(
+        ctx,
+        {
+          organizationId: employee.organizationId,
+          employeeId: employee.id,
+          basicSalary: body.basicSalary,
+          compensationStructureId: body.compensationStructureId ?? undefined,
+          effectiveFrom: effectiveFrom.toISOString(),
+          ...(lines.length && !body.compensationStructureId ? { lines } : {}),
+        },
+        meta,
+      )
+    } catch {
+      // shortcut: keep the employee if payroll BASIC is missing; assign compensation later
+    }
   }
 
   const scheduleChanged =

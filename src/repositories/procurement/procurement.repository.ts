@@ -1,6 +1,7 @@
 import type { FilterQuery, SortOrder } from 'mongoose'
 import {
   DEFAULT_EXPENSE_CATEGORIES,
+  DEFAULT_EXPENSE_CATEGORY_NAMES,
   WORK_ORDER_STATUSES,
   type BillSortField,
   type ExpenseSortField,
@@ -23,11 +24,14 @@ import {
   BorrowCostTerm,
   Expense,
   ExpenseCategory,
+  GoodsReceipt,
+  GoodsReceiptLine,
   Lpo,
   LpoLine,
   ProcurementCounter,
   ProcurementStatusEvent,
   ServiceReminder,
+  SupplierCreditNote,
   Vendor,
   VendorBill,
   VendorBillLine,
@@ -54,6 +58,8 @@ const PREFIX: Record<string, string> = {
   expense: 'EXP',
   work_order: 'WO',
   ap_payment: 'APP',
+  goods_receipt: 'GRN',
+  supplier_credit: 'SCN',
 }
 
 export async function allocateProcurementNumber(organizationId: string, name: keyof typeof PREFIX): Promise<string> {
@@ -146,8 +152,11 @@ export function toVendor(doc: Lean) {
     vatCertificateMimeType: doc.vatCertificateMimeType ? String(doc.vatCertificateMimeType) : undefined,
     paymentTerms: String(doc.paymentTerms),
     customPaymentDays: doc.customPaymentDays != null ? Number(doc.customPaymentDays) : undefined,
+    currency: doc.currency ? String(doc.currency) : 'AED',
     bankName: doc.bankName ? String(doc.bankName) : undefined,
+    bankAccountNumber: doc.bankAccountNumber ? String(doc.bankAccountNumber) : undefined,
     bankAccountMasked: doc.bankAccountMasked ? String(doc.bankAccountMasked) : undefined,
+    iban: doc.iban ? String(doc.iban) : undefined,
     notes: doc.notes ? String(doc.notes) : undefined,
     createdBy: sid(doc.createdBy),
     deletedAt: (doc.deletedAt as Date | null | undefined) ?? null,
@@ -377,7 +386,9 @@ export async function replaceLpoLines(
   if (!id || !orgId) return []
   await LpoLine.deleteMany({ lpoId: id })
   if (!lines.length) return []
-  return LpoLine.insertMany(lines.map((line) => ({ ...line, lpoId: id, organizationId: orgId, billedQuantity: 0 })))
+  return LpoLine.insertMany(
+    lines.map((line) => ({ ...line, lpoId: id, organizationId: orgId, billedQuantity: 0, receivedQuantity: 0 })),
+  )
 }
 
 export async function listLpoLines(lpoId: string) {
@@ -452,6 +463,94 @@ export async function incrementLpoLineBilled(lpoLineId: string, quantity: number
   const id = toObjectId(lpoLineId)
   if (!id) return null
   return LpoLine.findByIdAndUpdate(id, { $inc: { billedQuantity: quantity } }, { returnDocument: 'after' }).lean()
+}
+
+export async function incrementLpoLineReceived(lpoLineId: string, quantity: number) {
+  const id = toObjectId(lpoLineId)
+  if (!id) return null
+  return LpoLine.findByIdAndUpdate(id, { $inc: { receivedQuantity: quantity } }, { returnDocument: 'after' }).lean()
+}
+
+export async function insertGoodsReceipt(input: Record<string, unknown>) {
+  try {
+    const doc = await GoodsReceipt.create({
+      ...input,
+      organizationId: oid(String(input.organizationId)),
+      legalEntityId: oid(String(input.legalEntityId)),
+      branchId: oid(String(input.branchId)),
+      lpoId: oid(String(input.lpoId)),
+      vendorId: oid(String(input.vendorId)),
+      createdBy: oid(String(input.createdBy)),
+    })
+    return doc.toObject() as Lean
+  } catch (error) {
+    rethrowDatabaseError(error, 'The goods receipt could not be saved.')
+  }
+}
+
+export async function insertGoodsReceiptLines(
+  goodsReceiptId: string,
+  organizationId: string,
+  lpoId: string,
+  lines: Array<{ lpoLineId: string; quantity: number; condition: string; notes?: string }>,
+) {
+  if (!lines.length) return []
+  return GoodsReceiptLine.insertMany(
+    lines.map((line) => ({
+      goodsReceiptId: oid(goodsReceiptId),
+      organizationId: oid(organizationId),
+      lpoId: oid(lpoId),
+      lpoLineId: oid(line.lpoLineId),
+      quantity: line.quantity,
+      condition: line.condition,
+      notes: line.notes,
+    })),
+  )
+}
+
+export async function listGoodsReceiptsByLpo(lpoId: string) {
+  const id = toObjectId(lpoId)
+  if (!id) return []
+  return GoodsReceipt.find({ lpoId: id }).sort({ receivedAt: 1 }).lean()
+}
+
+export async function listGoodsReceiptLinesByLpo(lpoId: string) {
+  const id = toObjectId(lpoId)
+  if (!id) return []
+  return GoodsReceiptLine.find({ lpoId: id }).lean()
+}
+
+export async function insertSupplierCreditNote(input: Record<string, unknown>) {
+  try {
+    const doc = await SupplierCreditNote.create({
+      ...input,
+      organizationId: oid(String(input.organizationId)),
+      legalEntityId: oid(String(input.legalEntityId)),
+      branchId: oid(String(input.branchId)),
+      vendorId: oid(String(input.vendorId)),
+      vendorBillId: oid(String(input.vendorBillId)),
+      createdBy: oid(String(input.createdBy)),
+    })
+    return doc.toObject() as Lean
+  } catch (error) {
+    rethrowDatabaseError(error, 'The supplier credit note could not be saved.')
+  }
+}
+
+export async function listSupplierCreditNotes(input: { organizationId: string; vendorId?: string; vendorBillId?: string }) {
+  const orgId = toObjectId(input.organizationId)
+  if (!orgId) return []
+  const filter: FilterQuery<unknown> = { organizationId: orgId }
+  if (input.vendorId) filter.vendorId = toObjectId(input.vendorId)
+  if (input.vendorBillId) filter.vendorBillId = toObjectId(input.vendorBillId)
+  return SupplierCreditNote.find(filter).sort({ createdAt: 1 }).lean()
+}
+
+export async function listApPaymentsByVendor(organizationId: string, vendorId: string) {
+  const orgId = toObjectId(organizationId)
+  const vendor = toObjectId(vendorId)
+  if (!orgId || !vendor) return []
+  return ApPayment.find({ organizationId: orgId, vendorId: vendor }).sort({ paymentDate: 1 }).lean()
 }
 
 function toBill(doc: Lean) {
@@ -609,9 +708,10 @@ export async function ensureDefaultExpenseCategories(organizationId: string) {
   const orgId = toObjectId(organizationId)
   if (!orgId) return
   for (const code of DEFAULT_EXPENSE_CATEGORIES) {
+    const name = DEFAULT_EXPENSE_CATEGORY_NAMES[code]
     await ExpenseCategory.updateOne(
       { organizationId: orgId, code },
-      { $setOnInsert: { name: code.replaceAll('_', ' '), active: true } },
+      { $set: { name, active: true }, $setOnInsert: { organizationId: orgId, code } },
       { upsert: true },
     )
   }
@@ -677,10 +777,24 @@ function toExpense(doc: Lean) {
     amountContainsVat: Boolean(doc.amountContainsVat),
     addToVehiclePnL: Boolean(doc.addToVehiclePnL),
     emirate: doc.emirate ? String(doc.emirate) : undefined,
+    taxCode: doc.taxCode ? String(doc.taxCode) : undefined,
+    taxTreatment: doc.taxTreatment ? String(doc.taxTreatment) : undefined,
     amount: String(doc.amount),
+    taxableAmount: doc.taxableAmount ? String(doc.taxableAmount) : String(doc.amount),
     taxRatePercent: String(doc.taxRatePercent ?? '0.00'),
     taxAmount: String(doc.taxAmount),
     totalAmount: String(doc.totalAmount),
+    paidAmount: doc.paidAmount
+      ? String(doc.paidAmount)
+      : String(doc.paymentStatus ?? '').toUpperCase() === 'PAID'
+        ? String(doc.totalAmount)
+        : '0.00',
+    outstandingAmount: doc.outstandingAmount
+      ? String(doc.outstandingAmount)
+      : String(doc.paymentStatus ?? '').toUpperCase() === 'PAID'
+        ? '0.00'
+        : String(doc.totalAmount ?? '0.00'),
+    postedAsPaid: Boolean(doc.postedAsPaid),
     notes: doc.notes ? String(doc.notes) : undefined,
     attachmentKey: doc.attachmentKey ? String(doc.attachmentKey) : undefined,
     attachmentDataUrl: doc.attachmentDataUrl ? String(doc.attachmentDataUrl) : undefined,
@@ -697,6 +811,9 @@ function toExpense(doc: Lean) {
     approvedAt: doc.approvedAt as Date | undefined,
     postedBy: doc.postedBy ? sid(doc.postedBy) : undefined,
     postedAt: doc.postedAt as Date | undefined,
+    rejectedBy: doc.rejectedBy ? sid(doc.rejectedBy) : undefined,
+    rejectedAt: doc.rejectedAt as Date | undefined,
+    rejectionReason: doc.rejectionReason ? String(doc.rejectionReason) : undefined,
     deletedAt: (doc.deletedAt as Date | null | undefined) ?? null,
     deletedBy: doc.deletedBy ? sid(doc.deletedBy) : undefined,
     createdAt: doc.createdAt as Date,
@@ -786,6 +903,7 @@ export async function listExpenses(input: {
   take: number
   search?: string
   status?: ExpenseStatus
+  paymentStatus?: string
   categoryCode?: string
   vendorId?: string
   vehicleId?: string
@@ -805,6 +923,10 @@ export async function listExpenses(input: {
   }
   if (input.branchId) filter.branchId = oid(input.branchId)
   if (input.status) filter.status = input.status
+  if (input.paymentStatus) {
+    filter.paymentStatus =
+      input.paymentStatus === 'UNPAID' ? { $in: ['UNPAID', 'PENDING'] } : input.paymentStatus
+  }
   if (input.categoryCode) filter.categoryCode = input.categoryCode
   if (input.vendorId) filter.vendorId = oid(input.vendorId)
   if (input.vehicleId) filter.vehicleId = oid(input.vehicleId)

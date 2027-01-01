@@ -13,10 +13,10 @@ import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   countChildAccounts,
   findAccountByCode,
+  findAccountByNameAndType,
   findAccountByRole,
   findMappedAccountId,
   insertAccount,
-  listAccounts,
   listAllAccounts,
   listChildAccountIds,
   updateAccount,
@@ -31,6 +31,7 @@ import { assertPermission } from '../authorization/authorization.service.js'
 import { normalBalanceForType, wouldCreateAccountCycle } from './accounting-rules.js'
 import { loadAccessibleAccount, resolveAccountingOrganization } from './accounting-access.js'
 import { toAccountResource } from './accounting.mapper.js'
+import { ensureDefaultChartAccounts } from './chart-seed.service.js'
 import { upsertMapping } from './settings.service.js'
 
 async function enrichAccount(account: GlAccountRecord, childCounts?: Map<string, number>) {
@@ -48,33 +49,47 @@ async function enrichAccount(account: GlAccountRecord, childCounts?: Map<string,
 export async function listAccountDirectory(ctx: AccessContext, query: Record<string, unknown>) {
   assertPermission(ctx, PERMISSIONS.ACCOUNTING_VIEW)
   const organizationId = resolveAccountingOrganization(ctx, query.organizationId as string | undefined)
+  const legalEntityId = query.legalEntityId ? String(query.legalEntityId) : undefined
+  if (legalEntityId) {
+    await ensureDefaultChartAccounts(organizationId, legalEntityId, ctx.userId)
+  }
   const pagination = resolvePagination(query)
-  const page = await listAccounts({
-    organizationId,
-    skip: pagination.skip,
-    take: pagination.take,
-    search: query.search as string | undefined,
-    accountType: query.accountType ? (String(query.accountType).toUpperCase() as AccountType) : undefined,
-    isActive: query.isActive === undefined ? undefined : String(query.isActive) === 'true',
-    sort: (query.sort as 'code') ?? 'code',
-    order: (query.order as 'asc' | 'desc') ?? 'asc',
-  })
   const childCounts = await listChildAccountIds(organizationId)
-  const items = []
-  for (const account of page.items) {
-    if (query.status) {
-      const wanted = String(query.status).toUpperCase() as AccountStatus
-      if (account.status !== wanted) continue
+  const search = query.search ? String(query.search).trim().toLowerCase() : ''
+  const accountType = query.accountType ? (String(query.accountType).toUpperCase() as AccountType) : undefined
+  const status = query.status ? (String(query.status).toUpperCase() as AccountStatus) : undefined
+  const isActive = query.isActive === undefined ? undefined : String(query.isActive) === 'true'
+  const branchId = query.branchId ? String(query.branchId) : undefined
+  const filtered = (await listAllAccounts(organizationId)).filter((account) => {
+    if (legalEntityId && account.legalEntityId && account.legalEntityId !== legalEntityId) return false
+    if (branchId && account.branchId && account.branchId !== branchId) return false
+    if (accountType && account.accountType !== accountType) return false
+    if (status && account.status !== status) return false
+    if (isActive !== undefined && account.isActive !== isActive) return false
+    if (search && !account.code.toLowerCase().includes(search) && !account.name.toLowerCase().includes(search)) {
+      return false
     }
     if (query.isPostable !== undefined) {
       const wanted = String(query.isPostable) === 'true'
       const childCount = childCounts.get(account.id) ?? 0
       const postable = account.isPostable && childCount === 0
-      if (postable !== wanted) continue
+      if (postable !== wanted) return false
     }
+    return true
+  })
+  const sort = String(query.sort ?? 'code')
+  const direction = String(query.order ?? 'asc') === 'desc' ? -1 : 1
+  filtered.sort((left, right) => {
+    const leftValue = sort === 'name' ? left.name : sort === 'accountType' ? left.accountType : left.code
+    const rightValue = sort === 'name' ? right.name : sort === 'accountType' ? right.accountType : right.code
+    return leftValue.localeCompare(rightValue) * direction
+  })
+  const pageItems = filtered.slice(pagination.skip, pagination.skip + pagination.take)
+  const items = []
+  for (const account of pageItems) {
     items.push(await enrichAccount(account, childCounts))
   }
-  return toPaginated(items, pagination.page, pagination.limit, page.total)
+  return toPaginated(items, pagination.page, pagination.limit, filtered.length)
 }
 
 export async function listAccountTree(ctx: AccessContext, organizationId?: string) {
@@ -106,6 +121,7 @@ export async function createAccount(
   body: {
     organizationId?: string
     legalEntityId?: string
+    branchId?: string
     code: string
     name: string
     accountType: string
@@ -114,6 +130,7 @@ export async function createAccount(
     systemRole?: string
     isSystem?: boolean
     isPostable?: boolean
+    openingBalance?: string
   },
   meta: RequestMeta,
 ) {
@@ -128,6 +145,16 @@ export async function createAccount(
   }
   const existing = await findAccountByCode(organizationId, body.code)
   if (existing) throw conflict('An account with this code already exists.')
+  const matchingName = await findAccountByNameAndType(organizationId, body.name, accountType)
+  if (matchingName) throw conflict('An account with this name and type already exists.')
+  const openingBalance = body.openingBalance?.trim() || '0.00'
+  const allowOpeningBalance =
+    accountType === ACCOUNT_TYPES.ASSET ||
+    accountType === ACCOUNT_TYPES.LIABILITY ||
+    accountType === ACCOUNT_TYPES.EQUITY
+  if (openingBalance !== '0.00' && !allowOpeningBalance) {
+    throw invalidField('openingBalance', 'Opening balances are permitted only on balance-sheet accounts.')
+  }
 
   // D002 hybrid: API-created accounts are custom unless seeded/system pipeline sets flags.
   const isSystem = false
@@ -146,6 +173,7 @@ export async function createAccount(
   const account = await insertAccount({
     organizationId,
     legalEntityId: body.legalEntityId,
+    branchId: body.branchId,
     code: body.code.trim().toUpperCase(),
     name: body.name.trim(),
     accountType,
@@ -157,6 +185,8 @@ export async function createAccount(
     isPostable: body.isPostable !== false,
     status: ACCOUNT_STATUSES.ACTIVE,
     isActive: true,
+    openingBalance,
+    allowOpeningBalance,
     createdBy: ctx.userId,
   })
 
@@ -266,6 +296,56 @@ export async function archiveAccount(ctx: AccessContext, id: string, meta: Reque
   return enrichAccount(updated)
 }
 
+export async function deactivateAccount(ctx: AccessContext, id: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.ACCOUNTING_MANAGE_ACCOUNTS)
+  const existing = await loadAccessibleAccount(ctx, id)
+  if (existing.status === ACCOUNT_STATUSES.INACTIVE) return enrichAccount(existing)
+  if (existing.status === ACCOUNT_STATUSES.ARCHIVED) {
+    throw conflict('Restore the archived account before changing its active status.')
+  }
+  const updated = await updateAccount(existing.id, {
+    status: ACCOUNT_STATUSES.INACTIVE,
+    isActive: false,
+    updatedBy: ctx.userId,
+  })
+  if (!updated) throw conflict('Account could not be deactivated.')
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.ACCOUNT_DISABLE,
+    entityType: AUDIT_ENTITY_TYPES.GL_ACCOUNT,
+    entityId: updated.id,
+    actorUserId: ctx.userId,
+    organizationId: updated.organizationId,
+    metadata: { status: ACCOUNT_STATUSES.INACTIVE },
+    meta,
+  })
+  return enrichAccount(updated)
+}
+
+export async function activateAccount(ctx: AccessContext, id: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.ACCOUNTING_MANAGE_ACCOUNTS)
+  const existing = await loadAccessibleAccount(ctx, id)
+  if (existing.status === ACCOUNT_STATUSES.ACTIVE) return enrichAccount(existing)
+  if (existing.status === ACCOUNT_STATUSES.ARCHIVED) {
+    return restoreAccount(ctx, id, meta)
+  }
+  const updated = await updateAccount(existing.id, {
+    status: ACCOUNT_STATUSES.ACTIVE,
+    isActive: true,
+    updatedBy: ctx.userId,
+  })
+  if (!updated) throw conflict('Account could not be activated.')
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.ACCOUNT_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.GL_ACCOUNT,
+    entityId: updated.id,
+    actorUserId: ctx.userId,
+    organizationId: updated.organizationId,
+    metadata: { status: ACCOUNT_STATUSES.ACTIVE },
+    meta,
+  })
+  return enrichAccount(updated)
+}
+
 export async function restoreAccount(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.ACCOUNTING_MANAGE_ACCOUNTS)
   const existing = await loadAccessibleAccount(ctx, id)
@@ -294,7 +374,7 @@ export async function restoreAccount(ctx: AccessContext, id: string, meta: Reque
   return enrichAccount(updated)
 }
 
-/** Seeds default chart + role mappings for a legal entity. Idempotent by account code. */
+/** Seeds default chart + role mappings for a legal entity. Idempotent by role, code, or name. */
 export async function seedDefaultChart(
   ctx: AccessContext,
   body: { organizationId?: string; legalEntityId: string },
@@ -302,64 +382,16 @@ export async function seedDefaultChart(
 ) {
   assertPermission(ctx, PERMISSIONS.ACCOUNTING_MANAGE_ACCOUNTS)
   const organizationId = resolveAccountingOrganization(ctx, body.organizationId)
-  const codeToId = new Map<string, string>()
-  const parentCodes = new Set(
-    DEFAULT_CHART_SEED.map((seed) => seed.parentCode).filter((code): code is string => Boolean(code)),
-  )
-  let created = 0
-
-  for (const seed of DEFAULT_CHART_SEED) {
-    const existing = await findAccountByCode(organizationId, seed.code)
-    if (existing) {
-      codeToId.set(seed.code, existing.id)
-      continue
-    }
-    const parentAccountId = seed.parentCode ? codeToId.get(seed.parentCode) : undefined
-    const isHeader = parentCodes.has(seed.code) || !seed.role
-    const account = await insertAccount({
-      organizationId,
-      legalEntityId: body.legalEntityId,
-      code: seed.code,
-      name: seed.name,
-      accountType: seed.accountType,
-      normalBalance: normalBalanceForType(seed.accountType),
-      parentAccountId,
-      isSystem: Boolean(seed.role),
-      systemRole: seed.role,
-      isPostable: !isHeader || Boolean(seed.role),
-      status: ACCOUNT_STATUSES.ACTIVE,
-      isActive: true,
-      createdBy: ctx.userId,
-    })
-    codeToId.set(seed.code, account.id)
-    created += 1
-    if (seed.role) {
-      await upsertAccountMapping({
-        organizationId,
-        legalEntityId: body.legalEntityId,
-        role: seed.role,
-        accountId: account.id,
-        updatedBy: ctx.userId,
-      })
-    }
-  }
-
-  // Ensure every parent of a seeded child is non-postable.
-  for (const seed of DEFAULT_CHART_SEED) {
-    if (!seed.parentCode) continue
-    const parentId = codeToId.get(seed.parentCode)
-    if (parentId) await markParentNonPostable(parentId, ctx.userId)
-  }
-
+  const result = await ensureDefaultChartAccounts(organizationId, body.legalEntityId, ctx.userId)
   await recordAuditEvent({
     action: AUDIT_ACTIONS.CHART_SEED,
     entityType: AUDIT_ENTITY_TYPES.GL_ACCOUNT,
     actorUserId: ctx.userId,
     organizationId,
-    metadata: { created, legalEntityId: body.legalEntityId },
+    metadata: { created: result.created, legalEntityId: body.legalEntityId },
     meta,
   })
-  return { created, total: DEFAULT_CHART_SEED.length }
+  return result
 }
 
 const VAT_ROLE_SEEDS: Array<{ role: AccountRole; code: string }> = [
@@ -435,12 +467,14 @@ export async function runChartOfAccountsAction(
         {
           organizationId: body.organizationId as string | undefined,
           legalEntityId: body.legalEntityId as string | undefined,
+          branchId: body.branchId as string | undefined,
           code: String(body.code ?? ''),
           name: String(body.name ?? ''),
           accountType: String(body.accountType ?? ''),
           parentAccountId: body.parentAccountId as string | undefined,
           description: body.description as string | undefined,
           isPostable: body.isPostable as boolean | undefined,
+          openingBalance: body.openingBalance as string | undefined,
         },
         meta,
       )
@@ -464,6 +498,12 @@ export async function runChartOfAccountsAction(
     case CHART_ACTIONS.RESTORE:
       if (!body.accountId) throw invalidField('accountId', 'accountId is required.')
       return restoreAccount(ctx, String(body.accountId), meta)
+    case CHART_ACTIONS.DEACTIVATE:
+      if (!body.accountId) throw invalidField('accountId', 'accountId is required.')
+      return deactivateAccount(ctx, String(body.accountId), meta)
+    case CHART_ACTIONS.ACTIVATE:
+      if (!body.accountId) throw invalidField('accountId', 'accountId is required.')
+      return activateAccount(ctx, String(body.accountId), meta)
     case CHART_ACTIONS.SEED:
       if (!body.legalEntityId) throw invalidField('legalEntityId', 'legalEntityId is required.')
       return seedDefaultChart(

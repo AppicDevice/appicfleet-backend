@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto'
 import {
+  CLOSED_PAYROLL_STATUSES,
   PAYROLL_CALCULATION_VERSION,
+  PAYROLL_FORMULA_STATUSES,
   PAYROLL_PAYMENT_METHODS,
   PAYROLL_PAYMENT_STATUSES,
   PAYROLL_PERIOD_STATUSES,
@@ -7,14 +10,20 @@ import {
   PAYSLIP_STATUSES,
 } from '../../constants/payroll.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
-import { EMPLOYMENT_STATUSES } from '../../constants/hr.js'
-import { listEmployees } from '../../repositories/hr/hr.repository.js'
+import { WORKING_EMPLOYMENT_STATUSES } from '../../constants/hr.js'
+import { ADVANCE_KINDS } from '../../constants/hr-finance.js'
+import { ATTENDANCE_STATUSES, LEAVE_REQUEST_STATUSES } from '../../constants/workforce.js'
+import { findEmployeeById, listEmployees } from '../../repositories/hr/hr.repository.js'
 import {
   deleteCalculationsForRun,
   applyAdvancePayrollRepayment,
   findActivePrimaryAssignment,
+  findLatestRunForPeriod,
+  findPayrollFormula,
   findPayrollPeriodById,
   findPayrollRunById,
+  findPreviousPayrollPeriod,
+  findRunByBankFileHash,
   insertPayrollApproval,
   insertPayrollPayment,
   insertPayrollRun,
@@ -54,6 +63,11 @@ import {
 } from '../hr-finance/hr-finance.service.js'
 import { findOpenSettlementForEmployee } from '../../repositories/hr-finance/hr-finance.repository.js'
 import {
+  findLeaveTypeById,
+  listAttendance,
+  listLeaveRequests,
+} from '../../repositories/workforce/workforce.repository.js'
+import {
   assertBranchInOrg,
   branchScopeForList,
   requirePayrollOrganization,
@@ -92,8 +106,15 @@ export async function createPayrollRun(
   if (period.status === PAYROLL_PERIOD_STATUSES.CANCELLED) {
     throw conflict('Cannot create a run for a cancelled period.')
   }
-  if (period.status === PAYROLL_PERIOD_STATUSES.PAID) {
-    throw conflict('Cannot create a run for a paid period.')
+  if (
+    CLOSED_PAYROLL_STATUSES.includes(period.status as (typeof CLOSED_PAYROLL_STATUSES)[number]) ||
+    period.status === PAYROLL_PERIOD_STATUSES.PAID
+  ) {
+    throw conflict('Cannot create a run for a closed payroll period.')
+  }
+  const existingRun = await findLatestRunForPeriod(period.organizationId, period.id)
+  if (existingRun) {
+    throw conflict('A payroll run already exists for this period.')
   }
   if (body.branchId) await assertBranchInOrg(String(body.branchId), period.organizationId)
 
@@ -185,6 +206,9 @@ export async function calculatePayrollRun(
 
   const period = await findPayrollPeriodById(run.payrollPeriodId)
   if (!period) throw notFound('Payroll period was not found.')
+  if (CLOSED_PAYROLL_STATUSES.includes(period.status as (typeof CLOSED_PAYROLL_STATUSES)[number])) {
+    throw conflict('Closed payroll periods cannot be recalculated.')
+  }
 
   const locked = await transitionPayrollRun(run.id, editable, {
     status: PAYROLL_RUN_STATUSES.PROCESSING,
@@ -202,20 +226,75 @@ export async function calculatePayrollRun(
     organizationId: run.organizationId,
     legalEntityId: run.legalEntityId,
     branchIds,
-    status: EMPLOYMENT_STATUSES.ACTIVE,
+    statuses: [...WORKING_EMPLOYMENT_STATUSES, 'ON_LEAVE'],
     skip: 0,
     take: 5000,
   })
 
-  const employeeIds = employees.items.map((e) => e.id)
+  const employeeById = new Map(employees.items.map((row) => [row.id, row]))
+  for (const approval of run.inactiveExceptionApprovals ?? []) {
+    if (employeeById.has(approval.employeeId)) continue
+    const extra = await findEmployeeById(approval.employeeId)
+    if (extra && extra.organizationId === run.organizationId) employeeById.set(extra.id, extra)
+  }
+  const payrollEmployees = [...employeeById.values()]
+  const employeeIds = payrollEmployees.map((e) => e.id)
   const [bonuses, deductions, adjustments, overtime, advances, financeInputs] = await Promise.all([
     listApprovedBonusesForPeriod(run.organizationId, period.id, employeeIds),
     listApprovedDeductionsForPeriod(run.organizationId, period.id, employeeIds),
     listApprovedAdjustmentsForPeriod(run.organizationId, period.id, employeeIds),
-    listApprovedOvertimeForPeriod(run.organizationId, period.id, employeeIds),
+    listApprovedOvertimeForPeriod(
+      run.organizationId,
+      period.id,
+      employeeIds,
+      period.startDate,
+      period.endDate,
+    ),
     listActiveAdvancesForEmployees(run.organizationId, employeeIds),
     loadPayrollFinanceInputs(run.organizationId, period.id, employeeIds),
   ])
+  const formula = await findPayrollFormula(run.organizationId)
+  if (!formula || formula.status !== PAYROLL_FORMULA_STATUSES.APPROVED) {
+    throw conflict('Approve payroll formulas with HR, legal, and finance before calculating.')
+  }
+  const leave = await listLeaveRequests({
+    organizationId: run.organizationId,
+    status: LEAVE_REQUEST_STATUSES.APPROVED,
+    fromDate: period.startDate.toISOString().slice(0, 10),
+    toDate: period.endDate.toISOString().slice(0, 10),
+    skip: 0,
+    limit: 5000,
+  })
+  const unpaidDaysByEmployee = new Map<string, string>()
+  for (const request of leave.items) {
+    const leaveType = await findLeaveTypeById(request.leaveTypeId)
+    if (!leaveType || leaveType.paid) continue
+    const current = unpaidDaysByEmployee.get(request.employeeId) ?? '0.00'
+    unpaidDaysByEmployee.set(
+      request.employeeId,
+      addMoney(current, request.daysRequested.includes('.') ? request.daysRequested : `${request.daysRequested}.00`),
+    )
+  }
+  const absences = await listAttendance({
+    organizationId: run.organizationId,
+    fromDate: period.startDate.toISOString().slice(0, 10),
+    toDate: period.endDate.toISOString().slice(0, 10),
+    skip: 0,
+    limit: 5000,
+  })
+  const employeeIdSet = new Set(employeeIds)
+  for (const row of absences.items) {
+    if (!employeeIdSet.has(row.employeeId)) continue
+    const extra =
+      row.status === ATTENDANCE_STATUSES.ABSENT
+        ? '1.00'
+        : row.status === ATTENDANCE_STATUSES.HALF_DAY
+          ? '0.50'
+          : null
+    if (!extra) continue
+    const current = unpaidDaysByEmployee.get(row.employeeId) ?? '0.00'
+    unpaidDaysByEmployee.set(row.employeeId, addMoney(current, extra))
+  }
 
   const asOf = period.endDate
   let grossTotal = '0.00'
@@ -225,7 +304,7 @@ export async function calculatePayrollRun(
   let employerCostTotal = '0.00'
   let exceptionCount = 0
 
-  for (const employee of employees.items) {
+  for (const employee of payrollEmployees) {
     const settlement = await findOpenSettlementForEmployee(run.organizationId, employee.id)
     if (settlement && (settlement.status === 'POSTED' || settlement.status === 'PAID')) {
       continue
@@ -245,7 +324,17 @@ export async function calculatePayrollRun(
       deductions: deductions.filter((d) => d.employeeId === employee.id),
       adjustments: adjustments.filter((a) => a.employeeId === employee.id),
       overtime: overtime.filter((o) => o.employeeId === employee.id),
-      advances: advances.filter((a) => a.employeeId === employee.id),
+      advances: advances.filter(
+        (a) =>
+          a.employeeId === employee.id &&
+          (a.kind === ADVANCE_KINDS.SALARY_ADVANCE || a.kind === ADVANCE_KINDS.LOAN),
+      ),
+      unpaidLeaveDays: unpaidDaysByEmployee.get(employee.id),
+      unpaidLeaveDivisor: formula.unpaidLeaveDivisor,
+      dailyRateBasis: formula.dailyRateBasis,
+      inactiveExceptionApproved: (run.inactiveExceptionApprovals ?? []).some(
+        (row) => row.employeeId === employee.id,
+      ),
       commissions: financeInputs.commissions.filter((row) => row.employeeId === employee.id),
       recoveries: financeInputs.recoveries.filter((row) => row.employeeId === employee.id),
       encashments: financeInputs.encashments.filter((row) => row.employeeId === employee.id),
@@ -291,7 +380,7 @@ export async function calculatePayrollRun(
 
   const updated = await transitionPayrollRun(run.id, PAYROLL_RUN_STATUSES.PROCESSING, {
     status: PAYROLL_RUN_STATUSES.CALCULATED,
-    employeeCount: employees.items.length,
+    employeeCount: payrollEmployees.length,
     exceptionCount,
     grossTotal,
     reimbursementTotal,
@@ -321,7 +410,7 @@ export async function calculatePayrollRun(
     actorUserId: ctx.userId,
     organizationId: run.organizationId,
     metadata: {
-      employeeCount: employees.items.length,
+      employeeCount: payrollEmployees.length,
       exceptionCount,
       recalculation: isRecalc,
     },
@@ -345,9 +434,26 @@ export async function reviewPayrollRun(ctx: AccessContext, id: string) {
   const run = await loadAccessibleRun(ctx, id)
   const calculations = await listCalculationsForRun(run.id)
   const sensitive = hasPermission(ctx, PERMISSIONS.PAYROLL_SENSITIVE_VIEW)
+  const period = await findPayrollPeriodById(run.payrollPeriodId)
+  const previousPeriod = period
+    ? await findPreviousPayrollPeriod(run.organizationId, run.legalEntityId, period.startDate)
+    : null
+  const previousRun = previousPeriod
+    ? await findLatestRunForPeriod(run.organizationId, previousPeriod.id)
+    : null
+  const previousCalcs = previousRun ? await listCalculationsForRun(previousRun.id) : []
+  const previousByEmployee = new Map(previousCalcs.map((row) => [row.employeeId, row]))
   return {
     run: mapRun(run, sensitive),
-    calculations: calculations.map((c) => mapCalculation(c, sensitive)),
+    calculations: calculations.map((c) => {
+      const mapped = mapCalculation(c, sensitive)
+      const previous = previousByEmployee.get(c.employeeId)
+      return {
+        ...mapped,
+        previousNetPay: sensitive ? previous?.netPay ?? null : undefined,
+        previousGrossPay: sensitive ? previous?.grossPay ?? null : undefined,
+      }
+    }),
     exceptions: calculations.filter((c) => c.hasExceptions).map((c) => mapCalculation(c, false)),
   }
 }
@@ -359,7 +465,7 @@ export async function submitPayrollRun(ctx: AccessContext, id: string, meta: Req
     throw conflict('Resolve calculation exceptions before submitting for approval.')
   }
   const updated = await transitionPayrollRun(run.id, PAYROLL_RUN_STATUSES.CALCULATED, {
-    status: PAYROLL_RUN_STATUSES.PENDING_APPROVAL,
+    status: PAYROLL_RUN_STATUSES.HR_REVIEW,
     submittedAt: new Date(),
     submittedBy: ctx.userId,
     updatedBy: ctx.userId,
@@ -367,7 +473,7 @@ export async function submitPayrollRun(ctx: AccessContext, id: string, meta: Req
   if (!updated) throw conflict('Payroll run cannot be submitted in its current status.')
 
   await updatePayrollPeriod(run.payrollPeriodId, {
-    status: PAYROLL_PERIOD_STATUSES.PENDING_APPROVAL,
+    status: PAYROLL_PERIOD_STATUSES.HR_REVIEW,
     updatedBy: ctx.userId,
   })
 
@@ -411,6 +517,45 @@ function canBypassPayrollSeparationOfDuties(ctx: AccessContext): boolean {
   )
 }
 
+export async function hrReviewPayrollRun(ctx: AccessContext, id: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.PAYROLL_APPROVE)
+  const run = await loadAccessibleRun(ctx, id)
+  const from: Array<(typeof PAYROLL_RUN_STATUSES)[keyof typeof PAYROLL_RUN_STATUSES]> = [
+    PAYROLL_RUN_STATUSES.HR_REVIEW,
+    PAYROLL_RUN_STATUSES.PENDING_APPROVAL,
+  ]
+  if (!from.includes(run.status as (typeof from)[number])) {
+    throw conflict('Payroll run is not waiting for HR review.')
+  }
+  const updated = await transitionPayrollRun(run.id, from, {
+    status: PAYROLL_RUN_STATUSES.FINANCE_APPROVAL,
+    hrReviewedAt: new Date(),
+    hrReviewedBy: ctx.userId,
+    updatedBy: ctx.userId,
+  })
+  if (!updated) throw conflict('Payroll run cannot complete HR review in its current status.')
+  await updatePayrollPeriod(run.payrollPeriodId, {
+    status: PAYROLL_PERIOD_STATUSES.FINANCE_APPROVAL,
+    updatedBy: ctx.userId,
+  })
+  await insertPayrollApproval({
+    organizationId: run.organizationId,
+    payrollRunId: run.id,
+    action: 'HR_REVIEW',
+    actorUserId: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.PAYROLL_RUN_APPROVED,
+    entityType: AUDIT_ENTITY_TYPES.PAYROLL_RUN,
+    entityId: run.id,
+    actorUserId: ctx.userId,
+    organizationId: run.organizationId,
+    metadata: { stage: 'hr_review' },
+    meta,
+  })
+  return mapRun(updated, hasPermission(ctx, PERMISSIONS.PAYROLL_SENSITIVE_VIEW))
+}
+
 export async function approvePayrollRun(ctx: AccessContext, id: string, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.PAYROLL_APPROVE)
   const run = await loadAccessibleRun(ctx, id)
@@ -428,22 +573,29 @@ export async function approvePayrollRun(ctx: AccessContext, id: string, meta: Re
   const period = await findPayrollPeriodById(run.payrollPeriodId)
   if (!period) throw notFound('Payroll period was not found.')
 
-  const alreadyApproved = run.status === PAYROLL_RUN_STATUSES.APPROVED
+  const alreadyApproved =
+    run.status === PAYROLL_RUN_STATUSES.APPROVED || run.status === PAYROLL_RUN_STATUSES.POSTED
   if (!alreadyApproved) {
-    if (run.status !== PAYROLL_RUN_STATUSES.PENDING_APPROVAL) {
+    const financeReady = [
+      PAYROLL_RUN_STATUSES.FINANCE_APPROVAL,
+      PAYROLL_RUN_STATUSES.PENDING_APPROVAL,
+    ]
+    if (!financeReady.includes(run.status as (typeof financeReady)[number])) {
       throw conflict('Payroll run cannot be approved in its current status.')
     }
-    const updated = await transitionPayrollRun(run.id, PAYROLL_RUN_STATUSES.PENDING_APPROVAL, {
-      status: PAYROLL_RUN_STATUSES.APPROVED,
+    const updated = await transitionPayrollRun(run.id, financeReady, {
+      status: PAYROLL_RUN_STATUSES.POSTED,
       approvedAt: new Date(),
       approvedBy: ctx.userId,
+      financeApprovedAt: new Date(),
+      financeApprovedBy: ctx.userId,
       updatedBy: ctx.userId,
     })
     if (!updated) throw conflict('Payroll run cannot be approved in its current status.')
     await insertPayrollApproval({
       organizationId: run.organizationId,
       payrollRunId: run.id,
-      action: 'APPROVE',
+      action: 'FINANCE_APPROVE',
       actorUserId: ctx.userId,
     })
   }
@@ -559,7 +711,7 @@ export async function approvePayrollRun(ctx: AccessContext, id: string, meta: Re
   }
 
   await updatePayrollPeriod(period.id, {
-    status: PAYROLL_PERIOD_STATUSES.APPROVED,
+    status: PAYROLL_PERIOD_STATUSES.POSTED,
     updatedBy: ctx.userId,
   })
 
@@ -600,8 +752,7 @@ export async function cancelPayrollRun(ctx: AccessContext, id: string, meta: Req
   assertPermission(ctx, PERMISSIONS.PAYROLL_CANCEL)
   const run = await loadAccessibleRun(ctx, id)
   if (
-    run.status === PAYROLL_RUN_STATUSES.PAID ||
-    run.status === PAYROLL_RUN_STATUSES.APPROVED
+    CLOSED_PAYROLL_STATUSES.includes(run.status as (typeof CLOSED_PAYROLL_STATUSES)[number])
   ) {
     throw conflict('Approved or paid payroll runs cannot be cancelled. Use controlled corrections.')
   }
@@ -612,6 +763,8 @@ export async function cancelPayrollRun(ctx: AccessContext, id: string, meta: Req
       PAYROLL_RUN_STATUSES.PROCESSING,
       PAYROLL_RUN_STATUSES.CALCULATED,
       PAYROLL_RUN_STATUSES.PENDING_APPROVAL,
+      PAYROLL_RUN_STATUSES.HR_REVIEW,
+      PAYROLL_RUN_STATUSES.FINANCE_APPROVAL,
     ],
     {
       status: PAYROLL_RUN_STATUSES.CANCELLED,
@@ -647,8 +800,11 @@ export async function payPayrollRun(
 ) {
   assertPermission(ctx, PERMISSIONS.PAYROLL_PAY)
   const run = await loadAccessibleRun(ctx, id)
-  if (run.status !== PAYROLL_RUN_STATUSES.APPROVED && run.status !== PAYROLL_RUN_STATUSES.PAID) {
-    throw conflict('Only approved payroll runs can be paid.')
+  if (
+    run.status !== PAYROLL_RUN_STATUSES.PAYMENT_PREPARED &&
+    run.status !== PAYROLL_RUN_STATUSES.PAID
+  ) {
+    throw conflict('Prepare the payroll payment file before marking the run paid.')
   }
 
   const period = await findPayrollPeriodById(run.payrollPeriodId)
@@ -729,7 +885,7 @@ export async function payPayrollRun(
     const calculation = calculations.find((row) => row.employeeId === payment.employeeId)
     if (!calculation) continue
     for (const deduction of calculation.deductions) {
-      if (deduction.source === 'advance' && deduction.sourceId) {
+      if ((deduction.source === 'advance' || deduction.source === 'loan') && deduction.sourceId) {
         const updatedAdvance = await applyAdvancePayrollRepayment(
           deduction.sourceId,
           deduction.amount,
@@ -764,47 +920,47 @@ export async function payPayrollRun(
   }
   const allPaid = payments.every((p) => p.status === PAYROLL_PAYMENT_STATUSES.PAID)
 
-  if (allPaid && run.status === PAYROLL_RUN_STATUSES.APPROVED) {
+  if (allPaid && run.status === PAYROLL_RUN_STATUSES.PAYMENT_PREPARED) {
     const branchId = run.branchId ?? payments[0]?.branchId
-    if (branchId) {
-      try {
-        const journal = await postPayrollPaymentClearing(
-          ctx,
-          {
-            organizationId: run.organizationId,
-            legalEntityId: run.legalEntityId,
-            branchId,
-            payrollRunId: run.id,
-            accountingDate: new Date(),
-            netTotal: run.netTotal,
-            currency: run.currency,
-            description: `Payroll payment ${run.runNumber}`,
-            useBank: paymentMethod !== PAYROLL_PAYMENT_METHODS.CASH,
-          },
-          meta,
-        )
-        await updatePayrollRun(run.id, {
-          paymentJournalId: journal.id,
-          updatedBy: ctx.userId,
-        })
-      } catch (error) {
-        await recordAuditEvent({
-          action: AUDIT_ACTIONS.PAYROLL_PAYMENT_FAILED,
-          entityType: AUDIT_ENTITY_TYPES.PAYROLL_RUN,
-          entityId: run.id,
-          actorUserId: ctx.userId,
+    if (!branchId) throw invalidField('branchId', 'Branch is required for payroll payment posting.')
+    try {
+      const journal = await postPayrollPaymentClearing(
+        ctx,
+        {
           organizationId: run.organizationId,
-          metadata: {
-            accountingPostFailed: true,
-            error: error instanceof Error ? error.message : 'accounting_error',
-          },
-          meta,
-        })
-      }
+          legalEntityId: run.legalEntityId,
+          branchId,
+          payrollRunId: run.id,
+          accountingDate: new Date(),
+          netTotal: run.netTotal,
+          currency: run.currency,
+          description: `Payroll payment ${run.runNumber}`,
+          useBank: paymentMethod !== PAYROLL_PAYMENT_METHODS.CASH,
+        },
+        meta,
+      )
+      await updatePayrollRun(run.id, {
+        paymentJournalId: journal.id,
+        updatedBy: ctx.userId,
+      })
+    } catch (error) {
+      await recordAuditEvent({
+        action: AUDIT_ACTIONS.PAYROLL_PAYMENT_FAILED,
+        entityType: AUDIT_ENTITY_TYPES.PAYROLL_RUN,
+        entityId: run.id,
+        actorUserId: ctx.userId,
+        organizationId: run.organizationId,
+        metadata: {
+          accountingPostFailed: true,
+          error: error instanceof Error ? error.message : 'accounting_error',
+        },
+        meta,
+      })
+      throw error
     }
 
     await lockPayslipsForRun(run.id)
-    await transitionPayrollRun(run.id, PAYROLL_RUN_STATUSES.APPROVED, {
+    await transitionPayrollRun(run.id, PAYROLL_RUN_STATUSES.PAYMENT_PREPARED, {
       status: PAYROLL_RUN_STATUSES.PAID,
       paidAt: new Date(),
       paidBy: ctx.userId,
@@ -821,6 +977,165 @@ export async function payPayrollRun(
     run: mapRun(refreshed!, hasPermission(ctx, PERMISSIONS.PAYROLL_SENSITIVE_VIEW)),
     payments: payments.map(mapPayment),
   }
+}
+
+function payrollBankFile(calculations: Array<{ employeeNumber: string; netPay: string; currency: string }>) {
+  return calculations
+    .map((row) => `${row.employeeNumber},${row.netPay},${row.currency}`)
+    .sort()
+    .join('\n')
+}
+
+export async function preparePayrollPayment(
+  ctx: AccessContext,
+  id: string,
+  body: Record<string, unknown>,
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.PAYROLL_PAY)
+  const run = await loadAccessibleRun(ctx, id)
+  const ready = [PAYROLL_RUN_STATUSES.POSTED, PAYROLL_RUN_STATUSES.APPROVED]
+  if (!ready.includes(run.status as (typeof ready)[number]) && run.status !== PAYROLL_RUN_STATUSES.PAYMENT_PREPARED) {
+    throw conflict('Only posted payroll runs can prepare payment.')
+  }
+  const calculations = (await listCalculationsForRun(run.id)).filter((c) => !c.hasExceptions)
+  const file = payrollBankFile(calculations)
+  const bankFileHash = createHash('sha256').update(file).digest('hex')
+  const duplicate = await findRunByBankFileHash(run.organizationId, bankFileHash)
+  if (duplicate && duplicate.id !== run.id) {
+    throw conflict('A duplicate payroll bank payment file already exists.')
+  }
+  const period = await findPayrollPeriodById(run.payrollPeriodId)
+  if (!period) throw notFound('Payroll period was not found.')
+  const paymentMethod = String(body.paymentMethod ?? PAYROLL_PAYMENT_METHODS.BANK_TRANSFER).toUpperCase()
+  for (const calc of calculations) {
+    const idempotencyKey = `payroll-pay:${run.id}:${calc.employeeId}`
+    const existing = await findPaymentByIdempotency(run.organizationId, idempotencyKey)
+    if (existing) continue
+    await insertPayrollPayment({
+      organizationId: run.organizationId,
+      legalEntityId: calc.legalEntityId,
+      branchId: calc.branchId,
+      payrollRunId: run.id,
+      payrollPeriodId: period.id,
+      employeeId: calc.employeeId,
+      amount: calc.netPay,
+      currency: calc.currency,
+      paymentMethod,
+      status: PAYROLL_PAYMENT_STATUSES.PENDING,
+      idempotencyKey,
+      provider: 'internal',
+      createdBy: ctx.userId,
+    })
+  }
+  const updated = await transitionPayrollRun(
+    run.id,
+    [...ready, PAYROLL_RUN_STATUSES.PAYMENT_PREPARED],
+    {
+      status: PAYROLL_RUN_STATUSES.PAYMENT_PREPARED,
+      bankFileHash,
+      bankFileGeneratedAt: new Date(),
+      updatedBy: ctx.userId,
+    },
+  )
+  if (!updated) throw conflict('Payroll payment could not be prepared.')
+  await updatePayrollPeriod(period.id, {
+    status: PAYROLL_PERIOD_STATUSES.PAYMENT_PREPARED,
+    updatedBy: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.PAYROLL_PAYMENT_CREATED,
+    entityType: AUDIT_ENTITY_TYPES.PAYROLL_RUN,
+    entityId: run.id,
+    actorUserId: ctx.userId,
+    organizationId: run.organizationId,
+    metadata: { bankFileHash },
+    meta,
+  })
+  return { run: mapRun(updated, hasPermission(ctx, PERMISSIONS.PAYROLL_SENSITIVE_VIEW)), bankFile: file }
+}
+
+export async function reconcilePayrollRun(
+  ctx: AccessContext,
+  id: string,
+  body: Record<string, unknown>,
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.PAYROLL_PAY)
+  const run = await loadAccessibleRun(ctx, id)
+  if (run.status !== PAYROLL_RUN_STATUSES.PAID && run.status !== PAYROLL_RUN_STATUSES.RECONCILED) {
+    throw conflict('Only a paid payroll run can be reconciled.')
+  }
+  const reference = String(body.reconciliationReference ?? '').trim()
+  if (!reference) throw invalidField('reconciliationReference', 'A bank reconciliation reference is required.')
+  const payments = await listPaymentsForRun(run.id)
+  for (const payment of payments) {
+    await transitionPayment(payment.id, [PAYROLL_PAYMENT_STATUSES.PAID], {
+      reconciliationReference: reference,
+      updatedBy: ctx.userId,
+    })
+  }
+  const updated = await transitionPayrollRun(run.id, PAYROLL_RUN_STATUSES.PAID, {
+    status: PAYROLL_RUN_STATUSES.RECONCILED,
+    reconciledAt: new Date(),
+    reconciledBy: ctx.userId,
+    updatedBy: ctx.userId,
+  })
+  await updatePayrollPeriod(run.payrollPeriodId, {
+    status: PAYROLL_PERIOD_STATUSES.RECONCILED,
+    updatedBy: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.PAYROLL_PAYMENT_COMPLETED,
+    entityType: AUDIT_ENTITY_TYPES.PAYROLL_RUN,
+    entityId: run.id,
+    actorUserId: ctx.userId,
+    organizationId: run.organizationId,
+    metadata: { reconciliationReference: reference },
+    meta,
+  })
+  return mapRun(updated ?? run, hasPermission(ctx, PERMISSIONS.PAYROLL_SENSITIVE_VIEW))
+}
+
+export async function approveInactivePayrollException(
+  ctx: AccessContext,
+  id: string,
+  body: Record<string, unknown>,
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.PAYROLL_APPROVE)
+  const run = await loadAccessibleRun(ctx, id)
+  if (
+    ![
+      PAYROLL_RUN_STATUSES.OPEN,
+      PAYROLL_RUN_STATUSES.CALCULATED,
+      PAYROLL_RUN_STATUSES.PROCESSING,
+    ].includes(run.status as never)
+  ) {
+    throw conflict('Inactive payment exceptions can only be approved before HR review.')
+  }
+  const employeeId = String(body.employeeId ?? '')
+  const reason = String(body.reason ?? '').trim()
+  if (!employeeId) throw invalidField('employeeId', 'Employee is required.')
+  if (!reason) throw invalidField('reason', 'An exception reason is required.')
+  const approvals = [
+    ...(run.inactiveExceptionApprovals ?? []).filter((row) => row.employeeId !== employeeId),
+    { employeeId, reason, approvedBy: ctx.userId, approvedAt: new Date() },
+  ]
+  const updated = await updatePayrollRun(run.id, {
+    inactiveExceptionApprovals: approvals,
+    updatedBy: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.PAYROLL_RUN_RECALCULATED,
+    entityType: AUDIT_ENTITY_TYPES.PAYROLL_RUN,
+    entityId: run.id,
+    actorUserId: ctx.userId,
+    organizationId: run.organizationId,
+    metadata: { inactiveException: employeeId, reason },
+    meta,
+  })
+  return mapRun(updated ?? run, hasPermission(ctx, PERMISSIONS.PAYROLL_SENSITIVE_VIEW))
 }
 
 export async function listPayslipsForRunService(ctx: AccessContext, runId: string) {

@@ -47,6 +47,8 @@ import {
   getVehicle,
   getVehicleRegisterStats,
   listVehicleDirectory,
+  correctVehicleMileage,
+  getVehicleMileageHistory,
   listVehicleMakes,
   listVehicleStatusHistory,
   listVehicleTypes,
@@ -72,6 +74,7 @@ import type {
   ListVehicleDocumentsQuery,
   ListVehicleRatesQuery,
   ListVehiclesQuery,
+  MileageCorrectionBody,
   TransferBody,
   UpdateVehicleBody,
   UploadVehiclePhotoBody,
@@ -168,6 +171,18 @@ export const changeVehicleStatusHandler = asyncHandler(async (req, res) => {
     getValidated<ValidatedRequest<ChangeVehicleStatusBody, unknown, VehicleIdParams>>(req)
   const vehicle = await changeVehicleStatus(requireAccess(req), params.id, body, getRequestMeta(req))
   sendSuccess(res, 'Vehicle status updated successfully.', vehicle)
+})
+
+export const correctVehicleMileageHandler = asyncHandler(async (req, res) => {
+  const { body, params } =
+    getValidated<ValidatedRequest<MileageCorrectionBody, unknown, VehicleIdParams>>(req)
+  const vehicle = await correctVehicleMileage(requireAccess(req), params.id, body, getRequestMeta(req))
+  sendSuccess(res, 'Vehicle mileage corrected successfully.', vehicle)
+})
+
+export const listVehicleMileageHistoryHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, VehicleIdParams>>(req)
+  sendSuccess(res, 'Vehicle mileage history retrieved successfully.', await getVehicleMileageHistory(requireAccess(req), params.id))
 })
 
 export const listVehicleStatusHistoryHandler = asyncHandler(async (req, res) => {

@@ -1,4 +1,5 @@
 import {
+  CLOSED_PAYROLL_STATUSES,
   DEFAULT_PAYROLL_CURRENCY,
   PAYROLL_FREQUENCIES,
   PAYROLL_PERIOD_STATUSES,
@@ -136,11 +137,8 @@ export async function updatePayrollPeriodService(
   if (!period) throw notFound('Payroll period was not found.')
   await requirePayrollOrganization(ctx, period.organizationId)
 
-  if (
-    period.status === PAYROLL_PERIOD_STATUSES.PAID ||
-    period.status === PAYROLL_PERIOD_STATUSES.APPROVED
-  ) {
-    throw conflict('Approved or paid payroll periods are immutable.')
+  if (CLOSED_PAYROLL_STATUSES.includes(period.status as (typeof CLOSED_PAYROLL_STATUSES)[number])) {
+    throw conflict('Closed payroll periods are immutable.')
   }
   if (period.status === PAYROLL_PERIOD_STATUSES.CANCELLED) {
     throw conflict('Cancelled payroll periods cannot be edited.')
@@ -201,11 +199,8 @@ export async function cancelPayrollPeriodService(
   const period = await findPayrollPeriodById(id)
   if (!period) throw notFound('Payroll period was not found.')
   await requirePayrollOrganization(ctx, period.organizationId)
-  if (
-    period.status === PAYROLL_PERIOD_STATUSES.PAID ||
-    period.status === PAYROLL_PERIOD_STATUSES.APPROVED
-  ) {
-    throw conflict('Approved or paid periods cannot be cancelled directly.')
+  if (CLOSED_PAYROLL_STATUSES.includes(period.status as (typeof CLOSED_PAYROLL_STATUSES)[number])) {
+    throw conflict('Closed payroll periods cannot be cancelled directly.')
   }
   const updated = await updatePayrollPeriod(id, {
     status: PAYROLL_PERIOD_STATUSES.CANCELLED,

@@ -11,8 +11,11 @@ import {
   listAuditHandler,
   listFactorsHandler,
   listIncidentsHandler,
+  listIntegrationFailuresHandler,
   listModulesHandler,
   listOutboxHandler,
+  reconcileLedgerLinksHandler,
+  retryIntegrationFailureHandler,
   listSessionsHandler,
   listTenantsHandler,
   resolveIncidentHandler,
@@ -62,6 +65,24 @@ platformRouter.post(
   completeOutboxHandler,
 )
 platformRouter.get('/modules', requirePermission(PERMISSIONS.PLATFORM_VIEW), listModulesHandler)
+platformRouter.get(
+  '/integrations/failures',
+  requirePermission(PERMISSIONS.PLATFORM_VIEW),
+  validate({ query: listOutboxQuerySchema }),
+  listIntegrationFailuresHandler,
+)
+platformRouter.post(
+  '/integrations/failures/:id/retry',
+  requirePermission(PERMISSIONS.PLATFORM_MANAGE),
+  validate({ params: idParamsSchema }),
+  retryIntegrationFailureHandler,
+)
+platformRouter.get(
+  '/integrations/reconciliation',
+  requirePermission(PERMISSIONS.PLATFORM_VIEW),
+  validate({ query: listOutboxQuerySchema }),
+  reconcileLedgerLinksHandler,
+)
 
 /** D012 — tenant registry (platform operators) */
 platformRouter.get(

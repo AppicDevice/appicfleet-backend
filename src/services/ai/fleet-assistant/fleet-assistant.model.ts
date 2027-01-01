@@ -30,6 +30,8 @@ export const FLEET_ASSISTANT_WRITE_TOOLS = [
   'update_vehicle',
   'create_booking',
   'update_booking',
+  'confirm_booking',
+  'cancel_booking',
   'create_contract',
   'create_employee',
   'update_employee',

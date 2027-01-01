@@ -85,7 +85,11 @@ export type BankStatementLineRecord = {
   description: string
   amount: string
   reference?: string
+  counterparty?: string
+  bankTransactionId?: string
   matchStatus: BankLineMatchStatus
+  ignoreReason?: string
+  unmatchedBucket?: string
   sortOrder: number
 }
 
@@ -177,7 +181,11 @@ function toLine(doc: LeanDoc): BankStatementLineRecord {
     description: String(doc.description),
     amount: String(doc.amount),
     reference: doc.reference ? String(doc.reference) : undefined,
+    counterparty: doc.counterparty ? String(doc.counterparty) : undefined,
+    bankTransactionId: doc.bankTransactionId ? String(doc.bankTransactionId) : undefined,
     matchStatus: String(doc.matchStatus) as BankLineMatchStatus,
+    ignoreReason: doc.ignoreReason ? String(doc.ignoreReason) : undefined,
+    unmatchedBucket: doc.unmatchedBucket ? String(doc.unmatchedBucket) : undefined,
     sortOrder: Number(doc.sortOrder ?? 0),
   }
 }
@@ -227,6 +235,27 @@ export async function findBankAccountById(id: string) {
   if (!objectId) return null
   const doc = await BankAccount.findById(objectId).lean()
   return doc ? toAccount(doc as LeanDoc) : null
+}
+
+export async function findBankAccountByNumber(organizationId: string, accountNumber: string) {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return null
+  const doc = await BankAccount.findOne({ organizationId: orgId, accountNumber }).lean()
+  return doc ? toAccount(doc as LeanDoc) : null
+}
+
+export async function listActiveBankAccountsForLegalEntity(organizationId: string, legalEntityId: string) {
+  const orgId = toObjectId(organizationId)
+  const leId = toObjectId(legalEntityId)
+  if (!orgId || !leId) return []
+  const items = await BankAccount.find({
+    organizationId: orgId,
+    legalEntityId: leId,
+    status: BANK_ACCOUNT_STATUSES.ACTIVE,
+  })
+    .sort({ createdAt: 1 })
+    .lean()
+  return items.map((doc) => toAccount(doc as LeanDoc))
 }
 
 export async function listBankAccounts(input: {
@@ -387,7 +416,14 @@ export async function insertBankStatement(input: {
   currency: string
   externalReference?: string
   createdBy: string
-  lines: Array<{ lineDate: Date; description: string; amount: string; reference?: string }>
+  lines: Array<{
+    lineDate: Date
+    description: string
+    amount: string
+    reference?: string
+    counterparty?: string
+    bankTransactionId?: string
+  }>
 }) {
   try {
     const statement = await BankStatement.create({
@@ -417,6 +453,8 @@ export async function insertBankStatement(input: {
           description: line.description,
           amount: line.amount,
           reference: line.reference,
+          counterparty: line.counterparty,
+          bankTransactionId: line.bankTransactionId,
           matchStatus: BANK_LINE_MATCH_STATUSES.UNMATCHED,
           sortOrder: index,
         })),
@@ -447,13 +485,17 @@ export async function setStatementLineMatch(
   matchStatus: BankLineMatchStatus,
   statementId: string,
   matchedDelta: number,
+  extra?: { ignoreReason?: string; unmatchedBucket?: string | null },
 ) {
   const lineObjectId = toObjectId(lineId)
   const statementObjectId = toObjectId(statementId)
   if (!lineObjectId || !statementObjectId) return null
+  const $set: Record<string, unknown> = { matchStatus }
+  if (extra?.ignoreReason !== undefined) $set.ignoreReason = extra.ignoreReason
+  if (extra?.unmatchedBucket !== undefined) $set.unmatchedBucket = extra.unmatchedBucket
   const line = await BankStatementLine.findByIdAndUpdate(
     lineObjectId,
-    { $set: { matchStatus } },
+    { $set },
     { returnDocument: 'after' },
   ).lean()
   if (!line) return null

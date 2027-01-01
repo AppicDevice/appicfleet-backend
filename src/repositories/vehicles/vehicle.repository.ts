@@ -39,6 +39,7 @@ export type VehicleRecord = {
   seatingCapacity: number
   engineNumber?: string
   mileageKm: number
+  fuelPercent?: number
   purchasedOn?: Date
   salikTagNumber?: string
   mulkiyaNumber?: string
@@ -82,6 +83,7 @@ type PersistableVehicle = {
   seatingCapacity: number
   engineNumber?: string | null
   mileageKm: number
+  fuelPercent?: number | null
   purchasedOn?: Date | null
   salikTagNumber?: string | null
   mulkiyaNumber?: string | null
@@ -179,6 +181,7 @@ function toRecord(doc: PersistableVehicle): VehicleRecord {
     seatingCapacity: doc.seatingCapacity,
     engineNumber: doc.engineNumber ?? undefined,
     mileageKm: doc.mileageKm,
+    fuelPercent: doc.fuelPercent ?? undefined,
     purchasedOn: doc.purchasedOn ?? undefined,
     salikTagNumber: doc.salikTagNumber ?? undefined,
     mulkiyaNumber: doc.mulkiyaNumber ?? undefined,
@@ -412,6 +415,7 @@ export type NewVehicle = {
   seatingCapacity: number
   engineNumber?: string
   mileageKm: number
+  fuelPercent?: number
   purchasedOn?: Date
   salikTagNumber?: string
   mulkiyaNumber?: string
@@ -458,6 +462,7 @@ export type VehicleUpdate = {
   seatingCapacity?: number
   engineNumber?: string | null
   mileageKm?: number
+  fuelPercent?: number | null
   purchasedOn?: Date | null
   salikTagNumber?: string | null
   mulkiyaNumber?: string | null
@@ -521,6 +526,7 @@ export async function updateVehicle(
   id: string,
   organizationId: string,
   input: VehicleUpdate,
+  session?: ClientSession | null,
 ): Promise<VehicleRecord | null> {
   const objectId = toObjectId(id)
   const orgId = toObjectId(organizationId)
@@ -538,6 +544,7 @@ export async function updateVehicle(
       {
         new: true,
         runValidators: true,
+        session: session ?? undefined,
       },
     ).lean()
     return doc ? toRecord(doc) : null

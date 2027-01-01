@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   DEPOSIT_SORT_FIELDS,
   DOC_STATUSES,
+  INVOICE_KINDS,
   INVOICE_PAYMENT_STATUSES,
   INVOICE_SORT_FIELDS,
   PAYMENT_METHODS,
@@ -43,6 +44,7 @@ export const createInvoiceBodySchema = z
     notes: optionalText(2000),
     lines: z.array(lineSchema).optional(),
     chargeIds: z.array(objectIdSchema).optional(),
+    kind: enumInput(Object.values(INVOICE_KINDS)).optional(),
   })
   .superRefine((value, ctx) => {
     if ((!value.lines || value.lines.length === 0) && (!value.chargeIds || value.chargeIds.length === 0)) {
@@ -95,7 +97,8 @@ export const createPaymentBodySchema = z.object({
   externalReference: optionalText(120),
   provider: optionalText(64),
   notes: optionalText(2000),
-  idempotencyKey: z.string().trim().min(8).max(128).optional(),
+  idempotencyKey: z.string().trim().min(8).max(128),
+  treatAsCredit: z.boolean().optional(),
   allocations: z
     .array(
       z.object({
@@ -172,20 +175,16 @@ export const updateNoteBodySchema = z
     message: 'Provide at least one field',
   })
 
-export const createDebitNoteBodySchema = z
-  .object({
-    organizationId: objectIdSchema.optional(),
-    invoiceId: objectIdSchema.optional(),
-    customerId: objectIdSchema.optional(),
-    contractId: objectIdSchema.optional(),
-    documentDate: instantSchema,
-    reason: z.string().trim().min(3).max(500),
-    notes: optionalText(2000),
-    lines: z.array(lineSchema).min(1),
-  })
-  .refine((value) => Boolean(value.invoiceId || value.customerId), {
-    message: 'Provide invoiceId or customerId',
-  })
+export const createDebitNoteBodySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  invoiceId: objectIdSchema,
+  customerId: objectIdSchema.optional(),
+  contractId: objectIdSchema.optional(),
+  documentDate: instantSchema,
+  reason: z.string().trim().min(3).max(500),
+  notes: optionalText(2000),
+  lines: z.array(lineSchema).min(1),
+})
 
 export const listNotesQuerySchema = paginationQuerySchema.extend({
   organizationId: objectIdSchema.optional(),

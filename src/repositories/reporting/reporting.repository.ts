@@ -1127,6 +1127,7 @@ export async function listPaymentsReport(
       paymentDate: doc.paymentDate as Date,
       branchId: doc.branchId.toString(),
       legalEntityId: doc.legalEntityId.toString(),
+      journalId: doc.accountingJournalId ? doc.accountingJournalId.toString() : null,
     })),
   }
 }
@@ -1160,6 +1161,7 @@ export async function listReceivablesAging(scope: ScopeFilter, asOf = new Date()
       daysPastDue: Math.max(0, daysPastDue),
       agingBucket: bucket,
       branchId: doc.branchId.toString(),
+      journalId: doc.accountingJournalId ? doc.accountingJournalId.toString() : null,
     }
   })
 }
@@ -1241,6 +1243,9 @@ export async function listExpensesReport(
       expenseDate: doc.expenseDate as Date,
       branchId: doc.branchId.toString(),
       status: doc.paymentStatus ? String(doc.paymentStatus) : String(doc.status),
+      paidAmount: String(doc.paidAmount ?? '0.00'),
+      outstandingAmount: String(doc.outstandingAmount ?? '0.00'),
+      vehiclePlate: doc.vehiclePlate ? String(doc.vehiclePlate) : null,
     })),
   }
 }
@@ -1421,8 +1426,8 @@ export async function finesTollsMetrics(scope: ScopeFilter, from: Date, toExclus
   return {
     totalFines: fines,
     totalTolls: tolls,
-    recovered: reduce(all, ['RECOVERED']),
-    unrecovered: reduce(all, ['RECOVERY_PENDING', 'APPROVED', 'ASSIGNED']),
+    recovered: reduce(all, ['RECOVERED', 'FULLY_RECOVERED']),
+    unrecovered: reduce(all, ['RECOVERY_PENDING', 'APPROVED', 'ASSIGNED', 'CHARGED', 'INVOICED', 'PARTIALLY_RECOVERED']),
     disputed: reduce(all, ['DISPUTED']),
   }
 }
@@ -1535,8 +1540,82 @@ export async function profitabilityFoundation(
     }))
   }
 
-  // vehicle / vehicle_type — revenue via contract linkage; costs unavailable unless expense posted
-  return []
+  const vehicles = await Vehicle.find({
+    ...buildScopeMatch(scope),
+    deletedAt: null,
+  })
+    .select('_id plateNumber category')
+    .lean()
+  const expenseRows = await Expense.aggregate([
+    {
+      $match: {
+        ...buildScopeMatch(scope),
+        deletedAt: null,
+        status: 'POSTED',
+        vehicleId: { $ne: null },
+        expenseDate: { $gte: from, $lt: toExclusive },
+      },
+    },
+    { $group: { _id: '$vehicleId', costs: decimalSum('totalAmount') } },
+  ])
+  const costByVehicle = new Map(expenseRows.map((row) => [String(row._id), moneyFromAgg(row.costs)]))
+  const contracts = await Contract.find({
+    ...buildScopeMatch(scope),
+    deletedAt: null,
+    currentVehicleId: { $ne: null },
+  })
+    .select('_id currentVehicleId')
+    .lean()
+  const contractVehicle = new Map(contracts.map((row) => [String(row._id), String(row.currentVehicleId)]))
+  const invoices = await Invoice.find({
+    ...buildScopeMatch(scope),
+    status: DOC_STATUSES.POSTED,
+    documentDate: { $gte: from, $lt: toExclusive },
+    contractId: { $in: contracts.map((row) => row._id) },
+  })
+    .select('contractId totalAmount')
+    .lean()
+  const revenueByVehicle = new Map<string, string>()
+  for (const invoice of invoices) {
+    const vehicleId = contractVehicle.get(String(invoice.contractId))
+    if (!vehicleId) continue
+    revenueByVehicle.set(
+      vehicleId,
+      addMoney(revenueByVehicle.get(vehicleId) ?? '0.00', normalizeMoney(String(invoice.totalAmount ?? '0.00'))),
+    )
+  }
+  const rows = vehicles.map((vehicle) => {
+    const id = String(vehicle._id)
+    const revenue = revenueByVehicle.get(id) ?? '0.00'
+    const directCosts = costByVehicle.get(id) ?? '0.00'
+    return {
+      dimensionId: id,
+      label: String(vehicle.plateNumber ?? id),
+      revenue,
+      directCosts,
+      grossContribution: subtractMoney(revenue, directCosts, true),
+      costsAvailable: true,
+    }
+  })
+  if (dimension === 'vehicle') return rows.sort((a, b) => Number(b.revenue) - Number(a.revenue)).slice(0, 50)
+  const byType = new Map<string, { revenue: string; directCosts: string }>()
+  for (const vehicle of vehicles) {
+    const key = String(vehicle.category ?? 'unknown')
+    const current = byType.get(key) ?? { revenue: '0.00', directCosts: '0.00' }
+    const id = String(vehicle._id)
+    byType.set(key, {
+      revenue: addMoney(current.revenue, revenueByVehicle.get(id) ?? '0.00'),
+      directCosts: addMoney(current.directCosts, costByVehicle.get(id) ?? '0.00'),
+    })
+  }
+  return [...byType.entries()].map(([label, totals]) => ({
+    dimensionId: label,
+    label,
+    revenue: totals.revenue,
+    directCosts: totals.directCosts,
+    grossContribution: subtractMoney(totals.revenue, totals.directCosts, true),
+    costsAvailable: true,
+  }))
 }
 
 export async function countNewCustomers(scope: ScopeFilter, from: Date, toExclusive: Date) {

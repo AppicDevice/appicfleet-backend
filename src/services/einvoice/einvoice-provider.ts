@@ -40,7 +40,7 @@ export type InternalEInvoiceModel = {
 export type ProviderSubmitResult = {
   success: boolean
   providerReference?: string
-  status: 'SUBMITTED' | 'ACCEPTED' | 'REJECTED' | 'FAILED'
+  status: 'SUBMITTED' | 'ACCEPTED' | 'REJECTED' | 'FAILED' | 'DELIVERED' | 'REPORTING_ACKNOWLEDGED'
   responseCode?: string
   responseMessage?: string
   failureClass?: EInvoiceFailureClass
@@ -50,7 +50,7 @@ export type ProviderSubmitResult = {
 
 export type ProviderStatusResult = {
   providerReference: string
-  status: 'SUBMITTED' | 'ACCEPTED' | 'REJECTED' | 'FAILED'
+  status: 'SUBMITTED' | 'ACCEPTED' | 'REJECTED' | 'FAILED' | 'DELIVERED' | 'REPORTING_ACKNOWLEDGED'
   responseCode?: string
   responseMessage?: string
 }

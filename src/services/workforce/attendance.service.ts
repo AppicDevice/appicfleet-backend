@@ -4,16 +4,19 @@ import {
   ATTENDANCE_SOURCES,
   ATTENDANCE_STATUSES,
   CORRECTION_STATUSES,
+  OVERTIME_REQUEST_STATUSES,
 } from '../../constants/workforce.js'
 import {
   atomicClockIn,
   atomicClockOut,
   findAttendanceByEmployeeDate,
   findAttendanceById,
+  findAttendanceOvertimeByRecordId,
   findCorrectionById,
   findHolidayForDate,
   findApprovedLeaveCoveringDate,
   insertAttendance,
+  insertAttendanceOvertime,
   insertCorrection,
   insertException,
   listAttendance,
@@ -32,9 +35,10 @@ import {
   AUDIT_ENTITY_TYPES,
   recordAuditEvent,
 } from '../audit/audit.service.js'
-import { calculateAttendance } from './attendance-calculation.js'
-import { assertAttendancePeriodUnlocked } from '../hr-finance/hr-finance.service.js'
+import { calculateAttendance, minutesToHoursDecimal } from './attendance-calculation.js'
+import { assertWorkforceDateMutable } from './workforce-lock.js'
 import {
+  addCalendarDays,
   getZonedWeekday,
   resolveBusinessDate,
   scheduledWindowUtc,
@@ -100,6 +104,8 @@ async function ensureAttendanceShell(input: {
     businessDate,
   )
   if (existing) return existing
+
+  await assertWorkforceDateMutable(employee.organizationId, employee.legalEntityId, businessDate)
 
   const window = scheduledWindowUtc({
     businessDate,
@@ -201,6 +207,11 @@ export async function clockIn(
     organizationId: body.organizationId,
   })
 
+  await assertWorkforceDateMutable(record.organizationId, record.legalEntityId, record.businessDate)
+
+  if (record.clockOutAt) {
+    throw conflict('Attendance for this date is already closed with a clock-out.')
+  }
   if (record.clockInAt) {
     // Idempotent retry: same clock-in already applied.
     return record
@@ -304,6 +315,8 @@ export async function clockOut(
     organizationId: body.organizationId,
   })
 
+  await assertWorkforceDateMutable(record.organizationId, record.legalEntityId, record.businessDate)
+
   if (record.clockOutAt) return record
   if (!record.clockInAt) {
     await insertException({
@@ -346,7 +359,22 @@ export async function clockOut(
   }
 
   if (calc.overtimeDurationMinutes > 0) {
-    // Overtime hours are recorded separately for approval → payroll.
+    const existingOt = await findAttendanceOvertimeByRecordId(updated.organizationId, updated.id)
+    if (!existingOt) {
+      await insertAttendanceOvertime({
+        organizationId: updated.organizationId,
+        legalEntityId: updated.legalEntityId,
+        branchId: updated.branchId,
+        employeeId: updated.employeeId,
+        attendanceRecordId: updated.id,
+        workDate: updated.businessDate,
+        minutes: calc.overtimeDurationMinutes,
+        hours: minutesToHoursDecimal(calc.overtimeDurationMinutes),
+        reason: 'Auto-created from clock-out',
+        status: OVERTIME_REQUEST_STATUSES.PENDING_APPROVAL,
+        createdBy: ctx.userId,
+      })
+    }
   }
 
   await emitWorkforceNotificationIntent({
@@ -381,14 +409,133 @@ export async function getTodayAttendance(ctx: AccessContext, organizationId?: st
     }
   }
   const at = new Date()
+  try {
+    const record = await ensureAttendanceShell({
+      ctx,
+      employeeId: self.id,
+      at,
+      source: ATTENDANCE_SOURCES.SYSTEM,
+      organizationId,
+    })
+    return { ...record, personalAttendance: true }
+  } catch (error) {
+    const status = (error as { statusCode?: number }).statusCode
+    if (status !== 409) throw error
+    const ctxSched = await resolveEmployeeScheduleContext(self.organizationId, self.id, at)
+    const businessDate = resolveBusinessDate({
+      at,
+      timeZone: ctxSched.timezone,
+      startTime: ctxSched.startTime,
+      endTime: ctxSched.endTime,
+    })
+    const existing = await findAttendanceByEmployeeDate(self.organizationId, self.id, businessDate)
+    if (existing) return { ...existing, personalAttendance: true }
+    return {
+      personalAttendance: true,
+      employeeId: self.id,
+      status: null,
+      businessDate,
+      clockInAt: null,
+      clockOutAt: null,
+    }
+  }
+}
+
+export async function markAttendanceAbsent(
+  ctx: AccessContext,
+  body: {
+    organizationId?: string
+    employeeId: string
+    businessDate: string
+    notes?: string
+  },
+  meta?: RequestMeta,
+) {
+  if (!hasPermission(ctx, PERMISSIONS.ATTENDANCE_MANAGE)) {
+    throw forbiddenError('Attendance manage permission is required to mark absence.')
+  }
+  const employee = await loadAccessibleEmployee(ctx, body.employeeId, body.organizationId)
+  assertEmployeeActive(employee)
+  await assertWorkforceDateMutable(employee.organizationId, employee.legalEntityId, body.businessDate)
+
+  const at = new Date(`${body.businessDate}T12:00:00.000Z`)
   const record = await ensureAttendanceShell({
     ctx,
-    employeeId: self.id,
+    employeeId: employee.id,
     at,
-    source: ATTENDANCE_SOURCES.SYSTEM,
-    organizationId,
+    source: ATTENDANCE_SOURCES.ADMIN,
+    organizationId: body.organizationId,
   })
-  return { ...record, personalAttendance: true }
+  if (record.businessDate !== body.businessDate) {
+    const exact = await findAttendanceByEmployeeDate(
+      employee.organizationId,
+      employee.id,
+      body.businessDate,
+    )
+    if (!exact) {
+      throw conflict('Could not create attendance for the requested business date.')
+    }
+    if (exact.clockInAt || exact.clockOutAt) {
+      throw conflict('Cannot mark absence after clock events exist for this date.')
+    }
+    const updated = await updateAttendance(exact.id, {
+      status: ATTENDANCE_STATUSES.ABSENT,
+      notes: body.notes,
+      source: ATTENDANCE_SOURCES.ADMIN,
+      updatedBy: ctx.userId,
+    })
+    return updated ?? exact
+  }
+  if (record.clockInAt || record.clockOutAt) {
+    throw conflict('Cannot mark absence after clock events exist for this date.')
+  }
+  if (record.status === ATTENDANCE_STATUSES.ON_LEAVE || record.status === ATTENDANCE_STATUSES.HOLIDAY) {
+    throw conflict(`Cannot mark absence on a ${record.status} day.`)
+  }
+  const updated = await updateAttendance(record.id, {
+    status: ATTENDANCE_STATUSES.ABSENT,
+    notes: body.notes,
+    source: ATTENDANCE_SOURCES.ADMIN,
+    updatedBy: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.ATTENDANCE_CORRECTED,
+    entityType: AUDIT_ENTITY_TYPES.ATTENDANCE_RECORD,
+    entityId: record.id,
+    organizationId: record.organizationId,
+    branchId: record.branchId,
+    metadata: { markedAbsent: true, businessDate: record.businessDate },
+    meta,
+  })
+  return updated ?? record
+}
+
+export async function applyApprovedLeaveToAttendance(input: {
+  ctx: AccessContext
+  organizationId: string
+  legalEntityId: string
+  employeeId: string
+  leaveRequestId: string
+  startDate: string
+  endDate: string
+}) {
+  let current = input.startDate
+  while (current <= input.endDate) {
+    await assertWorkforceDateMutable(input.organizationId, input.legalEntityId, current)
+    const existing = await findAttendanceByEmployeeDate(
+      input.organizationId,
+      input.employeeId,
+      current,
+    )
+    if (existing && !existing.clockInAt && !existing.clockOutAt) {
+      await updateAttendance(existing.id, {
+        status: ATTENDANCE_STATUSES.ON_LEAVE,
+        leaveRequestId: input.leaveRequestId,
+        updatedBy: input.ctx.userId,
+      })
+    }
+    current = addCalendarDays(current, 1)
+  }
 }
 
 export async function listAttendanceService(
@@ -453,7 +600,7 @@ export async function requestCorrection(
   meta?: RequestMeta,
 ) {
   const record = await getAttendance(ctx, attendanceId)
-  await assertAttendancePeriodUnlocked(record.organizationId, record.legalEntityId, record.businessDate)
+  await assertWorkforceDateMutable(record.organizationId, record.legalEntityId, record.businessDate)
   const correction = await insertCorrection({
     organizationId: record.organizationId,
     legalEntityId: record.legalEntityId,
@@ -504,7 +651,7 @@ export async function reviewCorrection(
   if (body.approve) {
     const record = await findAttendanceById(correction.attendanceRecordId)
     if (!record) throw notFound('Attendance record was not found.')
-    await assertAttendancePeriodUnlocked(record.organizationId, record.legalEntityId, record.businessDate)
+    await assertWorkforceDateMutable(record.organizationId, record.legalEntityId, record.businessDate)
     const clockIn = correction.requestedClockInAt ?? record.clockInAt
     const clockOut = correction.requestedClockOutAt ?? record.clockOutAt
     const calc = calculateAttendance({

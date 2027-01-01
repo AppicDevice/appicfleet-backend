@@ -409,7 +409,11 @@ export async function submitEInvoice(ctx: AccessContext, id: string, meta: Reque
         ? EINVOICE_STATUSES.REJECTED
         : result.status === 'SUBMITTED'
           ? EINVOICE_STATUSES.SUBMITTED
-          : EINVOICE_STATUSES.FAILED
+          : result.status === 'DELIVERED'
+            ? EINVOICE_STATUSES.DELIVERED
+            : result.status === 'REPORTING_ACKNOWLEDGED'
+              ? EINVOICE_STATUSES.REPORTING_ACKNOWLEDGED
+              : EINVOICE_STATUSES.FAILED
 
   const updated = await transitionEInvoice(id, [EINVOICE_STATUSES.VALIDATING], nextStatus, {
     providerReference: result.providerReference,
@@ -418,6 +422,8 @@ export async function submitEInvoice(ctx: AccessContext, id: string, meta: Reque
     submittedAt: new Date(),
     ...(nextStatus === EINVOICE_STATUSES.ACCEPTED ? { acceptedAt: new Date() } : {}),
     ...(nextStatus === EINVOICE_STATUSES.REJECTED ? { rejectedAt: new Date() } : {}),
+    ...(nextStatus === EINVOICE_STATUSES.DELIVERED ? { deliveredAt: new Date() } : {}),
+    ...(nextStatus === EINVOICE_STATUSES.REPORTING_ACKNOWLEDGED ? { reportingAcknowledgedAt: new Date() } : {}),
   })
   if (!updated) throw conflict('E-invoice status could not be updated after submission.')
 
@@ -457,6 +463,73 @@ export async function submitEInvoice(ctx: AccessContext, id: string, meta: Reque
     branchId: String(doc.branchId),
     meta,
     metadata: { status: nextStatus, providerReference: result.providerReference },
+  })
+  return toEInvoiceResource(updated)
+}
+
+export async function refreshEInvoiceStatus(ctx: AccessContext, id: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.EINVOICE_SUBMIT)
+  const doc = await loadAccessibleEInvoice(ctx, id)
+  if (!doc.providerReference) throw invalidField('status', 'E-invoice has no provider reference to refresh.')
+  if (
+    ![
+      EINVOICE_STATUSES.SUBMITTED,
+      EINVOICE_STATUSES.ACCEPTED,
+      EINVOICE_STATUSES.DELIVERED,
+    ].includes(String(doc.status) as never)
+  ) {
+    throw invalidField('status', 'E-invoice status cannot be refreshed from its current state.')
+  }
+  const provider = getEInvoiceProvider(doc.provider ? String(doc.provider) : undefined)
+  const environment = String(doc.environment ?? EINVOICE_ENVIRONMENTS.SANDBOX).toUpperCase() as EInvoiceEnvironment
+  const result = await provider.getSubmissionStatus({
+    providerReference: String(doc.providerReference),
+    environment,
+  })
+  const nextStatus =
+    result.status === 'ACCEPTED'
+      ? EINVOICE_STATUSES.ACCEPTED
+      : result.status === 'REJECTED'
+        ? EINVOICE_STATUSES.REJECTED
+        : result.status === 'DELIVERED'
+          ? EINVOICE_STATUSES.DELIVERED
+          : result.status === 'REPORTING_ACKNOWLEDGED'
+            ? EINVOICE_STATUSES.REPORTING_ACKNOWLEDGED
+            : result.status === 'FAILED'
+              ? EINVOICE_STATUSES.FAILED
+              : EINVOICE_STATUSES.SUBMITTED
+  if (nextStatus === String(doc.status)) {
+    return { ...toEInvoiceResource(doc), statusMessage: result.responseMessage }
+  }
+  if (!canTransitionEInvoice(String(doc.status) as never, nextStatus)) {
+    throw invalidField('status', 'Provider returned a status that cannot follow the current e-invoice state.')
+  }
+  const updated = await transitionEInvoice(id, [String(doc.status)], nextStatus, {
+    ...(nextStatus === EINVOICE_STATUSES.ACCEPTED ? { acceptedAt: new Date() } : {}),
+    ...(nextStatus === EINVOICE_STATUSES.REJECTED ? { rejectedAt: new Date(), failureReason: result.responseMessage } : {}),
+    ...(nextStatus === EINVOICE_STATUSES.DELIVERED ? { deliveredAt: new Date() } : {}),
+    ...(nextStatus === EINVOICE_STATUSES.REPORTING_ACKNOWLEDGED ? { reportingAcknowledgedAt: new Date() } : {}),
+  })
+  if (!updated) throw conflict('E-invoice status could not be refreshed.')
+  await recordTaxStatusEvent({
+    entityType: 'einvoice',
+    entityId: id,
+    organizationId: doc.organizationId,
+    branchId: doc.branchId,
+    fromStatus: String(doc.status),
+    toStatus: nextStatus,
+    reason: result.responseMessage,
+    actorUserId: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.EINVOICE_SUBMIT,
+    entityType: AUDIT_ENTITY_TYPES.EINVOICE,
+    entityId: id,
+    actorUserId: ctx.userId,
+    organizationId: String(doc.organizationId),
+    branchId: String(doc.branchId),
+    meta,
+    metadata: { status: nextStatus, refresh: true },
   })
   return toEInvoiceResource(updated)
 }

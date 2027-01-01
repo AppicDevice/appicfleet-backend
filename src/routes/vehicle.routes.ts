@@ -7,6 +7,7 @@ import {
   bulkImportVehiclesHandler,
   changeVehicleStatusHandler,
   checkVehicleAvailabilityHandler,
+  correctVehicleMileageHandler,
   clearPreparationHandler,
   completeTransferHandler,
   createClaimHandler,
@@ -34,6 +35,7 @@ import {
   listVehicleRatesHandler,
   listVehicleTypesHandler,
   listVehiclesHandler,
+  listVehicleMileageHistoryHandler,
   listVehicleStatusHistoryHandler,
   releaseVehicleAssignmentHandler,
   requestTransferHandler,
@@ -51,6 +53,7 @@ import { validate } from '../middlewares/validation.middleware.js'
 import {
   changeVehicleStatusBodySchema,
   checkAvailabilityBodySchema,
+  mileageCorrectionBodySchema,
   createVehicleAssignmentBodySchema,
   createVehicleBodySchema,
   createVehicleDocumentBodySchema,
@@ -198,6 +201,18 @@ vehicleRouter.get(
   requirePermission(PERMISSIONS.VEHICLE_VIEW_HISTORY),
   validate({ query: vehicleStatusHistoryQuerySchema, params: vehicleIdParamsSchema }),
   listVehicleStatusHistoryHandler,
+)
+vehicleRouter.get(
+  '/:id/mileage-history',
+  requirePermission(PERMISSIONS.VEHICLE_VIEW_HISTORY),
+  validate({ params: vehicleIdParamsSchema }),
+  listVehicleMileageHistoryHandler,
+)
+vehicleRouter.post(
+  '/:id/mileage-correction',
+  requirePermission(PERMISSIONS.VEHICLE_UPDATE),
+  validate({ params: vehicleIdParamsSchema, body: mileageCorrectionBodySchema }),
+  correctVehicleMileageHandler,
 )
 
 vehicleRouter.get(

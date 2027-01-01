@@ -19,6 +19,11 @@ const outboxEventSchema = new Schema(
     processedAt: { type: Date, default: null },
     lastError: { type: String, trim: true, maxlength: 1000, default: null },
     idempotencyKey: { type: String, required: true, trim: true, maxlength: 160 },
+    correlationId: { type: String, trim: true, maxlength: 128 },
+    sourceModule: { type: String, trim: true, maxlength: 40 },
+    workflow: { type: String, trim: true, maxlength: 80 },
+    recoveryHint: { type: String, trim: true, maxlength: 500 },
+    actorUserId: { type: Schema.Types.ObjectId, ref: 'User' },
   },
   { timestamps: true, collection: 'outbox_events', minimize: false },
 )

@@ -681,6 +681,11 @@ async function executePostCreditNote(
       pricingMode: snapshot.pricingMode,
     })),
   })
+  const contractId = posted.contractId ?? invoice.contractId
+  if (contractId) {
+    const { syncContractRevenueSchedule } = await import('../accounting/accrual.service.js')
+    await syncContractRevenueSchedule(ctx, contractId).catch(() => undefined)
+  }
   return creditDetail(posted)
 }
 
@@ -715,8 +720,8 @@ export async function getDebitNote(ctx: AccessContext, id: string) {
 
 export async function createDebitNoteDraft(ctx: AccessContext, body: CreateDebitBody, meta: RequestMeta) {
   assertAnyPermission(ctx, [PERMISSIONS.DEBIT_NOTE_CREATE, PERMISSIONS.FINANCIAL_ADJUSTMENT_ISSUE])
-  if (!body.invoiceId && !body.customerId) {
-    throw invalidField('customerId', 'Provide an invoice or a customer.')
+  if (!body.invoiceId) {
+    throw invalidField('invoiceId', 'A debit note must reference the original invoice.')
   }
   let organizationId = resolveFinanceOrganization(ctx, body.organizationId)
   let legalEntityId = ''

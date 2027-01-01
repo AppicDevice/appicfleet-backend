@@ -1,5 +1,7 @@
 import {
+  REVENUE_RECOGNITION_POLICIES,
   REVENUE_SCHEDULE_STATUSES,
+  type RevenueRecognitionPolicy,
   type RevenueScheduleStatus,
 } from '../../constants/accounting.js'
 import { RevenueRecognition, RevenueSchedule } from '../../models/accounting.model.js'
@@ -27,6 +29,7 @@ function toSchedule(doc: Lean) {
     startDate: doc.startDate as Date,
     endDate: doc.endDate as Date,
     totalDays: Number(doc.totalDays),
+    recognitionPolicy: (doc.recognitionPolicy as RevenueRecognitionPolicy) ?? REVENUE_RECOGNITION_POLICIES.STRAIGHT_LINE,
     status: doc.status as RevenueScheduleStatus,
     createdBy: sid(doc.createdBy),
     updatedBy: doc.updatedBy ? sid(doc.updatedBy) : undefined,
@@ -54,14 +57,19 @@ function toRecognition(doc: Lean) {
 export type RevenueRecognitionRecord = ReturnType<typeof toRecognition>
 
 export async function insertRevenueSchedule(
-  input: Omit<RevenueScheduleRecord, 'id' | 'createdAt' | 'updatedAt' | 'recognizedAmount' | 'status'> & {
+  input: Omit<
+    RevenueScheduleRecord,
+    'id' | 'createdAt' | 'updatedAt' | 'recognizedAmount' | 'status' | 'recognitionPolicy'
+  > & {
     recognizedAmount?: string
     status?: RevenueScheduleStatus
+    recognitionPolicy?: RevenueRecognitionPolicy
   },
 ) {
   const doc = await RevenueSchedule.create({
     ...input,
     recognizedAmount: input.recognizedAmount ?? '0.00',
+    recognitionPolicy: input.recognitionPolicy ?? REVENUE_RECOGNITION_POLICIES.STRAIGHT_LINE,
     status: input.status ?? REVENUE_SCHEDULE_STATUSES.DRAFT,
     organizationId: toObjectId(input.organizationId),
     legalEntityId: toObjectId(input.legalEntityId),
@@ -79,6 +87,23 @@ export async function findRevenueScheduleById(id: string) {
   if (!objectId) return null
   const doc = await RevenueSchedule.findById(objectId).lean()
   return doc ? toSchedule(doc as Lean) : null
+}
+
+export async function findRevenueScheduleByContractId(organizationId: string, contractId: string) {
+  const orgId = toObjectId(organizationId)
+  const id = toObjectId(contractId)
+  if (!orgId || !id) return null
+  const doc = await RevenueSchedule.findOne({ organizationId: orgId, contractId: id }).lean()
+  return doc ? toSchedule(doc as Lean) : null
+}
+
+export async function listAllRevenueSchedules(organizationId: string, legalEntityId?: string) {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return []
+  const filter: Record<string, unknown> = { organizationId: orgId }
+  if (legalEntityId) filter.legalEntityId = toObjectId(legalEntityId)
+  const docs = await RevenueSchedule.find(filter).lean()
+  return docs.map((doc) => toSchedule(doc as Lean))
 }
 
 export async function listRevenueSchedules(input: {

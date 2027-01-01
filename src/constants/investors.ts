@@ -31,6 +31,35 @@ export type InvestorSortField = (typeof INVESTOR_SORT_FIELDS)[number]
 /** Invitation token lifetime. */
 export const INVESTOR_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
+export const INVESTOR_AGREEMENT_STATUSES = {
+  DRAFT: 'DRAFT',
+  ACTIVE: 'ACTIVE',
+  CLOSED: 'CLOSED',
+} as const
+export type InvestorAgreementStatus =
+  (typeof INVESTOR_AGREEMENT_STATUSES)[keyof typeof INVESTOR_AGREEMENT_STATUSES]
+
+export const INVESTOR_PROFIT_SHARE_METHODS = {
+  NET_PROFIT: 'NET_PROFIT',
+  REVENUE: 'REVENUE',
+} as const
+export type InvestorProfitShareMethod =
+  (typeof INVESTOR_PROFIT_SHARE_METHODS)[keyof typeof INVESTOR_PROFIT_SHARE_METHODS]
+
+export const INVESTOR_SETTLEMENT_STATUSES = {
+  POSTED: 'POSTED',
+} as const
+export type InvestorSettlementStatus =
+  (typeof INVESTOR_SETTLEMENT_STATUSES)[keyof typeof INVESTOR_SETTLEMENT_STATUSES]
+
+export const INVESTOR_PAYMENT_STATUSES = {
+  UNPAID: 'UNPAID',
+  PARTIAL: 'PARTIAL',
+  PAID: 'PAID',
+} as const
+export type InvestorPaymentStatus =
+  (typeof INVESTOR_PAYMENT_STATUSES)[keyof typeof INVESTOR_PAYMENT_STATUSES]
+
 /**
  * Investor-safe vehicle projection fields (backend response allow-list).
  * Internal notes, employee data, and sensitive ownership internals are excluded.

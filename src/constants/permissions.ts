@@ -142,11 +142,8 @@ export const PERMISSIONS = {
   EXPENSE_CREATE: 'expense.create',
   EXPENSE_EDIT: 'expense.edit',
   EXPENSE_DELETE: 'expense.delete',
-  /** @deprecated Workflow removed — save is final. Kept for existing role seeds. */
   EXPENSE_SUBMIT: 'expense.submit',
-  /** @deprecated Workflow removed — save is final. Kept for existing role seeds. */
   EXPENSE_APPROVE: 'expense.approve',
-  /** @deprecated Workflow removed — save is final. Kept for existing role seeds. */
   EXPENSE_POST: 'expense.post',
   SERVICE_VIEW: 'service.view',
   SERVICE_CREATE: 'service.create',
@@ -547,9 +544,9 @@ export const PERMISSION_CATALOG: readonly PermissionDescriptor[] = [
   { key: PERMISSIONS.EXPENSE_CREATE, group: 'procurement', description: 'Create expenses' },
   { key: PERMISSIONS.EXPENSE_EDIT, group: 'procurement', description: 'Edit expenses' },
   { key: PERMISSIONS.EXPENSE_DELETE, group: 'procurement', description: 'Soft-delete expenses' },
-  { key: PERMISSIONS.EXPENSE_SUBMIT, group: 'procurement', description: 'Deprecated — expenses save as final' },
-  { key: PERMISSIONS.EXPENSE_APPROVE, group: 'procurement', description: 'Deprecated — expenses save as final' },
-  { key: PERMISSIONS.EXPENSE_POST, group: 'procurement', description: 'Deprecated — expenses save as final' },
+  { key: PERMISSIONS.EXPENSE_SUBMIT, group: 'procurement', description: 'Submit expenses for approval' },
+  { key: PERMISSIONS.EXPENSE_APPROVE, group: 'procurement', description: 'Approve or reject expenses' },
+  { key: PERMISSIONS.EXPENSE_POST, group: 'procurement', description: 'Post expenses and record payments' },
   { key: PERMISSIONS.SERVICE_VIEW, group: 'procurement', description: 'View service work orders in scope' },
   { key: PERMISSIONS.SERVICE_CREATE, group: 'procurement', description: 'Create service work orders' },
   { key: PERMISSIONS.SERVICE_EDIT, group: 'procurement', description: 'Edit service work orders' },

@@ -26,12 +26,18 @@ export const TOLL_PROVIDERS = {
 } as const
 
 export const FINE_STATUSES = {
+  RECORDED: 'RECORDED',
   IMPORTED: 'IMPORTED',
   PENDING_REVIEW: 'PENDING_REVIEW',
   ASSIGNED: 'ASSIGNED',
   DISPUTED: 'DISPUTED',
   APPROVED: 'APPROVED',
   RECOVERY_PENDING: 'RECOVERY_PENDING',
+  CHARGED: 'CHARGED',
+  INVOICED: 'INVOICED',
+  PARTIALLY_RECOVERED: 'PARTIALLY_RECOVERED',
+  FULLY_RECOVERED: 'FULLY_RECOVERED',
+  /** @deprecated Legacy recovered-before-collection. Treat as fully recovered only when outstanding is zero. */
   RECOVERED: 'RECOVERED',
   WAIVED: 'WAIVED',
   CANCELLED: 'CANCELLED',
@@ -39,17 +45,25 @@ export const FINE_STATUSES = {
 export type FineStatus = (typeof FINE_STATUSES)[keyof typeof FINE_STATUSES]
 
 export const TOLL_STATUSES = {
+  RECORDED: 'RECORDED',
   IMPORTED: 'IMPORTED',
   PENDING_REVIEW: 'PENDING_REVIEW',
   ASSIGNED: 'ASSIGNED',
   APPROVED: 'APPROVED',
   RECOVERY_PENDING: 'RECOVERY_PENDING',
+  CHARGED: 'CHARGED',
+  INVOICED: 'INVOICED',
+  PARTIALLY_RECOVERED: 'PARTIALLY_RECOVERED',
+  FULLY_RECOVERED: 'FULLY_RECOVERED',
+  /** @deprecated Legacy recovered-before-collection. Treat as fully recovered only when outstanding is zero. */
   RECOVERED: 'RECOVERED',
   DISPUTED: 'DISPUTED',
   WAIVED: 'WAIVED',
   CANCELLED: 'CANCELLED',
 } as const
 export type TollStatus = (typeof TOLL_STATUSES)[keyof typeof TOLL_STATUSES]
+
+export const FULLY_COLLECTED_STATUSES = ['FULLY_RECOVERED', 'RECOVERED'] as const
 
 export const ASSIGNMENT_RESOLUTIONS = {
   ASSIGNED: 'ASSIGNED',

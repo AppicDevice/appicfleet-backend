@@ -1,9 +1,17 @@
 import {
   FINANCE_AGREEMENT_STATUSES,
+  FINANCE_INSTALLMENT_STATUSES,
+  FINANCE_INTEREST_METHODS,
+  FINANCE_PAYMENT_FREQUENCIES,
   INVESTOR_INTEREST_STATUSES,
   type FinanceAgreementStatus,
   type FinanceAgreementType,
+  type FinanceInstallmentStatus,
+  type FinanceInterestMethod,
+  type FinancePaymentFrequency,
+  type FinancePaymentKind,
 } from '../../constants/accounting.js'
+import type { FinanceScheduleRow } from '../../services/accounting/financing-amortization.js'
 import { FinanceAgreement, FinancePayment, InvestorInterest } from '../../models/accounting.model.js'
 import { toObjectId } from '../object-id.js'
 
@@ -11,6 +19,27 @@ type Lean = { _id: { toString(): string }; [key: string]: unknown }
 
 function sid(value: unknown): string {
   return value && typeof value === 'object' && 'toString' in value ? String(value) : String(value ?? '')
+}
+
+function toSchedule(rows: unknown): FinanceScheduleRow[] {
+  if (!Array.isArray(rows)) return []
+  return rows.map((row) => {
+    const item = row as Record<string, unknown>
+    return {
+      installmentNumber: Number(item.installmentNumber),
+      dueDate: item.dueDate as Date,
+      openingPrincipal: String(item.openingPrincipal),
+      interestAmount: String(item.interestAmount),
+      principalRepayment: String(item.principalRepayment),
+      feeAmount: String(item.feeAmount ?? '0.00'),
+      totalInstallment: String(item.totalInstallment),
+      closingPrincipal: String(item.closingPrincipal),
+      paidInterest: String(item.paidInterest ?? '0.00'),
+      paidPrincipal: String(item.paidPrincipal ?? '0.00'),
+      paidFees: String(item.paidFees ?? '0.00'),
+      status: (item.status as FinanceInstallmentStatus) ?? FINANCE_INSTALLMENT_STATUSES.PENDING,
+    }
+  })
 }
 
 function toAgreement(doc: Lean) {
@@ -30,6 +59,16 @@ function toAgreement(doc: Lean) {
     installmentCount: Number(doc.installmentCount),
     currency: String(doc.currency),
     startsOn: doc.startsOn as Date,
+    firstInstallmentDate: (doc.firstInstallmentDate as Date | undefined) ?? (doc.startsOn as Date),
+    durationMonths: Number(doc.durationMonths ?? doc.installmentCount),
+    paymentFrequency: (doc.paymentFrequency as FinancePaymentFrequency) ?? FINANCE_PAYMENT_FREQUENCIES.MONTHLY,
+    installmentAmount: doc.installmentAmount ? String(doc.installmentAmount) : undefined,
+    downPayment: String(doc.downPayment ?? '0.00'),
+    fees: String(doc.fees ?? '0.00'),
+    balloonPayment: String(doc.balloonPayment ?? '0.00'),
+    interestMethod: (doc.interestMethod as FinanceInterestMethod) ?? FINANCE_INTEREST_METHODS.REDUCING_BALANCE,
+    agreementReference: doc.agreementReference ? String(doc.agreementReference) : undefined,
+    schedule: toSchedule(doc.schedule),
     status: doc.status as FinanceAgreementStatus,
     createdBy: sid(doc.createdBy),
     updatedBy: doc.updatedBy ? sid(doc.updatedBy) : undefined,
@@ -49,6 +88,9 @@ function toPayment(doc: Lean) {
     principalPortion: String(doc.principalPortion),
     interestPortion: String(doc.interestPortion),
     remainingPrincipalAfter: String(doc.remainingPrincipalAfter),
+    feePortion: String(doc.feePortion ?? '0.00'),
+    installmentNumber: doc.installmentNumber ? Number(doc.installmentNumber) : undefined,
+    paymentKind: doc.paymentKind ? (String(doc.paymentKind) as FinancePaymentKind) : undefined,
     journalId: doc.journalId ? sid(doc.journalId) : undefined,
     createdBy: sid(doc.createdBy),
     createdAt: doc.createdAt as Date,
@@ -76,12 +118,42 @@ function toInterest(doc: Lean) {
 export type InvestorInterestRecord = ReturnType<typeof toInterest>
 
 export async function insertFinanceAgreement(
-  input: Omit<FinanceAgreementRecord, 'id' | 'createdAt' | 'updatedAt' | 'status'> & {
+  input: Omit<
+    FinanceAgreementRecord,
+    | 'id'
+    | 'createdAt'
+    | 'updatedAt'
+    | 'status'
+    | 'firstInstallmentDate'
+    | 'durationMonths'
+    | 'paymentFrequency'
+    | 'downPayment'
+    | 'fees'
+    | 'balloonPayment'
+    | 'interestMethod'
+    | 'schedule'
+  > & {
     status?: FinanceAgreementStatus
+    firstInstallmentDate?: Date
+    durationMonths?: number
+    paymentFrequency?: FinancePaymentFrequency
+    downPayment?: string
+    fees?: string
+    balloonPayment?: string
+    interestMethod?: FinanceInterestMethod
+    schedule?: FinanceScheduleRow[]
   },
 ) {
   const doc = await FinanceAgreement.create({
     ...input,
+    firstInstallmentDate: input.firstInstallmentDate ?? input.startsOn,
+    durationMonths: input.durationMonths ?? input.installmentCount,
+    paymentFrequency: input.paymentFrequency ?? FINANCE_PAYMENT_FREQUENCIES.MONTHLY,
+    downPayment: input.downPayment ?? '0.00',
+    fees: input.fees ?? '0.00',
+    balloonPayment: input.balloonPayment ?? '0.00',
+    interestMethod: input.interestMethod ?? FINANCE_INTEREST_METHODS.REDUCING_BALANCE,
+    schedule: input.schedule ?? [],
     status: input.status ?? FINANCE_AGREEMENT_STATUSES.DRAFT,
     organizationId: toObjectId(input.organizationId),
     legalEntityId: toObjectId(input.legalEntityId),
@@ -126,10 +198,21 @@ export async function listFinanceAgreements(input: {
   return { items: items.map((doc) => toAgreement(doc as Lean)), total }
 }
 
+export async function listAllFinanceAgreements(organizationId: string, legalEntityId?: string) {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return []
+  const filter: Record<string, unknown> = { organizationId: orgId }
+  if (legalEntityId) filter.legalEntityId = toObjectId(legalEntityId)
+  const items = await FinanceAgreement.find(filter).lean()
+  return items.map((doc) => toAgreement(doc as Lean))
+}
+
 export async function updateFinanceAgreement(
   id: string,
   patch: Partial<{
     remainingPrincipal: string
+    installmentAmount: string
+    schedule: FinanceScheduleRow[]
     status: FinanceAgreementStatus
     updatedBy: string
   }>,
@@ -150,10 +233,11 @@ export async function updateFinanceAgreement(
 }
 
 export async function insertFinancePayment(
-  input: Omit<FinancePaymentRecord, 'id' | 'createdAt'>,
+  input: Omit<FinancePaymentRecord, 'id' | 'createdAt' | 'feePortion'> & { feePortion?: string },
 ) {
   const doc = await FinancePayment.create({
     ...input,
+    feePortion: input.feePortion ?? '0.00',
     organizationId: toObjectId(input.organizationId),
     agreementId: toObjectId(input.agreementId),
     journalId: input.journalId ? toObjectId(input.journalId) : undefined,
@@ -205,6 +289,25 @@ export async function insertInvestorInterest(
     createdBy: toObjectId(input.createdBy),
   })
   return toInterest(doc.toObject() as Lean)
+}
+
+export async function updateInvestorInterest(
+  id: string,
+  patch: Partial<{ status: string; updatedBy: string }>,
+) {
+  const objectId = toObjectId(id)
+  if (!objectId) return null
+  const doc = await InvestorInterest.findByIdAndUpdate(
+    objectId,
+    {
+      $set: {
+        ...patch,
+        updatedBy: patch.updatedBy ? toObjectId(patch.updatedBy) : undefined,
+      },
+    },
+    { new: true },
+  ).lean()
+  return doc ? toInterest(doc as Lean) : null
 }
 
 export async function listInvestorInterests(input: {

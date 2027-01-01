@@ -7,8 +7,12 @@ import {
   DEFAULT_CHART_SEED,
   DEFAULT_CURRENCY,
   DEPRECIATION_METHODS,
+  FIXED_ASSET_CATEGORIES,
+  FIXED_ASSET_HISTORY_ACTIONS,
   FINANCE_AGREEMENT_STATUSES,
   FINANCE_AGREEMENT_TYPES,
+  FINANCE_INTEREST_METHODS,
+  FINANCE_PAYMENT_FREQUENCIES,
   FIXED_ASSET_STATUSES,
   INVESTOR_INTEREST_STATUSES,
   JOURNAL_STATUSES,
@@ -340,6 +344,58 @@ export async function seedAccountingDemoData(): Promise<void> {
     { upsert: true },
   )
 
+  // Module 05 — 30-day rental, AED 3,000, daily revenue AED 100.
+  await RevenueSchedule.findOneAndUpdate(
+    {
+      organizationId,
+      legalEntityId,
+      description: 'QA rental 3000 AED / 30 days',
+    },
+    {
+      $setOnInsert: {
+        organizationId,
+        legalEntityId,
+        branchId,
+        description: 'QA rental 3000 AED / 30 days',
+        currency: DEFAULT_CURRENCY,
+        totalAmount: '3000.00',
+        recognizedAmount: '0.00',
+        startDate: new Date(Date.UTC(2027, 0, 1)),
+        endDate: new Date(Date.UTC(2027, 0, 30)),
+        totalDays: 30,
+        recognitionPolicy: 'STRAIGHT_LINE',
+        status: REVENUE_SCHEDULE_STATUSES.ACTIVE,
+        createdBy: actorId,
+      },
+    },
+    { upsert: true },
+  )
+  await RevenueSchedule.findOneAndUpdate(
+    {
+      organizationId,
+      legalEntityId,
+      description: 'QA future rental 3000 AED / 30 days',
+    },
+    {
+      $setOnInsert: {
+        organizationId,
+        legalEntityId,
+        branchId,
+        description: 'QA future rental 3000 AED / 30 days',
+        currency: DEFAULT_CURRENCY,
+        totalAmount: '3000.00',
+        recognizedAmount: '0.00',
+        startDate: new Date(Date.UTC(2027, 1, 1)),
+        endDate: new Date(Date.UTC(2027, 2, 2)),
+        totalDays: 30,
+        recognitionPolicy: 'STRAIGHT_LINE',
+        status: REVENUE_SCHEDULE_STATUSES.ACTIVE,
+        createdBy: actorId,
+      },
+    },
+    { upsert: true },
+  )
+
   // D004 — accrual schedule 2500 / 30 days
   const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
   const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 30))
@@ -392,6 +448,48 @@ export async function seedAccountingDemoData(): Promise<void> {
     { upsert: true },
   )
 
+  // Module 03 — fresh dummy asset for acquisition, capitalization and monthly depreciation.
+  const qaPurchaseDate = new Date(Date.UTC(2026, 11, 1))
+  await FixedAsset.findOneAndUpdate(
+    { organizationId, assetNumber: 'FA-QA-001' },
+    {
+      $setOnInsert: {
+        organizationId,
+        legalEntityId,
+        branchId,
+        assetNumber: 'FA-QA-001',
+        name: 'QA dummy office equipment',
+        category: FIXED_ASSET_CATEGORIES.EQUIPMENT,
+        purchaseDate: qaPurchaseDate,
+        supplierName: 'QA Supplier LLC',
+        purchaseInvoice: 'PINV-QA-001',
+        acquisitionCost: '60000.00',
+        recoverableVat: '0.00',
+        capitalizedCost: '60000.00',
+        location: 'Head office',
+        method: DEPRECIATION_METHODS.STRAIGHT_LINE,
+        cost: '60000.00',
+        residualValue: '6000.00',
+        usefulLifeMonths: 60,
+        availableForUseDate: qaPurchaseDate,
+        accumulatedDepreciation: '0.00',
+        accumulatedImpairment: '0.00',
+        currency: DEFAULT_CURRENCY,
+        status: FIXED_ASSET_STATUSES.DRAFT,
+        history: [
+          {
+            at: qaPurchaseDate,
+            action: FIXED_ASSET_HISTORY_ACTIONS.ACQUIRED,
+            actorUserId: actorId,
+            detail: { acquisitionCost: '60000.00', residualValue: '6000.00', usefulLifeMonths: 60 },
+          },
+        ],
+        createdBy: actorId,
+      },
+    },
+    { upsert: true },
+  )
+
   // D006 — financed agreement + investor interest
   await FinanceAgreement.findOneAndUpdate(
     { organizationId, agreementNumber: 'FIN-DEMO-001' },
@@ -411,6 +509,40 @@ export async function seedAccountingDemoData(): Promise<void> {
         currency: DEFAULT_CURRENCY,
         startsOn: yearStart,
         status: FINANCE_AGREEMENT_STATUSES.ACTIVE,
+        createdBy: actorId,
+      },
+    },
+    { upsert: true },
+  )
+
+  // Module 04 — dummy reducing-balance loan: 40000 at 6% for 48 months.
+  const qaFinanceStart = new Date(Date.UTC(2026, 11, 1))
+  await FinanceAgreement.findOneAndUpdate(
+    { organizationId, agreementNumber: 'FIN-QA-001' },
+    {
+      $setOnInsert: {
+        organizationId,
+        legalEntityId,
+        branchId,
+        agreementNumber: 'FIN-QA-001',
+        agreementType: FINANCE_AGREEMENT_TYPES.FINANCED,
+        legalOwnerName: 'QA Finance House',
+        counterpartyName: 'QA Finance House',
+        principal: '40000.00',
+        remainingPrincipal: '40000.00',
+        interestRatePercent: '6.00',
+        installmentCount: 48,
+        currency: DEFAULT_CURRENCY,
+        startsOn: qaFinanceStart,
+        firstInstallmentDate: qaFinanceStart,
+        durationMonths: 48,
+        paymentFrequency: FINANCE_PAYMENT_FREQUENCIES.MONTHLY,
+        downPayment: '0.00',
+        fees: '0.00',
+        balloonPayment: '0.00',
+        interestMethod: FINANCE_INTEREST_METHODS.REDUCING_BALANCE,
+        agreementReference: 'FIN-QA-001',
+        status: FINANCE_AGREEMENT_STATUSES.DRAFT,
         createdBy: actorId,
       },
     },

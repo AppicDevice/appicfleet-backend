@@ -16,20 +16,25 @@ export const listBankAccountsQuerySchema = paginationQuerySchema.extend({
   branchId: objectIdSchema.optional(),
 })
 
-export const createBankAccountBodySchema = z.object({
-  organizationId: objectIdSchema.optional(),
-  legalEntityId: objectIdSchema,
-  branchId: objectIdSchema,
-  name: z.string().trim().min(1).max(200),
-  accountNumber: z.string().trim().min(1).max(64),
-  bankName: z.string().trim().min(1).max(200),
-  currency: z.string().trim().length(3),
-  glAccountId: objectIdSchema,
-  iban: z.string().trim().max(64).optional(),
-  swiftCode: z.string().trim().max(32).optional(),
-  openingBalance: moneySchema.optional(),
-  notes: z.string().trim().max(2000).optional(),
-})
+export const createBankAccountBodySchema = z
+  .object({
+    organizationId: objectIdSchema.optional(),
+    legalEntityId: objectIdSchema,
+    branchId: objectIdSchema,
+    name: z.string().trim().min(1).max(200),
+    accountNumber: z.string().trim().max(64).optional(),
+    bankName: z.string().trim().min(1).max(200),
+    currency: z.string().trim().length(3),
+    glAccountId: objectIdSchema.optional(),
+    iban: z.string().trim().max(64).optional(),
+    swiftCode: z.string().trim().max(32).optional(),
+    openingBalance: moneySchema.optional(),
+    notes: z.string().trim().max(2000).optional(),
+  })
+  .refine((body) => Boolean(body.accountNumber?.trim() || body.iban?.trim()), {
+    message: 'Account number or IBAN is required.',
+    path: ['accountNumber'],
+  })
 
 export const updateBankAccountBodySchema = z.object({
   name: z.string().trim().min(1).max(200).optional(),
@@ -62,6 +67,8 @@ export const importBankStatementBodySchema = z.object({
         description: z.string().trim().min(1).max(500),
         amount: moneySchema,
         reference: z.string().trim().max(120).optional(),
+        counterparty: z.string().trim().max(200).optional(),
+        bankTransactionId: z.string().trim().max(120).optional(),
       }),
     )
     .min(1)
@@ -73,6 +80,25 @@ export const matchStatementLineBodySchema = z.object({
   targetType: z.string().trim().min(1).max(40),
   targetId: z.string().trim().min(1).max(64),
   notes: z.string().trim().max(500).optional(),
+})
+
+export const ignoreStatementLineBodySchema = z.object({
+  lineId: objectIdSchema,
+  reason: z.string().trim().min(1).max(500),
+})
+
+export const listBankTransactionsQuerySchema = paginationQuerySchema.extend({
+  organizationId: objectIdSchema.optional(),
+  bankAccountId: objectIdSchema,
+})
+
+export const createBankChargeBodySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  bankAccountId: objectIdSchema,
+  amount: moneySchema,
+  chargeDate: dateSchema,
+  description: z.string().trim().min(1).max(500),
+  reference: z.string().trim().max(120).optional(),
 })
 
 export const listBankTransfersQuerySchema = paginationQuerySchema.extend({
@@ -110,5 +136,7 @@ export type CreateBankAccountBody = z.infer<typeof createBankAccountBodySchema>
 export type UpdateBankAccountBody = z.infer<typeof updateBankAccountBodySchema>
 export type ImportBankStatementBody = z.infer<typeof importBankStatementBodySchema>
 export type MatchStatementLineBody = z.infer<typeof matchStatementLineBodySchema>
+export type IgnoreStatementLineBody = z.infer<typeof ignoreStatementLineBodySchema>
+export type CreateBankChargeBody = z.infer<typeof createBankChargeBodySchema>
 export type CreateBankTransferBody = z.infer<typeof createBankTransferBodySchema>
 export type CreateBankChequeBody = z.infer<typeof createBankChequeBodySchema>

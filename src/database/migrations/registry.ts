@@ -54,6 +54,20 @@ import { migration053FinancialOperations } from './053_financial_operations.js'
 import { migration054InvoiceTaxSnapshots } from './054_invoice_tax_snapshots.js'
 import { migration055ContractTimezone } from './055_contract_timezone.js'
 import { migration056InvoicePaymentJournals } from './056_invoice_payment_journals.js'
+import { migration057ExpenseWorkflow } from './057_expense_workflow.js'
+import { migration058FixedAssetRegister } from './058_fixed_asset_register.js'
+import { migration059VehicleFinancing } from './059_vehicle_financing.js'
+import { migration060RevenueRecognitionDeposits } from './060_revenue_recognition_deposits.js'
+import { migration061VehicleManagement } from './061_vehicle_management.js'
+import { migration062CustomerInvoicing } from './062_customer_invoicing.js'
+import { migration063ProcurementAp } from './063_procurement_ap.js'
+import { migration064HrLifecycle } from './064_hr_lifecycle.js'
+import { migration065PayrollWorkflow } from './065_payroll_workflow.js'
+import { migration066AttendanceLeave } from './066_attendance_leave.js'
+import { migration067FinesTollsRecovery } from './067_fines_tolls_recovery.js'
+import { migration068VatTaxManagement } from './068_vat_tax_management.js'
+import { migration069InvestorSettlements } from './069_investor_settlements.js'
+import { migration070ErpIntegration } from './070_erp_integration.js'
 import type { MigrationDefinition } from './types.js'
 
 /**
@@ -117,4 +131,18 @@ export const migrations: readonly MigrationDefinition[] = [
   migration054InvoiceTaxSnapshots,
   migration055ContractTimezone,
   migration056InvoicePaymentJournals,
+  migration057ExpenseWorkflow,
+  migration058FixedAssetRegister,
+  migration059VehicleFinancing,
+  migration060RevenueRecognitionDeposits,
+  migration061VehicleManagement,
+  migration062CustomerInvoicing,
+  migration063ProcurementAp,
+  migration064HrLifecycle,
+  migration065PayrollWorkflow,
+  migration066AttendanceLeave,
+  migration067FinesTollsRecovery,
+  migration068VatTaxManagement,
+  migration069InvestorSettlements,
+  migration070ErpIntegration,
 ]

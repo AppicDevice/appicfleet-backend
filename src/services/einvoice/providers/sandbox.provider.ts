@@ -30,15 +30,17 @@ export const sandboxProvider: EInvoiceProvider = {
     const providerReference = `SBX-${idempotencyKey.slice(-24)}`
     return {
       success: true,
-      status: 'ACCEPTED',
+      status: 'SUBMITTED',
       providerReference,
-      responseCode: '200',
-      responseMessage: 'Sandbox acceptance.',
+      responseCode: 'SANDBOX_SUBMITTED',
+      responseMessage:
+        'Sandbox recorded submission locally. This is not approved UAE ASP acceptance and is not PINT-AE compliant.',
       responseBody: {
         provider: 'SANDBOX',
         documentNumber: document.documentNumber,
         idempotencyKey,
-        accepted: true,
+        accepted: false,
+        regulatoryCompliance: false,
       },
     }
   },
@@ -46,9 +48,10 @@ export const sandboxProvider: EInvoiceProvider = {
   async getSubmissionStatus({ providerReference }) {
     return {
       providerReference,
-      status: 'ACCEPTED',
-      responseCode: '200',
-      responseMessage: 'Sandbox status: accepted.',
+      status: 'SUBMITTED',
+      responseCode: 'SANDBOX_SUBMITTED',
+      responseMessage:
+        'Sandbox has no ASP delivery or reporting acknowledgement. Status stays submitted; this is not regulatory acceptance.',
     }
   },
 

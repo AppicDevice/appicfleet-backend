@@ -11,8 +11,10 @@ import {
   canTransitionBill,
   canTransitionLpo,
   canTransitionWorkOrder,
+  maskBankAccount,
   matchBillAgainstLpo,
   remainingBillableQty,
+  remainingReceivableQty,
 } from '../../src/services/procurement/procurement-rules.js'
 import { calculateInvoice } from '../../src/services/finance/invoice-calc.js'
 import { multiplyMoney } from '../../src/utils/money.js'
@@ -25,6 +27,11 @@ describe('LPO transitions', () => {
   it('allows draft submit and blocks closed reopen', () => {
     assert.equal(canTransitionLpo(L.DRAFT, L.PENDING_APPROVAL), true)
     assert.equal(canTransitionLpo(L.PENDING_APPROVAL, L.APPROVED), true)
+    assert.equal(canTransitionLpo(L.APPROVED, L.SENT), true)
+    assert.equal(canTransitionLpo(L.SENT, L.PARTIALLY_RECEIVED), true)
+    assert.equal(canTransitionLpo(L.PARTIALLY_RECEIVED, L.RECEIVED), true)
+    assert.equal(canTransitionLpo(L.RECEIVED, L.CLOSED), true)
+    assert.equal(canTransitionLpo(L.PENDING_APPROVAL, L.DRAFT), true)
     assert.equal(canTransitionLpo(L.CLOSED, L.DRAFT), false)
     assert.equal(canTransitionLpo(L.CANCELLED, L.APPROVED), false)
   })
@@ -49,6 +56,24 @@ describe('LPO bill matching and remaining quantity', () => {
   it('prevents overbilling remaining quantity', () => {
     assert.equal(remainingBillableQty(10, 6), 4)
     assert.equal(remainingBillableQty(10, 10), 0)
+    assert.equal(remainingReceivableQty(10, 4), 6)
+  })
+
+  it('masks supplier bank accounts and flags missing receipts', () => {
+    assert.equal(maskBankAccount('1234567890'), '******7890')
+    assert.equal(
+      matchBillAgainstLpo({
+        lpoVendorId: 'v1',
+        billVendorId: 'v1',
+        lpoCurrency: 'AED',
+        billCurrency: 'AED',
+        lpoTotal: '5000.00',
+        billTotal: '5000.00',
+        remainingQtyOk: true,
+        receiptPresent: false,
+      }),
+      'RECEIPT_MISSING',
+    )
   })
 
   it('flags amount and vendor mismatches', () => {

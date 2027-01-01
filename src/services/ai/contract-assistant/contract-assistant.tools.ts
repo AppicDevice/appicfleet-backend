@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { CUSTOMER_STATUSES } from '../../../constants/customers.js'
-import { EMPLOYEE_CATEGORIES, EMPLOYMENT_STATUSES } from '../../../constants/hr.js'
+import { EMPLOYEE_CATEGORIES, WORKING_EMPLOYMENT_STATUSES } from '../../../constants/hr.js'
 import { PERMISSIONS } from '../../../constants/permissions.js'
 import { listCustomers, type CustomerRecord } from '../../../repositories/customers/customer.repository.js'
 import { listEmployees } from '../../../repositories/hr/hr.repository.js'
@@ -228,7 +228,7 @@ export async function searchAssistantDrivers(
       skip: 0,
       take: 48,
       employeeCategory: EMPLOYEE_CATEGORIES.DRIVER,
-      status: EMPLOYMENT_STATUSES.ACTIVE,
+      statuses: [...WORKING_EMPLOYMENT_STATUSES],
       branchIds: orgWide ? undefined : [...ctx.branchIds],
       sort: 'firstName',
       order: 'asc',

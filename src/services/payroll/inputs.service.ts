@@ -36,7 +36,11 @@ import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { compareMoney, isMoneyString, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { assertPermission } from '../authorization/authorization.service.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
-import { loadAccessiblePayrollEmployee, requirePayrollOrganization } from './payroll-access.js'
+import {
+  assertPayrollDateOpen,
+  loadAccessiblePayrollEmployee,
+  requirePayrollOrganization,
+} from './payroll-access.js'
 import {
   mapAdjustment,
   mapAdvance,
@@ -74,6 +78,7 @@ async function resolveEmployeePeriod(
     if (!period || period.organizationId !== employee.organizationId) {
       throw notFound('Payroll period was not found.')
     }
+    await assertPayrollDateOpen(employee.organizationId, employee.legalEntityId, period.startDate, period.id)
   }
   return { employee, periodId }
 }
@@ -81,6 +86,12 @@ async function resolveEmployeePeriod(
 export async function createBonus(ctx: AccessContext, body: Record<string, unknown>, meta: RequestMeta) {
   assertPermission(ctx, PERMISSIONS.PAYROLL_ADJUST)
   const { employee, periodId } = await resolveEmployeePeriod(ctx, body)
+  await assertPayrollDateOpen(
+    employee.organizationId,
+    employee.legalEntityId,
+    new Date(String(body.effectiveDate ?? new Date().toISOString())),
+    periodId,
+  )
   const bonusType = String(body.bonusType ?? BONUS_TYPES.OTHER).toUpperCase()
   if (!(Object.values(BONUS_TYPES) as string[]).includes(bonusType)) {
     throw invalidField('bonusType', 'Unsupported bonus type.')
@@ -159,6 +170,12 @@ export async function createDeduction(
 ) {
   assertPermission(ctx, PERMISSIONS.PAYROLL_ADJUST)
   const { employee, periodId } = await resolveEmployeePeriod(ctx, body)
+  await assertPayrollDateOpen(
+    employee.organizationId,
+    employee.legalEntityId,
+    new Date(String(body.effectiveDate ?? new Date().toISOString())),
+    periodId,
+  )
   const deductionType = String(body.deductionType ?? DEDUCTION_TYPES.OTHER).toUpperCase()
   if (!(Object.values(DEDUCTION_TYPES) as string[]).includes(deductionType)) {
     throw invalidField('deductionType', 'Unsupported deduction type.')
@@ -235,6 +252,15 @@ export async function createAdjustment(
   assertPermission(ctx, PERMISSIONS.PAYROLL_ADJUST)
   const { employee, periodId } = await resolveEmployeePeriod(ctx, body)
   if (!periodId) throw invalidField('payrollPeriodId', 'Payroll period is required for adjustments.')
+  const adjustmentPeriod = await findPayrollPeriodById(periodId)
+  if (adjustmentPeriod) {
+    await assertPayrollDateOpen(
+      employee.organizationId,
+      employee.legalEntityId,
+      adjustmentPeriod.startDate,
+      periodId,
+    )
+  }
   const direction = String(body.direction ?? '').toUpperCase()
   if (!(Object.values(PAYROLL_ADJUSTMENT_DIRECTIONS) as string[]).includes(direction)) {
     throw invalidField('direction', 'Adjustment direction must be positive or negative.')
@@ -311,6 +337,12 @@ export async function createOvertime(
 ) {
   assertPermission(ctx, PERMISSIONS.PAYROLL_ADJUST)
   const { employee, periodId } = await resolveEmployeePeriod(ctx, body)
+  await assertPayrollDateOpen(
+    employee.organizationId,
+    employee.legalEntityId,
+    new Date(String(body.workDate)),
+    periodId,
+  )
   const created = await insertOvertime({
     organizationId: employee.organizationId,
     legalEntityId: employee.legalEntityId,

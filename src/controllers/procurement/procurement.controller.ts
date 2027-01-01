@@ -3,27 +3,38 @@ import { sendSuccess } from '../../helpers/response.js'
 import { requireAccess } from '../../middlewares/auth.middleware.js'
 import { getValidated } from '../../middlewares/validation.middleware.js'
 import { allocateApPayment, createApPayment } from '../../services/procurement/ap-payment.service.js'
+import { reconcileAccountsPayable } from '../../services/procurement/ap-reconciliation.service.js'
 import {
   allocateBorrowCost,
   createBorrowCostTerm,
   listBorrowTermsForVehicle,
 } from '../../services/procurement/borrow-cost.service.js'
 import {
+  approveExpense,
   createExpenseCategory,
   createExpenseDraft,
   deleteExpense,
   getExpense,
+  getVehicleExpenseSummary,
   listExpenseCategoryDirectory,
   listExpenseDirectory,
+  payExpense,
+  postExpense,
+  rejectExpense,
+  submitExpense,
   updateExpense,
 } from '../../services/procurement/expense.service.js'
 import { previewExpenseDocumentOcr } from '../../services/procurement/expense-ocr.service.js'
 import {
   approveLpo,
   cancelLpo,
+  closeLpo,
   createLpoDraft,
   getLpo,
   listLpoDirectory,
+  receiveLpo,
+  rejectLpo,
+  sendLpo,
   submitLpo,
   updateLpo,
 } from '../../services/procurement/lpo.service.js'
@@ -39,12 +50,14 @@ import {
   deleteVendor,
   disableVendor,
   getVendor,
+  getVendorStatement,
   listVendorDirectory,
   updateVendorRecord,
 } from '../../services/procurement/vendor.service.js'
 import {
   approveVendorBill,
   cancelVendorBill,
+  createSupplierCreditNote,
   createVendorBillDraft,
   getVendorBill,
   listVendorBillDirectory,
@@ -69,12 +82,15 @@ import type { CustomerIdParams } from '../../validations/customer.validation.js'
 import type {
   AllocateApPaymentBody,
   AllocateBorrowCostBody,
+  ApReconciliationQuery,
   CompleteWorkOrderBody,
   CreateApPaymentBody,
   CreateBorrowTermBody,
+  CreditNoteBody,
   CreateExpenseBody,
   CreateExpenseCategoryBody,
   ExpenseDocumentOcrBody,
+  PayExpenseBody,
   CreateLpoBody,
   CreateReminderBody,
   CreateVendorBillBody,
@@ -86,12 +102,18 @@ import type {
   ListVendorBillsQuery,
   ListVendorsQuery,
   ListWorkOrdersQuery,
+  ReceiveLpoBody,
   ScheduleWorkOrderBody,
   UpdateExpenseBody,
   UpdateLpoBody,
   UpdateVendorBody,
   UpdateWorkOrderBody,
 } from '../../validations/procurement.validation.js'
+
+export const apReconciliationHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, ApReconciliationQuery>>(req)
+  sendSuccess(res, 'Accounts payable reconciliation loaded.', await reconcileAccountsPayable(requireAccess(req), query))
+})
 
 export const listVendorsHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ListVendorsQuery>>(req)
@@ -101,6 +123,11 @@ export const listVendorsHandler = asyncHandler(async (req, res) => {
 export const getVendorHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
   sendSuccess(res, 'Vendor loaded successfully.', await getVendor(requireAccess(req), params.id))
+})
+
+export const getVendorStatementHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Supplier statement loaded successfully.', await getVendorStatement(requireAccess(req), params.id))
 })
 
 export const createVendorHandler = asyncHandler(async (req, res) => {
@@ -176,6 +203,26 @@ export const cancelLpoHandler = asyncHandler(async (req, res) => {
   sendSuccess(res, 'LPO cancelled successfully.', await cancelLpo(requireAccess(req), params.id, body.reason, getRequestMeta(req)))
 })
 
+export const sendLpoHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'LPO sent successfully.', await sendLpo(requireAccess(req), params.id, getRequestMeta(req)))
+})
+
+export const rejectLpoHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<{ reason: string }, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'LPO rejected successfully.', await rejectLpo(requireAccess(req), params.id, body.reason, getRequestMeta(req)))
+})
+
+export const receiveLpoHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<ReceiveLpoBody, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Goods receipt recorded successfully.', await receiveLpo(requireAccess(req), params.id, body, getRequestMeta(req)))
+})
+
+export const closeLpoHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'LPO closed successfully.', await closeLpo(requireAccess(req), params.id, getRequestMeta(req)))
+})
+
 export const listVendorBillsHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ListVendorBillsQuery>>(req)
   sendSuccess(res, 'Vendor bills loaded successfully.', await listVendorBillDirectory(requireAccess(req), query))
@@ -209,6 +256,16 @@ export const postVendorBillHandler = asyncHandler(async (req, res) => {
 export const cancelVendorBillHandler = asyncHandler(async (req, res) => {
   const { params, body } = getValidated<ValidatedRequest<{ reason: string }, unknown, CustomerIdParams>>(req)
   sendSuccess(res, 'Vendor bill cancelled successfully.', await cancelVendorBill(requireAccess(req), params.id, body.reason, getRequestMeta(req)))
+})
+
+export const creditNoteVendorBillHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<CreditNoteBody, unknown, CustomerIdParams>>(req)
+  sendSuccess(
+    res,
+    'Supplier credit note posted successfully.',
+    await createSupplierCreditNote(requireAccess(req), params.id, body, getRequestMeta(req)),
+    201,
+  )
 })
 
 export const listExpenseCategoriesHandler = asyncHandler(async (req, res) => {
@@ -250,6 +307,36 @@ export const updateExpenseHandler = asyncHandler(async (req, res) => {
 export const deleteExpenseHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
   sendSuccess(res, 'Expense deleted successfully.', await deleteExpense(requireAccess(req), params.id, getRequestMeta(req)))
+})
+
+export const submitExpenseHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Expense submitted successfully.', await submitExpense(requireAccess(req), params.id, getRequestMeta(req)))
+})
+
+export const approveExpenseHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Expense approved successfully.', await approveExpense(requireAccess(req), params.id, getRequestMeta(req)))
+})
+
+export const rejectExpenseHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<{ reason: string }, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Expense rejected successfully.', await rejectExpense(requireAccess(req), params.id, body.reason, getRequestMeta(req)))
+})
+
+export const postExpenseHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Expense posted successfully.', await postExpense(requireAccess(req), params.id, getRequestMeta(req)))
+})
+
+export const payExpenseHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<PayExpenseBody, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Expense payment recorded successfully.', await payExpense(requireAccess(req), params.id, body, getRequestMeta(req)))
+})
+
+export const vehicleExpenseSummaryHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { vehicleId: string }>>(req)
+  sendSuccess(res, 'Vehicle expense summary loaded successfully.', await getVehicleExpenseSummary(requireAccess(req), params.vehicleId))
 })
 
 export const listWorkOrdersHandler = asyncHandler(async (req, res) => {

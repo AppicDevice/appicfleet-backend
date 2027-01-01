@@ -10,10 +10,14 @@ import {
   getBankChequeHandler,
   getBankStatementHandler,
   getBankTransferHandler,
+  autoMatchBankStatementHandler,
+  createBankChargeHandler,
+  ignoreStatementLineHandler,
   importBankStatementHandler,
   listBankAccountsHandler,
   listBankChequesHandler,
   listBankStatementsHandler,
+  listBankTransactionsHandler,
   listBankTransfersHandler,
   matchStatementLineHandler,
   reconcileBankStatementHandler,
@@ -25,12 +29,15 @@ import { validate } from '../middlewares/validation.middleware.js'
 import { idParamsSchema } from '../validations/common.validation.js'
 import {
   createBankAccountBodySchema,
+  createBankChargeBodySchema,
   createBankChequeBodySchema,
   createBankTransferBodySchema,
+  ignoreStatementLineBodySchema,
   importBankStatementBodySchema,
   listBankAccountsQuerySchema,
   listBankChequesQuerySchema,
   listBankStatementsQuerySchema,
+  listBankTransactionsQuerySchema,
   listBankTransfersQuerySchema,
   matchStatementLineBodySchema,
   updateBankAccountBodySchema,
@@ -44,6 +51,8 @@ bankingRouter.get('/accounts', requirePermission(PERMISSIONS.BANKING_VIEW), vali
 bankingRouter.get('/accounts/stats', requirePermission(PERMISSIONS.BANKING_VIEW), validate({ query: listBankAccountsQuerySchema }), getBankAccountStatsHandler)
 bankingRouter.post('/accounts', requirePermission(PERMISSIONS.BANKING_MANAGE), validate({ body: createBankAccountBodySchema }), createBankAccountHandler)
 bankingRouter.get('/accounts/:id', requirePermission(PERMISSIONS.BANKING_VIEW), validate({ params: idParamsSchema }), getBankAccountHandler)
+bankingRouter.get('/transactions', requirePermission(PERMISSIONS.BANKING_VIEW), validate({ query: listBankTransactionsQuerySchema }), listBankTransactionsHandler)
+bankingRouter.post('/charges', requirePermission(PERMISSIONS.BANKING_MANAGE), validate({ body: createBankChargeBodySchema }), createBankChargeHandler)
 bankingRouter.patch(
   '/accounts/:id',
   requirePermission(PERMISSIONS.BANKING_MANAGE),
@@ -64,6 +73,18 @@ bankingRouter.post(
   requirePermission(PERMISSIONS.BANKING_RECONCILE),
   validate({ params: idParamsSchema, body: matchStatementLineBodySchema }),
   matchStatementLineHandler,
+)
+bankingRouter.post(
+  '/statements/:id/auto-match',
+  requirePermission(PERMISSIONS.BANKING_RECONCILE),
+  validate({ params: idParamsSchema }),
+  autoMatchBankStatementHandler,
+)
+bankingRouter.post(
+  '/statements/:id/ignore',
+  requirePermission(PERMISSIONS.BANKING_RECONCILE),
+  validate({ params: idParamsSchema, body: ignoreStatementLineBodySchema }),
+  ignoreStatementLineHandler,
 )
 bankingRouter.post(
   '/statements/:id/reconcile',

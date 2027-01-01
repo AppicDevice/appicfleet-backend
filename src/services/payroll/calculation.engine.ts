@@ -17,11 +17,13 @@ import type {
   PayrollDeductionRecord,
   PayrollOvertimeRecord,
 } from '../../repositories/payroll/payroll.repository.js'
+import { WORKING_EMPLOYMENT_STATUSES } from '../../constants/hr.js'
 import {
   addMoney,
   compareMoney,
   normalizeMoney,
   percentOfMoney,
+  prorateMoneyByCount,
   subtractMoney,
 } from '../../utils/money.js'
 
@@ -79,6 +81,10 @@ export type EmployeeCalcInput = {
   }>
   encashments?: Array<{ id: string; amount: string; currency: string }>
   allowNegativeNet?: boolean
+  inactiveExceptionApproved?: boolean
+  unpaidLeaveDays?: string
+  unpaidLeaveDivisor?: string
+  dailyRateBasis?: string
 }
 
 function lineAmount(line: AssignmentLineRecord, basicSalary: string): string {
@@ -101,7 +107,8 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
   const deductions: CalcLine[] = []
   const employerContributions: CalcLine[] = []
 
-  if (input.employee.status !== 'ACTIVE') {
+  const payable = new Set<string>([...WORKING_EMPLOYMENT_STATUSES, 'ON_LEAVE'])
+  if (!payable.has(input.employee.status) && !input.inactiveExceptionApproved) {
     exceptions.push({
       code: PAYROLL_EXCEPTION_CODES.EMPLOYEE_INACTIVE,
       message: 'Employee is not active for payroll.',
@@ -202,12 +209,21 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
       })
       continue
     }
+    let amount = normalizeMoney(ot.amount)
+    if (compareMoney(amount, '0.00') === 0 && input.assignment) {
+      const hoursHundredths = Math.round(Number(ot.hours) * 100)
+      const divisor = Number(input.unpaidLeaveDivisor ?? 30)
+      const denom = Math.round(divisor * 8 * 100)
+      if (hoursHundredths > 0 && denom > 0) {
+        amount = prorateMoneyByCount(basicSalary, hoursHundredths, denom)
+      }
+    }
     earnings.push({
       code: 'OVERTIME',
       name: 'Overtime',
       componentType: SALARY_COMPONENT_TYPES.EARNING,
       category: SALARY_COMPONENT_CATEGORIES.OVERTIME,
-      amount: normalizeMoney(ot.amount),
+      amount,
       source: 'overtime',
     })
   }
@@ -324,19 +340,46 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
     const remaining = normalizeMoney(advance.remainingBalance)
     const amount = compareMoney(installment, remaining) > 0 ? remaining : installment
     if (compareMoney(amount, '0.00') > 0) {
+      const isLoan = String(advance.kind).toUpperCase() === 'LOAN'
       deductions.push({
-        code: 'ADVANCE_REPAY',
-        name: 'Advance repayment',
+        code: isLoan ? 'LOAN_REPAY' : 'ADVANCE_REPAY',
+        name: isLoan ? 'Loan repayment' : 'Advance repayment',
         componentType: SALARY_COMPONENT_TYPES.DEDUCTION,
-        category: SALARY_COMPONENT_CATEGORIES.ADVANCE,
+        category: isLoan ? SALARY_COMPONENT_CATEGORIES.LOAN : SALARY_COMPONENT_CATEGORIES.ADVANCE,
         amount,
-        source: 'advance',
+        source: isLoan ? 'loan' : 'advance',
         sourceId: advance.id,
       })
     }
   }
 
   const grossBeforeRecoveries = earnings.length ? addMoney(...earnings.map((e) => e.amount)) : '0.00'
+  if (compareMoney(normalizeMoney(input.unpaidLeaveDays ?? '0.00'), '0.00') > 0) {
+    if (!input.unpaidLeaveDivisor) {
+      exceptions.push({
+        code: PAYROLL_EXCEPTION_CODES.UNAPPROVED_FORMULA,
+        message: 'Approve the unpaid-leave payroll formula before calculating this run.',
+      })
+    } else if (input.assignment) {
+      const basis =
+        String(input.dailyRateBasis ?? 'BASIC').toUpperCase() === 'GROSS'
+          ? grossBeforeRecoveries
+          : basicSalary
+      const dayUnits = Math.round(Number(input.unpaidLeaveDays ?? '0') * 100)
+      const divisorUnits = Math.round(Number(input.unpaidLeaveDivisor) * 100)
+      const amount = prorateMoneyByCount(basis, dayUnits, divisorUnits)
+      if (compareMoney(amount, '0.00') > 0) {
+        deductions.push({
+          code: 'UNPAID_LEAVE',
+          name: `Unpaid leave (${input.unpaidLeaveDays} days)`,
+          componentType: SALARY_COMPONENT_TYPES.DEDUCTION,
+          category: SALARY_COMPONENT_CATEGORIES.ABSENCE,
+          amount,
+          source: 'unpaid_leave',
+        })
+      }
+    }
+  }
   for (const recovery of input.recoveries ?? []) {
     if (recovery.currency.toUpperCase() !== currency) {
       exceptions.push({
@@ -411,6 +454,15 @@ export function calculateEmployeePayroll(input: EmployeeCalcInput): EmployeeCalc
       reimbursementCount: reimbursements.length,
       deductionCount: deductions.length,
       employerContributionCount: employerContributions.length,
+      allowanceTotal: earnings
+        .filter((line) =>
+          ['HOUSING', 'TRANSPORT', 'MEAL', 'COMMUNICATION', 'ALLOWANCE'].includes(line.category),
+        )
+        .reduce((sum, line) => addMoney(sum, line.amount), '0.00'),
+      overtimeTotal: earnings
+        .filter((line) => line.category === SALARY_COMPONENT_CATEGORIES.OVERTIME)
+        .reduce((sum, line) => addMoney(sum, line.amount), '0.00'),
+      unpaidLeaveDays: input.unpaidLeaveDays ?? 0,
       calculatedAt: new Date().toISOString(),
     },
   }

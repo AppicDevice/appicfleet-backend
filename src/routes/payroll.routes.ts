@@ -1,6 +1,10 @@
 import { Router } from 'express'
 import { PERMISSIONS } from '../constants/permissions.js'
 import {
+  approveComponentHandler,
+  approveFormulaFinanceHandler,
+  approveFormulaHrHandler,
+  approveFormulaLegalHandler,
   approveAdjustmentHandler,
   approveAdvanceHandler,
   disburseAdvanceHandler,
@@ -23,9 +27,12 @@ import {
   createRunHandler,
   createStructureHandler,
   downloadPayslipHandler,
+  getFormulaHandler,
   getPayslipHandler,
   getPeriodHandler,
   getRunHandler,
+  hrReviewRunHandler,
+  inactiveExceptionHandler,
   listAdjustmentsHandler,
   listAdvancesHandler,
   listAssignmentsHandler,
@@ -40,7 +47,10 @@ import {
   listStructuresHandler,
   payRunHandler,
   payrollSummaryHandler,
+  preparePayRunHandler,
+  reconcileRunHandler,
   reviewRunHandler,
+  saveFormulaHandler,
   submitRunHandler,
   updateComponentHandler,
   updatePeriodHandler,
@@ -63,8 +73,12 @@ import {
   createSalaryComponentBodySchema,
   createStructureBodySchema,
   listPayrollQuerySchema,
+  inactiveExceptionBodySchema,
   payRunBodySchema,
+  payrollFormulaBodySchema,
+  payrollFormulaQuerySchema,
   payrollSummaryQuerySchema,
+  reconcileRunBodySchema,
   updatePeriodBodySchema,
   updateSalaryComponentBodySchema,
 } from '../validations/payroll.validation.js'
@@ -96,6 +110,43 @@ payrollRouter.patch(
   requirePermission(PERMISSIONS.PAYROLL_COMPENSATION_MANAGE),
   validate({ params: idParamsSchema, body: updateSalaryComponentBodySchema }),
   updateComponentHandler,
+)
+payrollRouter.post(
+  '/components/:id/approve',
+  requirePermission(PERMISSIONS.PAYROLL_APPROVE),
+  validate({ params: idParamsSchema }),
+  approveComponentHandler,
+)
+
+payrollRouter.get(
+  '/formulas',
+  requirePermission(PERMISSIONS.PAYROLL_VIEW),
+  validate({ query: payrollFormulaQuerySchema }),
+  getFormulaHandler,
+)
+payrollRouter.put(
+  '/formulas',
+  requirePermission(PERMISSIONS.PAYROLL_COMPENSATION_MANAGE),
+  validate({ body: payrollFormulaBodySchema }),
+  saveFormulaHandler,
+)
+payrollRouter.post(
+  '/formulas/approve-hr',
+  requirePermission(PERMISSIONS.PAYROLL_APPROVE),
+  validate({ body: payrollFormulaQuerySchema }),
+  approveFormulaHrHandler,
+)
+payrollRouter.post(
+  '/formulas/approve-legal',
+  requirePermission(PERMISSIONS.PAYROLL_APPROVE),
+  validate({ body: payrollFormulaQuerySchema }),
+  approveFormulaLegalHandler,
+)
+payrollRouter.post(
+  '/formulas/approve-finance',
+  requirePermission(PERMISSIONS.PAYROLL_APPROVE),
+  validate({ body: payrollFormulaQuerySchema }),
+  approveFormulaFinanceHandler,
 )
 
 payrollRouter.get(
@@ -198,10 +249,22 @@ payrollRouter.post(
   submitRunHandler,
 )
 payrollRouter.post(
+  '/runs/:id/hr-review',
+  requirePermission(PERMISSIONS.PAYROLL_APPROVE),
+  validate({ params: idParamsSchema }),
+  hrReviewRunHandler,
+)
+payrollRouter.post(
   '/runs/:id/approve',
   requirePermission(PERMISSIONS.PAYROLL_APPROVE),
   validate({ params: idParamsSchema }),
   approveRunHandler,
+)
+payrollRouter.post(
+  '/runs/:id/inactive-exception',
+  requirePermission(PERMISSIONS.PAYROLL_APPROVE),
+  validate({ params: idParamsSchema, body: inactiveExceptionBodySchema }),
+  inactiveExceptionHandler,
 )
 payrollRouter.post(
   '/runs/:id/cancel',
@@ -210,10 +273,22 @@ payrollRouter.post(
   cancelRunHandler,
 )
 payrollRouter.post(
+  '/runs/:id/prepare-payment',
+  requirePermission(PERMISSIONS.PAYROLL_PAY),
+  validate({ params: idParamsSchema, body: payRunBodySchema }),
+  preparePayRunHandler,
+)
+payrollRouter.post(
   '/runs/:id/pay',
   requirePermission(PERMISSIONS.PAYROLL_PAY),
   validate({ params: idParamsSchema, body: payRunBodySchema }),
   payRunHandler,
+)
+payrollRouter.post(
+  '/runs/:id/reconcile',
+  requirePermission(PERMISSIONS.PAYROLL_PAY),
+  validate({ params: idParamsSchema, body: reconcileRunBodySchema }),
+  reconcileRunHandler,
 )
 
 payrollRouter.get(

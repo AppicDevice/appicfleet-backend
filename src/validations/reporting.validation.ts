@@ -103,6 +103,23 @@ export const profitabilityQuerySchema = reportScopeQuerySchema.extend({
   dimension: z.enum(['branch', 'customer', 'vehicle', 'vehicle_type']).optional(),
 })
 
+export const statementQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  legalEntityId: objectIdSchema.optional(),
+  fiscalPeriodId: objectIdSchema,
+  method: z.enum(['direct', 'indirect', 'DIRECT', 'INDIRECT']).optional(),
+})
+
+export const fiscalPeriodListQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  legalEntityId: objectIdSchema.optional(),
+})
+
+export const journalRegisterQuerySchema = reportScopeQuerySchema.extend({
+  status: z.string().trim().max(32).optional(),
+  sourceModule: z.string().trim().max(32).optional(),
+})
+
 export const exportQuerySchema = reportScopeQuerySchema.extend({
   kind: z.enum([
     'bookings',
@@ -128,3 +145,4 @@ export const exportQuerySchema = reportScopeQuerySchema.extend({
 export type DashboardQuery = z.infer<typeof dashboardQuerySchema>
 export type ReportScopeQuery = z.infer<typeof reportScopeQuerySchema>
 export type ExportQuery = z.infer<typeof exportQuerySchema>
+export type StatementQuery = z.infer<typeof statementQuerySchema>

@@ -1,3 +1,4 @@
+import { EINVOICE_SANDBOX_NOTE } from '../../constants/tax.js'
 import { toPublicEnum } from '../../constants/vehicles.js'
 
 function iso(value?: Date | string) {
@@ -14,6 +15,11 @@ export function toTaxCodeResource(row: Record<string, unknown>) {
     name: String(row.name),
     description: row.description ? String(row.description) : undefined,
     treatment: toPublicEnum(String(row.treatment)),
+    reportingCategory: row.reportingCategory
+      ? String(row.reportingCategory)
+      : toPublicEnum(String(row.treatment)),
+    outputAccountId: row.outputAccountId ? String(row.outputAccountId) : undefined,
+    inputAccountId: row.inputAccountId ? String(row.inputAccountId) : undefined,
     isActive: Boolean(row.isActive),
     isSystem: Boolean(row.isSystem),
     createdAt: iso(row.createdAt as Date),
@@ -123,6 +129,11 @@ export function toEInvoiceResource(row: Record<string, unknown>) {
     submittedAt: iso(row.submittedAt as Date | undefined),
     acceptedAt: iso(row.acceptedAt as Date | undefined),
     rejectedAt: iso(row.rejectedAt as Date | undefined),
+    deliveredAt: iso(row.deliveredAt as Date | undefined),
+    reportingAcknowledgedAt: iso(row.reportingAcknowledgedAt as Date | undefined),
+    formatNote: String(row.provider ?? '').toUpperCase() === 'SANDBOX' || String(row.environment ?? '').toUpperCase() !== 'PRODUCTION'
+      ? EINVOICE_SANDBOX_NOTE
+      : undefined,
     createdAt: iso(row.createdAt as Date),
     updatedAt: iso(row.updatedAt as Date),
   }

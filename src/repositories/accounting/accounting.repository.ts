@@ -79,6 +79,7 @@ function toAccount(doc: Lean) {
     id: doc._id.toString(),
     organizationId: sid(doc.organizationId),
     legalEntityId: doc.legalEntityId ? sid(doc.legalEntityId) : undefined,
+    branchId: doc.branchId ? sid(doc.branchId) : undefined,
     code: String(doc.code),
     name: String(doc.name),
     accountType: doc.accountType as AccountType,
@@ -91,17 +92,27 @@ function toAccount(doc: Lean) {
     isPostable: doc.isPostable === undefined ? true : Boolean(doc.isPostable),
     status,
     isActive: status === ACCOUNT_STATUSES.ACTIVE && Boolean(doc.isActive !== false),
+    openingBalance: doc.openingBalance ? String(doc.openingBalance) : '0.00',
+    allowOpeningBalance: Boolean(doc.allowOpeningBalance),
     version: Number(doc.version ?? 1),
     createdBy: sid(doc.createdBy),
     updatedBy: doc.updatedBy ? sid(doc.updatedBy) : undefined,
-    createdAt: doc.createdAt as Date,
-    updatedAt: doc.updatedAt as Date,
+    createdAt: (doc.createdAt as Date) ?? new Date(0),
+    updatedAt: (doc.updatedAt as Date) ?? (doc.createdAt as Date) ?? new Date(0),
   }
 }
 export type GlAccountRecord = ReturnType<typeof toAccount>
 
 export async function insertAccount(
-  input: Omit<GlAccountRecord, 'id' | 'createdAt' | 'updatedAt' | 'version'> & { version?: number },
+  input: Omit<
+    GlAccountRecord,
+    'id' | 'createdAt' | 'updatedAt' | 'version' | 'openingBalance' | 'allowOpeningBalance' | 'branchId'
+  > & {
+    version?: number
+    openingBalance?: string
+    allowOpeningBalance?: boolean
+    branchId?: string
+  },
 ) {
   try {
     const status = input.status ?? (input.isActive === false ? ACCOUNT_STATUSES.ARCHIVED : ACCOUNT_STATUSES.ACTIVE)
@@ -113,7 +124,10 @@ export async function insertAccount(
       version: input.version ?? 1,
       organizationId: oid(input.organizationId),
       legalEntityId: oid(input.legalEntityId),
+      branchId: oid(input.branchId),
       parentAccountId: oid(input.parentAccountId),
+      openingBalance: input.openingBalance ?? '0.00',
+      allowOpeningBalance: Boolean(input.allowOpeningBalance),
       createdBy: oid(input.createdBy),
       updatedBy: oid(input.updatedBy),
     })
@@ -144,6 +158,21 @@ export async function findAccountByRole(organizationId: string, role: AccountRol
   return doc ? toAccount(doc as Lean) : null
 }
 
+export async function findAccountByNameAndType(
+  organizationId: string,
+  name: string,
+  accountType: AccountType,
+) {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return null
+  const doc = await GlAccount.findOne({
+    organizationId: orgId,
+    accountType,
+    name: { $regex: `^${escapeRegex(name.trim())}$`, $options: 'i' },
+  }).lean()
+  return doc ? toAccount(doc as Lean) : null
+}
+
 export async function updateAccount(id: string, patch: Record<string, unknown>) {
   const objectId = toObjectId(id)
   if (!objectId) return null
@@ -160,7 +189,7 @@ export async function updateAccount(id: string, patch: Record<string, unknown>) 
   if (patch.status !== undefined) {
     $set.isActive = patch.status === ACCOUNT_STATUSES.ACTIVE
   } else if (patch.isActive !== undefined) {
-    $set.status = patch.isActive ? ACCOUNT_STATUSES.ACTIVE : ACCOUNT_STATUSES.ARCHIVED
+    $set.status = patch.isActive ? ACCOUNT_STATUSES.ACTIVE : ACCOUNT_STATUSES.INACTIVE
   }
   if (patch.version !== undefined) {
     $set.version = Number(patch.version)
@@ -919,4 +948,20 @@ export async function findMappedAccountId(
   if (legacy?.accountId) return sid(legacy.accountId)
   const byRole = await findAccountByRole(organizationId, role)
   return byRole?.id ?? null
+}
+
+export async function listPostedJournals(organizationId: string, legalEntityId?: string) {
+  const orgId = toObjectId(organizationId)
+  if (!orgId) return []
+  const filter: FilterQuery<unknown> = { organizationId: orgId, status: 'POSTED' }
+  if (legalEntityId) filter.legalEntityId = toObjectId(legalEntityId)
+  const docs = await JournalEntry.find(filter).lean()
+  return docs.map((doc) => toJournal(doc as Lean))
+}
+
+export async function listJournalLinesByJournalIds(journalIds: string[]) {
+  const ids = journalIds.map((id) => toObjectId(id)).filter(Boolean)
+  if (ids.length === 0) return []
+  const docs = await JournalLine.find({ journalId: { $in: ids } }).lean()
+  return docs.map((doc) => toJournalLine(doc as Lean))
 }

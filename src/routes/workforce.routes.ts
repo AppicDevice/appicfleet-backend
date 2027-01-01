@@ -20,6 +20,7 @@ import {
   getLeaveRequestHandler,
   importAttendanceHandler,
   listAttendanceHandler,
+  markAbsentHandler,
   listCorrectionsHandler,
   listEmployeeSchedulesHandler,
   listExceptionsHandler,
@@ -60,6 +61,7 @@ import {
   createScheduleBodySchema,
   createShiftBodySchema,
   importAttendanceBodySchema,
+  markAbsentBodySchema,
   leaveBalanceAdjustBodySchema,
   leaveCarryForwardBodySchema,
   leaveRequestBodySchema,
@@ -167,15 +169,21 @@ workforceRouter.get(
 )
 workforceRouter.post(
   '/attendance/clock-in',
-  requirePermission(PERMISSIONS.ATTENDANCE_CLOCK),
+  requireAnyPermission([PERMISSIONS.ATTENDANCE_CLOCK, PERMISSIONS.ATTENDANCE_MANAGE]),
   validate({ body: clockBodySchema }),
   clockInHandler,
 )
 workforceRouter.post(
   '/attendance/clock-out',
-  requirePermission(PERMISSIONS.ATTENDANCE_CLOCK),
+  requireAnyPermission([PERMISSIONS.ATTENDANCE_CLOCK, PERMISSIONS.ATTENDANCE_MANAGE]),
   validate({ body: clockBodySchema }),
   clockOutHandler,
+)
+workforceRouter.post(
+  '/attendance/mark-absent',
+  requirePermission(PERMISSIONS.ATTENDANCE_MANAGE),
+  validate({ body: markAbsentBodySchema }),
+  markAbsentHandler,
 )
 workforceRouter.post(
   '/attendance/import',

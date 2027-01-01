@@ -1,4 +1,14 @@
-import { EINVOICE_ENVIRONMENTS, EINVOICE_PROVIDERS, TAX_PRICING_MODES, VAT_REGISTRATION_STATUSES } from '../../constants/tax.js'
+import {
+  EINVOICE_ENVIRONMENTS,
+  EINVOICE_PROVIDERS,
+  TAX_ADJUSTMENT_SOURCE_TYPES,
+  TAX_ADVISER_NOTE,
+  TAX_PRICING_MODES,
+  TAX_PURCHASE_SOURCE_TYPES,
+  TAX_SALES_SOURCE_TYPES,
+  TAX_SOURCE_TYPES,
+  VAT_REGISTRATION_STATUSES,
+} from '../../constants/tax.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   countEInvoicesByStatus,
@@ -18,7 +28,7 @@ import {
 } from './tax-engine.service.js'
 import type { AccessContext } from '../../types/access.js'
 import type { RequestMeta } from '../../types/http.js'
-import { addMoney, normalizeMoney } from '../../utils/money.js'
+import { addMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission, hasPermission } from '../authorization/authorization.service.js'
 import { resolveTaxOrganization } from './tax-access.js'
@@ -54,13 +64,17 @@ export async function getApplicableContractTax(
     organizationId?: string
     legalEntityId: string
     vatApplicable?: boolean
+    taxCode?: string
     at?: Date
   },
 ) {
   if (
     !hasPermission(ctx, PERMISSIONS.TAX_VIEW) &&
     !hasPermission(ctx, PERMISSIONS.CONTRACT_CREATE) &&
-    !hasPermission(ctx, PERMISSIONS.CONTRACT_UPDATE)
+    !hasPermission(ctx, PERMISSIONS.CONTRACT_UPDATE) &&
+    !hasPermission(ctx, PERMISSIONS.EXPENSE_CREATE) &&
+    !hasPermission(ctx, PERMISSIONS.EXPENSE_EDIT) &&
+    !hasPermission(ctx, PERMISSIONS.VENDOR_BILL_CREATE)
   ) {
     assertPermission(ctx, PERMISSIONS.TAX_VIEW)
   }
@@ -73,6 +87,7 @@ export async function getApplicableContractTax(
       legalEntityId: query.legalEntityId,
       at,
       vatApplicable,
+      taxCode: query.taxCode,
       transactionType: 'CONTRACT',
     })
     return {
@@ -189,26 +204,44 @@ export async function getTaxOverview(ctx: AccessContext, query: { organizationId
 
   let taxableSales = '0.00'
   let outputVat = '0.00'
+  let inputVat = '0.00'
   let adjustments = '0.00'
   for (const row of tx.items) {
     const source = String(row.sourceType)
-    if (source === 'CREDIT_NOTE') {
-      adjustments = addMoney(adjustments, normalizeMoney(String(row.taxAmount)))
+    const taxAmount = normalizeMoney(String(row.taxAmount))
+    const taxableAmount = normalizeMoney(String(row.taxableAmount))
+    if (source === TAX_SOURCE_TYPES.CREDIT_NOTE) {
+      adjustments = addMoney(adjustments, taxAmount)
+      outputVat = subtractMoney(outputVat, taxAmount, true)
       continue
     }
-    taxableSales = addMoney(taxableSales, normalizeMoney(String(row.taxableAmount)))
-    outputVat = addMoney(outputVat, normalizeMoney(String(row.taxAmount)))
+    if (source === TAX_SOURCE_TYPES.SUPPLIER_CREDIT_NOTE) {
+      adjustments = addMoney(adjustments, taxAmount)
+      inputVat = subtractMoney(inputVat, taxAmount, true)
+      continue
+    }
+    if ((TAX_PURCHASE_SOURCE_TYPES as readonly string[]).includes(source)) {
+      inputVat = addMoney(inputVat, taxAmount)
+      continue
+    }
+    taxableSales = addMoney(taxableSales, taxableAmount)
+    outputVat = addMoney(outputVat, taxAmount)
   }
+  const netVat = subtractMoney(outputVat, inputVat, true)
 
   const einvoiceStatusCounts = await countEInvoicesByStatus(organizationId, query.legalEntityId)
   return {
     currentPeriod,
     taxableSales,
     outputVat,
+    inputVat,
+    netVat,
+    netVatPosition: Number(netVat) >= 0 ? 'payable' : 'recoverable',
     adjustments,
     transactionCount: tx.total,
     openIssues: 0,
     einvoiceStatusCounts,
+    note: TAX_ADVISER_NOTE,
   }
 }
 
@@ -244,10 +277,62 @@ export async function getVatReport(ctx: AccessContext, query: { organizationId?:
       count: current.count + 1,
     })
   }
+  const salesRegister: typeof page.items = []
+  const purchaseRegister: typeof page.items = []
+  const adjustments: typeof page.items = []
+  let outputVat = '0.00'
+  let inputVat = '0.00'
+  for (const row of page.items) {
+    const source = String(row.sourceType)
+    const taxAmount = normalizeMoney(String(row.taxAmount))
+    if ((TAX_ADJUSTMENT_SOURCE_TYPES as readonly string[]).includes(source)) adjustments.push(row)
+    if ((TAX_SALES_SOURCE_TYPES as readonly string[]).includes(source)) {
+      salesRegister.push(row)
+      outputVat =
+        source === TAX_SOURCE_TYPES.CREDIT_NOTE
+          ? subtractMoney(outputVat, taxAmount, true)
+          : addMoney(outputVat, taxAmount)
+      continue
+    }
+    if ((TAX_PURCHASE_SOURCE_TYPES as readonly string[]).includes(source)) {
+      purchaseRegister.push(row)
+      inputVat =
+        source === TAX_SOURCE_TYPES.SUPPLIER_CREDIT_NOTE
+          ? subtractMoney(inputVat, taxAmount, true)
+          : addMoney(inputVat, taxAmount)
+    }
+  }
+  const netVat = subtractMoney(outputVat, inputVat, true)
+  const mapRow = (row: (typeof page.items)[number]) => ({
+    documentNumber: row.documentNumber ? String(row.documentNumber) : undefined,
+    transactionDate: row.transactionDate,
+    sourceType: String(row.sourceType),
+    taxCode: String(row.taxCode),
+    taxTreatment: String(row.taxTreatment),
+    taxableAmount: String(row.taxableAmount),
+    taxAmount: String(row.taxAmount),
+    grossAmount: String(row.grossAmount),
+    customerDisplayName: row.customerDisplayName ? String(row.customerDisplayName) : undefined,
+  })
   return {
     legalEntityId: query.legalEntityId,
     taxPeriodId: query.taxPeriodId,
+    outputVat,
+    inputVat,
+    netVat,
+    netVatPosition: Number(netVat) >= 0 ? 'payable' : 'recoverable',
+    periodSummary: {
+      outputVat,
+      inputVat,
+      netVat,
+      salesCount: salesRegister.length,
+      purchaseCount: purchaseRegister.length,
+      adjustmentCount: adjustments.length,
+    },
+    salesRegister: salesRegister.map(mapRow),
+    purchaseRegister: purchaseRegister.map(mapRow),
+    adjustments: adjustments.map(mapRow),
     rows: [...grouped.values()],
-    note: 'Aggregated from immutable tax transaction snapshots. Not a filed tax return.',
+    note: TAX_ADVISER_NOTE,
   }
 }

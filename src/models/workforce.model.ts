@@ -27,6 +27,7 @@ const workScheduleSchema = new Schema(
   {
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
     legalEntityId: { type: Schema.Types.ObjectId, ref: 'LegalEntity' },
+    branchId: { type: Schema.Types.ObjectId, ref: 'Branch' },
     code: { type: String, required: true, trim: true, uppercase: true, maxlength: 32 },
     name: { type: String, required: true, trim: true, maxlength: 200 },
     nameAr: { type: String, trim: true, maxlength: 200 },
@@ -64,6 +65,7 @@ const shiftDefinitionSchema = new Schema(
   {
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
     legalEntityId: { type: Schema.Types.ObjectId, ref: 'LegalEntity' },
+    branchId: { type: Schema.Types.ObjectId, ref: 'Branch' },
     code: { type: String, required: true, trim: true, uppercase: true, maxlength: 32 },
     name: { type: String, required: true, trim: true, maxlength: 200 },
     nameAr: { type: String, trim: true, maxlength: 200 },
@@ -96,6 +98,7 @@ const employeeScheduleAssignmentSchema = new Schema(
     employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
     workScheduleId: { type: Schema.Types.ObjectId, ref: 'WorkSchedule' },
     shiftDefinitionId: { type: Schema.Types.ObjectId, ref: 'ShiftDefinition' },
+    rotationShiftIds: { type: [{ type: Schema.Types.ObjectId, ref: 'ShiftDefinition' }], default: [] },
     effectiveFrom: { type: Date, required: true },
     effectiveTo: { type: Date },
     status: {
@@ -261,6 +264,7 @@ const leaveTypeSchema = new Schema(
     description: { type: String, trim: true, maxlength: 2000 },
     paid: { type: Boolean, default: true },
     requiresApproval: { type: Boolean, default: true },
+    requiresHrApproval: { type: Boolean, default: true },
     requiresDocument: { type: Boolean, default: false },
     status: {
       type: String,
@@ -462,6 +466,10 @@ const attendanceOvertimeSchema = new Schema(
 )
 attendanceOvertimeSchema.index({ organizationId: 1, employeeId: 1, workDate: 1 })
 attendanceOvertimeSchema.index({ organizationId: 1, status: 1, workDate: 1 })
+attendanceOvertimeSchema.index(
+  { organizationId: 1, attendanceRecordId: 1 },
+  { unique: true, sparse: true },
+)
 
 const attendanceImportBatchSchema = new Schema(
   {

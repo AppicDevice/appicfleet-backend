@@ -115,10 +115,16 @@ export function mapRun(row: PayrollRunRecord, includeTotals = true) {
     netTotal: includeTotals ? row.netTotal : undefined,
     employerCostTotal: includeTotals ? row.employerCostTotal : undefined,
     calculatedAt: row.calculatedAt?.toISOString(),
+    submittedAt: row.submittedAt?.toISOString(),
+    hrReviewedAt: row.hrReviewedAt?.toISOString(),
+    financeApprovedAt: row.financeApprovedAt?.toISOString(),
     approvedAt: row.approvedAt?.toISOString(),
     paidAt: row.paidAt?.toISOString(),
+    reconciledAt: row.reconciledAt?.toISOString(),
     accountingJournalId: row.accountingJournalId,
     paymentJournalId: row.paymentJournalId,
+    bankFileHash: row.bankFileHash,
+    inactiveExceptionApprovals: row.inactiveExceptionApprovals.map((item) => item.employeeId),
     recalculationCount: row.recalculationCount,
     notes: row.notes,
     createdAt: row.createdAt.toISOString(),
@@ -149,6 +155,15 @@ export function mapCalculation(row: PayrollCalculationRecord, includeSensitive =
     employerCost: includeSensitive ? row.employerCost : undefined,
     exceptions: row.exceptions,
     hasExceptions: row.hasExceptions,
+    snapshot: includeSensitive ? row.snapshot : undefined,
+    allowanceTotal:
+      includeSensitive && row.snapshot && typeof row.snapshot === 'object'
+        ? (row.snapshot as Record<string, unknown>).allowanceTotal
+        : undefined,
+    overtimeTotal:
+      includeSensitive && row.snapshot && typeof row.snapshot === 'object'
+        ? (row.snapshot as Record<string, unknown>).overtimeTotal
+        : undefined,
     calculatedAt: row.calculatedAt.toISOString(),
   }
 }

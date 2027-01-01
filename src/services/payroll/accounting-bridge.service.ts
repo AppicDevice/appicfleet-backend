@@ -6,6 +6,7 @@ import {
 } from '../../constants/accounting.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { findMappedAccountId } from '../../repositories/accounting/accounting.repository.js'
+import { resolveOperatingBankGlId } from '../banking/bank-gl.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict } from '../../utils/httpErrors.js'
 import { addMoney, normalizeMoney, subtractMoney } from '../../utils/money.js'
@@ -17,6 +18,10 @@ async function requireMapped(
   legalEntityId: string,
   role: AccountRole,
 ): Promise<string> {
+  if (role === ACCOUNT_ROLES.BANK) {
+    const bankGl = await resolveOperatingBankGlId(organizationId, legalEntityId)
+    if (bankGl) return bankGl
+  }
   const accountId = await findMappedAccountId(organizationId, legalEntityId, role)
   if (!accountId) {
     throw conflict(`Account mapping for role ${role.toLowerCase()} is not configured.`)
@@ -103,25 +108,43 @@ export async function postPayrollAccrual(
   }
   lines.push({ accountId: payable, debit: '0.00', credit: net })
 
-  const draft = await createJournalDraft(
-    ctx,
-    {
+  try {
+    const draft = await createJournalDraft(
+      ctx,
+      {
+        organizationId: input.organizationId,
+        legalEntityId: input.legalEntityId,
+        branchId: input.branchId,
+        journalType: JOURNAL_TYPES.SYSTEM,
+        accountingDate: input.accountingDate,
+        description: input.description,
+        currency: input.currency,
+        sourceModule: SOURCE_MODULES.PAYROLL,
+        sourceType: 'PAYROLL_ACCRUAL',
+        sourceId: input.payrollRunId,
+        sourceIdempotencyKey: `payroll:accrual:${input.payrollRunId}`,
+        lines,
+      },
+      meta,
+    )
+    return postJournal(ctx, draft.id, meta)
+  } catch (error) {
+    const { recordIntegrationFailure } = await import('../integration/integration.service.js')
+    await recordIntegrationFailure({
       organizationId: input.organizationId,
-      legalEntityId: input.legalEntityId,
-      branchId: input.branchId,
-      journalType: JOURNAL_TYPES.SYSTEM,
-      accountingDate: input.accountingDate,
-      description: input.description,
-      currency: input.currency,
-      sourceModule: SOURCE_MODULES.PAYROLL,
-      sourceType: 'PAYROLL_ACCRUAL',
-      sourceId: input.payrollRunId,
-      sourceIdempotencyKey: `payroll:accrual:${input.payrollRunId}`,
-      lines,
-    },
-    meta,
-  )
-  return postJournal(ctx, draft.id, meta)
+      actorUserId: ctx.userId,
+      correlationId: meta.correlationId,
+      sourceModule: 'payroll',
+      workflow: 'payroll.accrual',
+      aggregateType: 'payroll_run',
+      aggregateId: input.payrollRunId,
+      idempotencyKey: `outbox:payroll:accrual:${input.payrollRunId}`,
+      reason: error instanceof Error ? error.message : 'Payroll accrual post failed',
+      recoveryHint: 'Fix account mappings or the fiscal period, then post the payroll run again. Key payroll:accrual:{runId} is reused.',
+      retryable: false,
+    })
+    throw error
+  }
 }
 
 /**
@@ -161,23 +184,41 @@ export async function postPayrollPaymentClearing(
     { accountId: cashOrBank, debit: '0.00', credit: amount },
   ]
 
-  const draft = await createJournalDraft(
-    ctx,
-    {
+  try {
+    const draft = await createJournalDraft(
+      ctx,
+      {
+        organizationId: input.organizationId,
+        legalEntityId: input.legalEntityId,
+        branchId: input.branchId,
+        journalType: JOURNAL_TYPES.PAYMENT,
+        accountingDate: input.accountingDate,
+        description: input.description,
+        currency: input.currency,
+        sourceModule: SOURCE_MODULES.PAYROLL,
+        sourceType: 'PAYROLL_PAYMENT',
+        sourceId: input.payrollRunId,
+        sourceIdempotencyKey: `payroll:payment:${input.payrollRunId}`,
+        lines,
+      },
+      meta,
+    )
+    return postJournal(ctx, draft.id, meta)
+  } catch (error) {
+    const { recordIntegrationFailure } = await import('../integration/integration.service.js')
+    await recordIntegrationFailure({
       organizationId: input.organizationId,
-      legalEntityId: input.legalEntityId,
-      branchId: input.branchId,
-      journalType: JOURNAL_TYPES.PAYMENT,
-      accountingDate: input.accountingDate,
-      description: input.description,
-      currency: input.currency,
-      sourceModule: SOURCE_MODULES.PAYROLL,
-      sourceType: 'PAYROLL_PAYMENT',
-      sourceId: input.payrollRunId,
-      sourceIdempotencyKey: `payroll:payment:${input.payrollRunId}`,
-      lines,
-    },
-    meta,
-  )
-  return postJournal(ctx, draft.id, meta)
+      actorUserId: ctx.userId,
+      correlationId: meta.correlationId,
+      sourceModule: 'payroll',
+      workflow: 'payroll.payment',
+      aggregateType: 'payroll_run',
+      aggregateId: input.payrollRunId,
+      idempotencyKey: `outbox:payroll:payment:${input.payrollRunId}`,
+      reason: error instanceof Error ? error.message : 'Payroll payment post failed',
+      recoveryHint: 'Fix BANK/CASH mapping, then pay the payroll run again. Key payroll:payment:{runId} is reused.',
+      retryable: false,
+    })
+    throw error
+  }
 }

@@ -57,6 +57,7 @@ function mapSchedule(doc: LeanDoc) {
   return {
     ...mapBase(doc),
     legalEntityId: doc.legalEntityId ? sid(doc.legalEntityId) : undefined,
+    branchId: doc.branchId ? sid(doc.branchId) : undefined,
     code: sid(doc.code),
     name: sid(doc.name),
     nameAr: doc.nameAr ? sid(doc.nameAr) : undefined,
@@ -77,6 +78,7 @@ function mapShift(doc: LeanDoc) {
   return {
     ...mapBase(doc),
     legalEntityId: doc.legalEntityId ? sid(doc.legalEntityId) : undefined,
+    branchId: doc.branchId ? sid(doc.branchId) : undefined,
     code: sid(doc.code),
     name: sid(doc.name),
     nameAr: doc.nameAr ? sid(doc.nameAr) : undefined,
@@ -101,6 +103,9 @@ function mapAssignment(doc: LeanDoc) {
     employeeId: sid(doc.employeeId),
     workScheduleId: doc.workScheduleId ? sid(doc.workScheduleId) : undefined,
     shiftDefinitionId: doc.shiftDefinitionId ? sid(doc.shiftDefinitionId) : undefined,
+    rotationShiftIds: Array.isArray(doc.rotationShiftIds)
+      ? (doc.rotationShiftIds as unknown[]).map((id) => sid(id))
+      : [],
     effectiveFrom: doc.effectiveFrom as Date,
     effectiveTo: doc.effectiveTo as Date | undefined,
     status: sid(doc.status),
@@ -198,6 +203,7 @@ function mapLeaveType(doc: LeanDoc) {
     description: doc.description ? sid(doc.description) : undefined,
     paid: Boolean(doc.paid),
     requiresApproval: Boolean(doc.requiresApproval),
+    requiresHrApproval: doc.requiresHrApproval !== false,
     requiresDocument: Boolean(doc.requiresDocument),
     status: sid(doc.status),
     createdBy: sid(doc.createdBy),
@@ -316,6 +322,7 @@ export async function insertWorkSchedule(data: Record<string, unknown>) {
     ...data,
     organizationId: oid(String(data.organizationId)),
     legalEntityId: oid(data.legalEntityId as string | undefined),
+    branchId: oid(data.branchId as string | undefined),
     createdBy: oid(String(data.createdBy)),
   })
   return mapSchedule(doc.toObject() as LeanDoc)
@@ -354,6 +361,7 @@ export async function insertShiftDefinition(data: Record<string, unknown>) {
     ...data,
     organizationId: oid(String(data.organizationId)),
     legalEntityId: oid(data.legalEntityId as string | undefined),
+    branchId: oid(data.branchId as string | undefined),
     createdBy: oid(String(data.createdBy)),
   })
   return mapShift(doc.toObject() as LeanDoc)
@@ -396,6 +404,9 @@ export async function insertScheduleAssignment(data: Record<string, unknown>) {
     employeeId: oid(String(data.employeeId)),
     workScheduleId: oid(data.workScheduleId as string | undefined),
     shiftDefinitionId: oid(data.shiftDefinitionId as string | undefined),
+    rotationShiftIds: Array.isArray(data.rotationShiftIds)
+      ? (data.rotationShiftIds as string[]).map((id) => oid(id))
+      : [],
     previousAssignmentId: oid(data.previousAssignmentId as string | undefined),
     createdBy: oid(String(data.createdBy)),
   })
@@ -517,6 +528,7 @@ export async function findAttendanceByEmployeeDate(
 export async function updateAttendance(id: string, patch: Record<string, unknown>, expectedVersion?: never) {
   void expectedVersion
   if (patch.updatedBy) patch.updatedBy = oid(String(patch.updatedBy))
+  if (patch.leaveRequestId) patch.leaveRequestId = oid(String(patch.leaveRequestId))
   const doc = await AttendanceRecordModel.findByIdAndUpdate(oid(id), { $set: patch }, { new: true }).lean()
   return doc ? mapAttendance(doc as LeanDoc) : null
 }
@@ -998,6 +1010,25 @@ export async function listLeaveRequests(filter: {
   return { items: (items as LeanDoc[]).map(mapLeaveRequest), total }
 }
 
+export async function findOverlappingLeaveRequest(input: {
+  organizationId: string
+  employeeId: string
+  startDate: string
+  endDate: string
+  excludeId?: string
+}) {
+  const query: FilterQuery<typeof LeaveRequestModel> = {
+    organizationId: oid(input.organizationId),
+    employeeId: oid(input.employeeId),
+    status: { $in: ['SUBMITTED', 'UNDER_REVIEW', 'APPROVED'] },
+    startDate: { $lte: input.endDate },
+    endDate: { $gte: input.startDate },
+  }
+  if (input.excludeId) query._id = { $ne: oid(input.excludeId) }
+  const doc = await LeaveRequestModel.findOne(query).lean()
+  return doc ? mapLeaveRequest(doc as LeanDoc) : null
+}
+
 export async function findApprovedLeaveCoveringDate(
   organizationId: string,
   employeeId: string,
@@ -1105,16 +1136,38 @@ export async function findHolidayForDate(
 }
 
 export async function insertAttendanceOvertime(data: Record<string, unknown>) {
-  const doc = await AttendanceOvertimeModel.create({
-    ...data,
-    organizationId: oid(String(data.organizationId)),
-    legalEntityId: oid(String(data.legalEntityId)),
-    branchId: oid(String(data.branchId)),
-    employeeId: oid(String(data.employeeId)),
-    attendanceRecordId: oid(data.attendanceRecordId as string | undefined),
-    createdBy: oid(String(data.createdBy)),
-  })
-  return mapOvertime(doc.toObject() as LeanDoc)
+  try {
+    const doc = await AttendanceOvertimeModel.create({
+      ...data,
+      organizationId: oid(String(data.organizationId)),
+      legalEntityId: oid(String(data.legalEntityId)),
+      branchId: oid(String(data.branchId)),
+      employeeId: oid(String(data.employeeId)),
+      attendanceRecordId: oid(data.attendanceRecordId as string | undefined),
+      createdBy: oid(String(data.createdBy)),
+    })
+    return mapOvertime(doc.toObject() as LeanDoc)
+  } catch (error) {
+    if (data.attendanceRecordId && isDuplicateKey(error)) {
+      const existing = await AttendanceOvertimeModel.findOne({
+        organizationId: oid(String(data.organizationId)),
+        attendanceRecordId: oid(String(data.attendanceRecordId)),
+      }).lean()
+      if (existing) return mapOvertime(existing as LeanDoc)
+    }
+    throw error
+  }
+}
+
+export async function findAttendanceOvertimeByRecordId(
+  organizationId: string,
+  attendanceRecordId: string,
+) {
+  const doc = await AttendanceOvertimeModel.findOne({
+    organizationId: oid(organizationId),
+    attendanceRecordId: oid(attendanceRecordId),
+  }).lean()
+  return doc ? mapOvertime(doc as LeanDoc) : null
 }
 
 export async function findAttendanceOvertimeById(id: string) {

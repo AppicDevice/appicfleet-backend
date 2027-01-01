@@ -5,9 +5,11 @@ import { logger } from './lib/logger/index.js'
 import { registerBookingJobs } from './services/bookings/hold-expiry.js'
 import { startScheduler } from './services/jobs/scheduler.js'
 import { registerRecruitmentJobs } from './services/recruitment/recruitment-jobs.js'
+import { registerIntegrationJobs } from './services/integration/integration-jobs.js'
 
 registerBookingJobs()
 registerRecruitmentJobs()
+registerIntegrationJobs()
 startScheduler()
 
 const server = app.listen(env.port, () => {

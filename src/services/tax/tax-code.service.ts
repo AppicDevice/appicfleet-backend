@@ -42,6 +42,11 @@ export async function listTaxCodeDirectory(ctx: AccessContext, query: Record<str
       return {
         ...toTaxCodeResource(row),
         currentRatePercent: rate ? String((rate as { ratePercent: string }).ratePercent) : undefined,
+        currentEffectiveFrom: rate
+          ? ((rate as { effectiveFrom: Date }).effectiveFrom instanceof Date
+            ? (rate as { effectiveFrom: Date }).effectiveFrom.toISOString()
+            : String((rate as { effectiveFrom: Date }).effectiveFrom))
+          : undefined,
       }
     }),
   )
@@ -57,6 +62,9 @@ export async function createTaxCode(
     name: string
     description?: string
     treatment: string
+    reportingCategory?: string
+    outputAccountId?: string
+    inputAccountId?: string
     ratePercent: string
     effectiveFrom: Date
   },
@@ -73,6 +81,9 @@ export async function createTaxCode(
     name: body.name.trim(),
     description: body.description,
     treatment: body.treatment.toUpperCase(),
+    reportingCategory: (body.reportingCategory || body.treatment).trim(),
+    outputAccountId: body.outputAccountId,
+    inputAccountId: body.inputAccountId,
     isActive: true,
     isSystem: false,
     createdBy: ctx.userId,
@@ -99,7 +110,14 @@ export async function createTaxCode(
 export async function updateTaxCodeRecord(
   ctx: AccessContext,
   id: string,
-  body: { name?: string; description?: string; isActive?: boolean },
+  body: {
+    name?: string
+    description?: string
+    reportingCategory?: string
+    outputAccountId?: string
+    inputAccountId?: string
+    isActive?: boolean
+  },
   meta: RequestMeta,
 ) {
   assertPermission(ctx, PERMISSIONS.TAX_MANAGE_CODES)
@@ -109,6 +127,9 @@ export async function updateTaxCodeRecord(
   const updated = await updateTaxCode(id, {
     ...(body.name !== undefined ? { name: body.name.trim() } : {}),
     ...(body.description !== undefined ? { description: body.description } : {}),
+    ...(body.reportingCategory !== undefined ? { reportingCategory: body.reportingCategory.trim() } : {}),
+    ...(body.outputAccountId !== undefined ? { outputAccountId: body.outputAccountId } : {}),
+    ...(body.inputAccountId !== undefined ? { inputAccountId: body.inputAccountId } : {}),
     ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
     updatedBy: ctx.userId,
   })
@@ -177,6 +198,9 @@ export async function seedDefaultTaxCodes(
     const existing = await findTaxCodeByCode(organizationId, seed.code)
     if (existing) {
       if (existing.legalEntityId) await unsetTaxCodeLegalEntity(existing.id)
+      if (!existing.reportingCategory) {
+        await updateTaxCode(existing.id, { reportingCategory: seed.treatment })
+      }
       const rates = await listTaxRates(existing.id)
       if (rates.length === 0) {
         await insertTaxRate({
@@ -195,6 +219,7 @@ export async function seedDefaultTaxCodes(
       name: seed.name,
       description: seed.description,
       treatment: seed.treatment,
+      reportingCategory: seed.treatment,
       isActive: true,
       isSystem: true,
       createdBy: ctx.userId,

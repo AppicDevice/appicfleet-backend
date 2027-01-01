@@ -95,6 +95,7 @@ export type InvoiceRecord = {
   rentalDays?: number
   finesTotal?: string
   source?: string
+  kind?: string
   createdBy: string
   postedBy?: string
   postedAt?: Date
@@ -280,6 +281,7 @@ function toInvoice(doc: LeanDoc): InvoiceRecord {
     rentalDays: doc.rentalDays != null ? Number(doc.rentalDays) : undefined,
     finesTotal: doc.finesTotal != null ? String(doc.finesTotal) : undefined,
     source: doc.source ? String(doc.source) : undefined,
+    kind: doc.kind ? String(doc.kind) : undefined,
     createdBy: strId(doc.createdBy),
     postedBy: doc.postedBy ? strId(doc.postedBy) : undefined,
     postedAt: doc.postedAt as Date | undefined,
@@ -632,8 +634,12 @@ export async function updateInvoiceDraft(
   if (patch.contractId === null) set.contractId = undefined
   else if (patch.contractId) set.contractId = oid(patch.contractId)
   if (patch.notes === null) set.notes = undefined
+  const statuses =
+    expectedStatus === DOC_STATUSES.DRAFT || expectedStatus === DOC_STATUSES.APPROVED
+      ? [DOC_STATUSES.DRAFT, DOC_STATUSES.APPROVED]
+      : [expectedStatus]
   const doc = await Invoice.findOneAndUpdate(
-    { _id: objectId, status: expectedStatus },
+    { _id: objectId, status: expectedStatus === DOC_STATUSES.DRAFT ? { $in: statuses } : expectedStatus },
     { $set: set },
     { returnDocument: 'after' },
   ).lean()
@@ -1551,6 +1557,13 @@ export async function findDepositById(id: string): Promise<DepositRecord | null>
   const objectId = toObjectId(id)
   if (!objectId) return null
   const doc = await Deposit.findById(objectId).lean()
+  return doc ? toDeposit(doc as LeanDoc) : null
+}
+
+export async function findDepositByPaymentId(paymentId: string): Promise<DepositRecord | null> {
+  const objectId = toObjectId(paymentId)
+  if (!objectId) return null
+  const doc = await Deposit.findOne({ paymentId: objectId }).lean()
   return doc ? toDeposit(doc as LeanDoc) : null
 }
 

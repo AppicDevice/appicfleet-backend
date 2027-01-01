@@ -320,3 +320,22 @@ export function isDepreciableOwnership(type: OwnershipType): boolean {
 export function isPurchasableOwnership(type: OwnershipType): boolean {
   return type === OWNERSHIP_TYPES.COMPANY || type === OWNERSHIP_TYPES.FINANCED
 }
+
+/**
+ * Accounting treatment driven by ownership. Investor distributions are a payable,
+ * not an operating expense. Leased/borrowed vehicles stay off the fixed-asset register.
+ */
+export function ownershipAccountingTreatment(type: OwnershipType): string {
+  switch (type) {
+    case OWNERSHIP_TYPES.COMPANY:
+      return 'capitalize_and_depreciate'
+    case OWNERSHIP_TYPES.FINANCED:
+      return 'capitalize_and_depreciate_with_finance_liability'
+    case OWNERSHIP_TYPES.LEASED:
+      return 'lease_expense_no_asset'
+    case OWNERSHIP_TYPES.BORROWED:
+      return 'borrow_charges_no_asset'
+    case OWNERSHIP_TYPES.INVESTOR:
+      return 'investor_payable_profit_share'
+  }
+}

@@ -264,6 +264,27 @@ export const linkUserBodySchema = z.object({
   userId: objectIdSchema,
 })
 
+export const salaryRevisionBodySchema = z.object({
+  newSalary: moneySchema,
+  newAllowance: moneySchema.optional(),
+  effectiveAt: instantSchema,
+  reason: z.string().trim().min(1).max(1000),
+})
+
+export const promoteBodySchema = z.object({
+  positionId: objectIdSchema,
+  jobTitle: optionalText(200),
+  effectiveAt: instantSchema.optional(),
+  reason: optionalText(1000),
+})
+
+export const disciplinaryBodySchema = z.object({
+  incidentOn: instantSchema,
+  category: z.string().trim().min(1).max(80),
+  summary: z.string().trim().min(1).max(2000),
+  actionTaken: optionalText(1000),
+})
+
 export const createDepartmentBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema,

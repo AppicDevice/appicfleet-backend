@@ -17,6 +17,9 @@ import {
   listPeriodsHandler,
   listYearsHandler,
   overviewHandler,
+} from '../controllers/accounting/accounting.controller.js'
+import { accountingReconciliationHandler } from '../controllers/accounting/reconciliation.controller.js'
+import {
   postJournalHandler,
   reopenPeriodHandler,
   reverseJournalHandler,
@@ -49,6 +52,7 @@ import {
   listAccrualsHandler,
   previewAccrualHandler,
   recognizeAccrualHandler,
+  revenueConceptsHandler,
 } from '../controllers/accounting/accrual.controller.js'
 import {
   addReconciliationHandler,
@@ -61,16 +65,24 @@ import {
   updateChecklistHandler,
 } from '../controllers/accounting/close.controller.js'
 import {
+  capitalizeAssetHandler,
   createAssetHandler,
+  disposeAssetHandler,
   getAssetHandler,
+  getAssetScheduleHandler,
+  impairAssetHandler,
   listAssetsHandler,
   previewDepreciationHandler,
+  revalueAssetHandler,
   runDepreciationHandler,
+  transferAssetHandler,
   updateAssetHandler,
 } from '../controllers/accounting/depreciation.controller.js'
 import {
+  activateAgreementHandler,
   createAgreementHandler,
   createInvestorHandler,
+  settleInvestorHandler,
   getAgreementHandler,
   listAgreementsHandler,
   listInvestorsHandler,
@@ -103,6 +115,7 @@ import {
   createAccrualBodySchema,
   listAccrualsQuerySchema,
   recognizeAccrualBodySchema,
+  revenueConceptsQuerySchema,
 } from '../validations/accounting-accrual.validation.js'
 import {
   closeChecklistBodySchema,
@@ -112,16 +125,24 @@ import {
   unlockPeriodBodySchema,
 } from '../validations/accounting-close.validation.js'
 import {
+  capitalizeAssetBodySchema,
   createAssetBodySchema,
+  disposeAssetBodySchema,
+  impairAssetBodySchema,
   listAssetsQuerySchema,
+  previewDepreciationQuerySchema,
+  revalueAssetBodySchema,
   runDepreciationBodySchema,
+  transferAssetBodySchema,
   updateAssetBodySchema,
 } from '../validations/accounting-depreciation.validation.js'
 import {
   createAgreementBodySchema,
   createInvestorBodySchema,
   listFinancingQuerySchema,
+  previewPaymentQuerySchema,
   recordPaymentBodySchema,
+  settleInvestorBodySchema,
 } from '../validations/accounting-financing.validation.js'
 import {
   createRecurringBodySchema,
@@ -143,6 +164,7 @@ import {
   listPeriodsQuerySchema,
   mappingBodySchema,
   overviewQuerySchema,
+  reconciliationQuerySchema,
   optionalReasonBodySchema,
   reasonBodySchema,
   seedChartBodySchema,
@@ -171,6 +193,12 @@ accountingRouter.post(
 )
 
 accountingRouter.get('/overview', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ query: overviewQuerySchema }), overviewHandler)
+accountingRouter.get(
+  '/reconciliation',
+  requirePermission(PERMISSIONS.ACCOUNTING_VIEW),
+  validate({ query: reconciliationQuerySchema }),
+  accountingReconciliationHandler,
+)
 
 /** D002 — Chart of accounts (hybrid system/custom + effective mapping). */
 accountingRouter.get(
@@ -223,6 +251,7 @@ accountingRouter.post('/fiscal-periods/:id/unlock', requirePermission(PERMISSION
 
 /** D004 — accrual revenue */
 accountingRouter.get('/accruals', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ query: listAccrualsQuerySchema }), listAccrualsHandler)
+accountingRouter.get('/accruals/concepts', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ query: revenueConceptsQuerySchema }), revenueConceptsHandler)
 accountingRouter.post('/accruals', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_ACCRUALS), validate({ body: createAccrualBodySchema }), createAccrualHandler)
 accountingRouter.get('/accruals/:id', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ params: idParamsSchema }), getAccrualHandler)
 accountingRouter.get('/accruals/:id/preview', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ params: idParamsSchema }), previewAccrualHandler)
@@ -233,17 +262,25 @@ accountingRouter.get('/assets', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), 
 accountingRouter.post('/assets', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_ASSETS), validate({ body: createAssetBodySchema }), createAssetHandler)
 accountingRouter.get('/assets/:id', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ params: idParamsSchema }), getAssetHandler)
 accountingRouter.patch('/assets/:id', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_ASSETS), validate({ params: idParamsSchema, body: updateAssetBodySchema }), updateAssetHandler)
-accountingRouter.get('/assets/:id/depreciation/preview', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ params: idParamsSchema }), previewDepreciationHandler)
+accountingRouter.post('/assets/:id/capitalize', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_ASSETS), validate({ params: idParamsSchema, body: capitalizeAssetBodySchema }), capitalizeAssetHandler)
+accountingRouter.get('/assets/:id/schedule', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ params: idParamsSchema }), getAssetScheduleHandler)
+accountingRouter.get('/assets/:id/depreciation/preview', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ params: idParamsSchema, query: previewDepreciationQuerySchema }), previewDepreciationHandler)
 accountingRouter.post('/assets/:id/depreciation/run', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_ASSETS), validate({ params: idParamsSchema, body: runDepreciationBodySchema }), runDepreciationHandler)
+accountingRouter.post('/assets/:id/dispose', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_ASSETS), validate({ params: idParamsSchema, body: disposeAssetBodySchema }), disposeAssetHandler)
+accountingRouter.post('/assets/:id/transfer', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_ASSETS), validate({ params: idParamsSchema, body: transferAssetBodySchema }), transferAssetHandler)
+accountingRouter.post('/assets/:id/revalue', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_ASSETS), validate({ params: idParamsSchema, body: revalueAssetBodySchema }), revalueAssetHandler)
+accountingRouter.post('/assets/:id/impair', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_ASSETS), validate({ params: idParamsSchema, body: impairAssetBodySchema }), impairAssetHandler)
 
 /** D006 — ownership and financing */
 accountingRouter.get('/financing/agreements', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ query: listFinancingQuerySchema }), listAgreementsHandler)
 accountingRouter.post('/financing/agreements', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_FINANCING), validate({ body: createAgreementBodySchema }), createAgreementHandler)
 accountingRouter.get('/financing/agreements/:id', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ params: idParamsSchema }), getAgreementHandler)
-accountingRouter.get('/financing/agreements/:id/payments/preview', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ params: idParamsSchema }), previewPaymentHandler)
+accountingRouter.post('/financing/agreements/:id/activate', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_FINANCING), validate({ params: idParamsSchema }), activateAgreementHandler)
+accountingRouter.get('/financing/agreements/:id/payments/preview', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ params: idParamsSchema, query: previewPaymentQuerySchema }), previewPaymentHandler)
 accountingRouter.post('/financing/agreements/:id/payments', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_FINANCING), validate({ params: idParamsSchema, body: recordPaymentBodySchema }), recordPaymentHandler)
 accountingRouter.get('/financing/investors', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ query: listFinancingQuerySchema }), listInvestorsHandler)
 accountingRouter.post('/financing/investors', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_FINANCING), validate({ body: createInvestorBodySchema }), createInvestorHandler)
+accountingRouter.post('/financing/investors/:id/settle', requirePermission(PERMISSIONS.ACCOUNTING_MANAGE_FINANCING), validate({ params: idParamsSchema, body: settleInvestorBodySchema }), settleInvestorHandler)
 
 /** D010 — financial close */
 accountingRouter.get('/close-runs', requirePermission(PERMISSIONS.ACCOUNTING_VIEW), validate({ query: listCloseRunsQuerySchema }), listCloseRunsHandler)

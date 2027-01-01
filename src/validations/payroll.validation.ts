@@ -147,6 +147,28 @@ export const payRunBodySchema = z.object({
   provider: optionalText(80),
 })
 
+export const reconcileRunBodySchema = z.object({
+  reconciliationReference: z.string().trim().min(1).max(120),
+})
+
+export const inactiveExceptionBodySchema = z.object({
+  employeeId: objectIdSchema,
+  reason: z.string().trim().min(2).max(500),
+})
+
+export const payrollFormulaBodySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  unpaidLeaveDivisor: z.string().trim().min(1).max(12),
+  dailyRateBasis: z.enum(['basic', 'gross', 'BASIC', 'GROSS']).optional(),
+  eosSalaryBasis: z.enum(['basic', 'gross', 'BASIC', 'GROSS']).optional(),
+  eosDaysPerYear: moneySchema.optional(),
+  eosMaxDays: moneySchema.optional(),
+})
+
+export const payrollFormulaQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+})
+
 export const createBonusBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   employeeId: objectIdSchema,

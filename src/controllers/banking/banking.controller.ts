@@ -12,8 +12,12 @@ import {
   getBankCheque,
   getBankStatement,
   getBankTransfer,
+  autoMatchBankStatement,
+  createBankCharge,
+  ignoreStatementLine,
   importBankStatement,
   listBankAccountDirectory,
+  listBankTransactionDirectory,
   listChequeDirectory,
   listStatementDirectory,
   listTransferDirectory,
@@ -27,8 +31,10 @@ import { asyncHandler } from '../../utils/asyncHandler.js'
 import type { CustomerIdParams } from '../../validations/customer.validation.js'
 import type {
   CreateBankAccountBody,
+  CreateBankChargeBody,
   CreateBankChequeBody,
   CreateBankTransferBody,
+  IgnoreStatementLineBody,
   ImportBankStatementBody,
   MatchStatementLineBody,
   UpdateBankAccountBody,
@@ -77,6 +83,26 @@ export const importBankStatementHandler = asyncHandler(async (req, res) => {
 export const matchStatementLineHandler = asyncHandler(async (req, res) => {
   const { params, body } = getValidated<ValidatedRequest<MatchStatementLineBody, unknown, CustomerIdParams>>(req)
   sendSuccess(res, 'Statement line matched successfully.', await matchStatementLine(requireAccess(req), params.id, body, getRequestMeta(req)))
+})
+
+export const autoMatchBankStatementHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Statement lines auto-matched successfully.', await autoMatchBankStatement(requireAccess(req), params.id, getRequestMeta(req)))
+})
+
+export const ignoreStatementLineHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<IgnoreStatementLineBody, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Statement line ignored successfully.', await ignoreStatementLine(requireAccess(req), params.id, body, getRequestMeta(req)))
+})
+
+export const listBankTransactionsHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, { bankAccountId: string; organizationId?: string }>>(req)
+  sendSuccess(res, 'Bank transactions loaded successfully.', await listBankTransactionDirectory(requireAccess(req), query))
+})
+
+export const createBankChargeHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<CreateBankChargeBody>>(req)
+  sendSuccess(res, 'Bank charge posted successfully.', await createBankCharge(requireAccess(req), body, getRequestMeta(req)), 201)
 })
 
 export const reconcileBankStatementHandler = asyncHandler(async (req, res) => {

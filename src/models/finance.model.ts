@@ -44,6 +44,7 @@ const invoiceSchema = new Schema(
     rentalDays: { type: Number, min: 0 },
     finesTotal: optionalMoney,
     source: { type: String, trim: true, uppercase: true, maxlength: 32 },
+    kind: { type: String, trim: true, uppercase: true, maxlength: 32 },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     postedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     postedAt: { type: Date },

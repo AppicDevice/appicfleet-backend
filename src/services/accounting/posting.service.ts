@@ -215,6 +215,10 @@ export async function createJournalDraft(
   if (!(Object.values(JOURNAL_TYPES) as string[]).includes(journalType)) {
     throw invalidField('journalType', 'Unsupported journal type.')
   }
+  const sourceModule = (body.sourceModule ?? SOURCE_MODULES.MANUAL).toUpperCase()
+  if (sourceModule !== SOURCE_MODULES.MANUAL && !body.sourceId) {
+    throw invalidField('sourceId', 'System journals must reference the originating source document.')
+  }
 
   const lines = await resolveLines(organizationId, body.branchId, body.lines)
   const totalDebit = sumDebits(lines)
@@ -228,7 +232,7 @@ export async function createJournalDraft(
     accountingDate: body.accountingDate,
     description: body.description.trim(),
     reference: body.reference,
-    sourceModule: (body.sourceModule ?? SOURCE_MODULES.MANUAL).toUpperCase(),
+    sourceModule,
     sourceType: body.sourceType?.toUpperCase(),
     sourceId: body.sourceId,
     sourceIdempotencyKey: body.sourceIdempotencyKey,

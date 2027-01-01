@@ -1,6 +1,6 @@
 import { toPublicEnum } from '../../constants/vehicles.js'
 import { addMoney } from '../../utils/money.js'
-import { invoicePaymentStatus } from './finance-rules.js'
+import { invoiceCollectionStatus, invoicePaymentStatus } from './finance-rules.js'
 import type {
   CreditNoteRecord,
   DebitNoteRecord,
@@ -28,6 +28,11 @@ function idOf(value: unknown): string {
   return String(value ?? '')
 }
 
+function moneyOf(value: unknown, fallback = '0.00'): string {
+  if (value == null || value === '') return fallback
+  return String(value)
+}
+
 export function toInvoiceResource(invoice: InvoiceRecord) {
   return {
     id: invoice.id,
@@ -41,20 +46,21 @@ export function toInvoiceResource(invoice: InvoiceRecord) {
     customerTrn: invoice.customerTrn,
     contractId: invoice.contractId,
     currency: invoice.currency,
-    documentDate: invoice.documentDate.toISOString(),
-    dueDate: invoice.dueDate.toISOString(),
+    documentDate: iso(invoice.documentDate) ?? iso(invoice.createdAt) ?? new Date(0).toISOString(),
+    dueDate: iso(invoice.dueDate) ?? iso(invoice.documentDate) ?? new Date(0).toISOString(),
     status: toPublicEnum(invoice.status),
+    collectionStatus: toPublicEnum(invoiceCollectionStatus(invoice)),
     paymentStatus: toPublicEnum(
       invoicePaymentStatus(invoice.totalAmount, invoice.paidAmount, invoice.outstandingAmount),
     ),
-    subtotal: invoice.subtotal,
-    discountTotal: invoice.discountTotal,
-    taxableAmount: invoice.taxableAmount,
-    taxAmount: invoice.taxAmount,
-    totalAmount: invoice.totalAmount,
-    paidAmount: invoice.paidAmount,
-    creditedAmount: invoice.creditedAmount,
-    outstandingAmount: invoice.outstandingAmount,
+    subtotal: moneyOf(invoice.subtotal),
+    discountTotal: moneyOf(invoice.discountTotal),
+    taxableAmount: moneyOf(invoice.taxableAmount),
+    taxAmount: moneyOf(invoice.taxAmount),
+    totalAmount: moneyOf(invoice.totalAmount),
+    paidAmount: moneyOf(invoice.paidAmount),
+    creditedAmount: moneyOf(invoice.creditedAmount),
+    outstandingAmount: moneyOf(invoice.outstandingAmount),
     notes: invoice.notes,
     postedAt: iso(invoice.postedAt),
     voidedAt: iso(invoice.voidedAt),
@@ -64,22 +70,25 @@ export function toInvoiceResource(invoice: InvoiceRecord) {
     vehicleName: invoice.vehicleName,
     rentalStartsAt: iso(invoice.rentalStartsAt),
     rentalEndsAt: iso(invoice.rentalEndsAt),
-    rentalDays: invoice.rentalDays,
-    finesTotal: invoice.finesTotal,
+    rentalDays: invoice.rentalDays != null && Number.isFinite(Number(invoice.rentalDays)) ? Number(invoice.rentalDays) : undefined,
+    finesTotal: invoice.finesTotal ? moneyOf(invoice.finesTotal) : undefined,
     source: invoice.source ? toPublicEnum(invoice.source) : undefined,
-    createdAt: invoice.createdAt.toISOString(),
-    updatedAt: invoice.updatedAt.toISOString(),
+    kind: invoice.kind ? toPublicEnum(invoice.kind) : undefined,
+    createdAt: iso(invoice.createdAt) ?? new Date(0).toISOString(),
+    updatedAt: iso(invoice.updatedAt) ?? iso(invoice.createdAt) ?? new Date(0).toISOString(),
   }
 }
 
 export function toInvoiceLineResource(line: InvoiceLineRecord) {
+  const quantity = Number(line.quantity)
+  const sortOrder = Number(line.sortOrder)
   return {
     id: line.id,
-    description: line.description,
-    quantity: line.quantity,
-    unitPrice: line.unitPrice,
-    discountAmount: line.discountAmount,
-    taxRatePercent: line.taxRatePercent,
+    description: line.description || 'Line',
+    quantity: Number.isFinite(quantity) ? quantity : 1,
+    unitPrice: moneyOf(line.unitPrice),
+    discountAmount: moneyOf(line.discountAmount),
+    taxRatePercent: moneyOf(line.taxRatePercent),
     taxCode: line.taxCode,
     taxCodeId: line.taxCodeId,
     taxCodeName: line.taxCodeName,
@@ -88,13 +97,13 @@ export function toInvoiceLineResource(line: InvoiceLineRecord) {
     taxCategory: line.taxCategory,
     taxRuleVersion: line.taxRuleVersion,
     pricingMode: line.pricingMode ? toPublicEnum(line.pricingMode) : undefined,
-    lineSubtotal: line.lineSubtotal,
-    taxableAmount: line.taxableAmount,
-    taxAmount: line.taxAmount,
-    lineTotal: line.lineTotal,
-    sourceType: toPublicEnum(line.sourceType),
+    lineSubtotal: moneyOf(line.lineSubtotal),
+    taxableAmount: moneyOf(line.taxableAmount),
+    taxAmount: moneyOf(line.taxAmount),
+    lineTotal: moneyOf(line.lineTotal),
+    sourceType: line.sourceType ? toPublicEnum(line.sourceType) : 'manual',
     sourceId: line.sourceId,
-    sortOrder: line.sortOrder,
+    sortOrder: Number.isFinite(sortOrder) ? sortOrder : 0,
   }
 }
 
@@ -108,15 +117,15 @@ function buildTaxSummary(lines: InvoiceLineRecord[]) {
     const key = `${taxCode}|${line.taxRatePercent}|${line.taxTreatment ?? ''}`
     const current = byKey.get(key) ?? {
       taxCode,
-      taxRatePercent: line.taxRatePercent,
+      taxRatePercent: moneyOf(line.taxRatePercent),
       taxTreatment: line.taxTreatment ? toPublicEnum(line.taxTreatment) : undefined,
       taxableAmount: '0.00',
       taxAmount: '0.00',
     }
     byKey.set(key, {
       ...current,
-      taxableAmount: addMoney(current.taxableAmount, line.taxableAmount),
-      taxAmount: addMoney(current.taxAmount, line.taxAmount),
+      taxableAmount: addMoney(current.taxableAmount, moneyOf(line.taxableAmount)),
+      taxAmount: addMoney(current.taxAmount, moneyOf(line.taxAmount)),
     })
   }
   return [...byKey.values()]
@@ -143,7 +152,7 @@ export function toInvoiceDetail(
     allocations: allocations.map((row) => ({
       id: idOf(row._id),
       paymentId: idOf(row.paymentId),
-      amount: String(row.amount),
+      amount: moneyOf(row.amount),
       createdAt: iso(row.createdAt as Date),
     })),
     history: history.map((row) => ({

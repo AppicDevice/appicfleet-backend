@@ -60,6 +60,7 @@ export const listWorkforceQuerySchema = paginationQuerySchema.extend({
 export const createScheduleBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema.optional(),
+  branchId: objectIdSchema.optional(),
   code: z.string().trim().min(2).max(32),
   name: z.string().trim().min(2).max(200),
   nameAr: optionalText(200),
@@ -82,6 +83,7 @@ export const updateScheduleBodySchema = createScheduleBodySchema
 export const createShiftBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema.optional(),
+  branchId: objectIdSchema.optional(),
   code: z.string().trim().min(2).max(32),
   name: z.string().trim().min(2).max(200),
   nameAr: optionalText(200),
@@ -105,6 +107,7 @@ export const assignScheduleBodySchema = z.object({
   employeeId: objectIdSchema,
   workScheduleId: objectIdSchema.optional(),
   shiftDefinitionId: objectIdSchema.optional(),
+  rotationShiftIds: z.array(objectIdSchema).min(2).max(14).optional(),
   effectiveFrom: instantSchema,
   effectiveTo: instantSchema.optional(),
   reason: optionalText(500),
@@ -115,6 +118,13 @@ export const clockBodySchema = z.object({
   employeeId: objectIdSchema.optional(),
   at: instantSchema.optional(),
   source: enumInput(Object.values(ATTENDANCE_SOURCES)).optional(),
+  notes: optionalText(2000),
+})
+
+export const markAbsentBodySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  employeeId: objectIdSchema,
+  businessDate: ymdSchema,
   notes: optionalText(2000),
 })
 
@@ -139,6 +149,7 @@ export const createLeaveTypeBodySchema = z.object({
   description: optionalText(2000),
   paid: z.boolean().optional(),
   requiresApproval: z.boolean().optional(),
+  requiresHrApproval: z.boolean().optional(),
   requiresDocument: z.boolean().optional(),
 })
 

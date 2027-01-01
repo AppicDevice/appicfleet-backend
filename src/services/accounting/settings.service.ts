@@ -44,12 +44,12 @@ export async function listMappings(
       accountCode: account?.code,
       accountName: account?.name,
       accountStatus: account ? toPublicEnum(account.status) : undefined,
-      effectiveFrom: row.effectiveFrom.toISOString(),
-      effectiveTo: row.effectiveTo?.toISOString(),
+      effectiveFrom: row.effectiveFrom ? new Date(row.effectiveFrom).toISOString() : new Date(0).toISOString(),
+      effectiveTo: row.effectiveTo ? new Date(row.effectiveTo).toISOString() : undefined,
       version: row.version,
-      isCurrent: !row.effectiveTo || row.effectiveTo.getTime() > asOf.getTime(),
-      createdAt: row.createdAt.toISOString(),
-      updatedAt: row.updatedAt.toISOString(),
+      isCurrent: !row.effectiveTo || new Date(row.effectiveTo).getTime() > asOf.getTime(),
+      createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : new Date(0).toISOString(),
+      updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : new Date(0).toISOString(),
     })
   }
   return items

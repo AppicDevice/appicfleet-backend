@@ -14,7 +14,9 @@ import {
   findVendorById,
   insertVendor,
   insertVendorDocument,
+  listApPaymentsByVendor,
   listStatusEvents,
+  listSupplierCreditNotes,
   listVendorContacts,
   listVendorDocuments,
   listVendors,
@@ -28,16 +30,17 @@ import {
   type VendorRecord,
 } from '../../repositories/procurement/procurement.repository.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
-import { addMoney } from '../../utils/money.js'
+import { addMoney, subtractMoney } from '../../utils/money.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
-import { assertPermission, hasBranchAccess } from '../authorization/authorization.service.js'
+import { assertPermission, hasBranchAccess, hasPermission } from '../authorization/authorization.service.js'
 import {
   isOrganizationWide,
   loadAccessibleVendor,
   resolveProcurementOrganization,
 } from './procurement-access.js'
+import { maskBankAccount } from './procurement-rules.js'
 import { toLpoResource, toVendorResource, toWorkOrderResource } from './procurement.mapper.js'
 
 type CreateVendorBody = {
@@ -61,6 +64,10 @@ type CreateVendorBody = {
   vatCertificateMimeType?: string
   paymentTerms?: string
   customPaymentDays?: number
+  currency?: string
+  bankName?: string
+  bankAccountNumber?: string
+  iban?: string
   notes?: string
   contacts?: Array<{ role: string; name: string; phone?: string; email?: string; isPrimary?: boolean }>
 }
@@ -77,6 +84,10 @@ type ListQuery = {
   page?: number
   pageSize?: number
   limit?: number
+}
+
+function canViewVendorBank(ctx: AccessContext) {
+  return hasPermission(ctx, PERMISSIONS.VENDOR_EDIT) || hasPermission(ctx, PERMISSIONS.AP_PAYMENT_CREATE)
 }
 
 async function audit(
@@ -119,7 +130,7 @@ export async function listVendorDirectory(ctx: AccessContext, query: ListQuery) 
     order: query.order ?? 'desc',
   })
   return toPaginated(
-    page.items.map((item) => toVendorResource(item, { includeCertificateData: false })),
+    page.items.map((item) => toVendorResource(item, { includeCertificateData: false, includeBank: canViewVendorBank(ctx) })),
     pagination.page,
     pagination.limit,
     page.total,
@@ -159,7 +170,7 @@ export async function getVendor(ctx: AccessContext, id: string) {
     }),
   ])
   return {
-    ...toVendorResource(vendor),
+    ...toVendorResource(vendor, { includeBank: canViewVendorBank(ctx) }),
     contacts: contacts.map((row) => ({
       id: String(row._id),
       role: toPublicEnum(String(row.role)),
@@ -228,6 +239,11 @@ export async function createVendor(ctx: AccessContext, body: CreateVendorBody, m
     vatCertificateMimeType: body.vatCertificateMimeType?.trim() || undefined,
     paymentTerms,
     customPaymentDays: body.customPaymentDays,
+    currency: (body.currency ?? DEFAULT_CURRENCY).toUpperCase(),
+    bankName: body.bankName?.trim() || undefined,
+    bankAccountNumber: body.bankAccountNumber?.trim() || undefined,
+    bankAccountMasked: maskBankAccount(body.bankAccountNumber),
+    iban: body.iban?.trim().toUpperCase() || undefined,
     notes: body.notes,
     createdBy: ctx.userId,
   })
@@ -265,7 +281,7 @@ export async function createVendor(ctx: AccessContext, body: CreateVendorBody, m
     entityType: 'vendor',
     entityId: vendor.id,
     idempotencyKey: `vendor.created:${vendor.id}`,
-    payload: { vendorId: vendor.id, vendorCode, currency: DEFAULT_CURRENCY },
+    payload: { vendorId: vendor.id, vendorCode, currency: vendor.currency ?? DEFAULT_CURRENCY },
   })
   await audit(AUDIT_ACTIONS.VENDOR_CREATE, vendor, ctx.userId, meta, { vendorCode })
   return getVendor(ctx, vendor.id)
@@ -305,6 +321,13 @@ export async function updateVendorRecord(
   }
   if (body.paymentTerms) patch.paymentTerms = body.paymentTerms.toUpperCase()
   if (body.customPaymentDays !== undefined) patch.customPaymentDays = body.customPaymentDays
+  if (body.currency) patch.currency = body.currency.toUpperCase()
+  if (body.bankName !== undefined) patch.bankName = body.bankName?.trim() || undefined
+  if (body.bankAccountNumber !== undefined) {
+    patch.bankAccountNumber = body.bankAccountNumber?.trim() || undefined
+    patch.bankAccountMasked = maskBankAccount(body.bankAccountNumber)
+  }
+  if (body.iban !== undefined) patch.iban = body.iban?.trim().toUpperCase() || undefined
   if (body.notes !== undefined) patch.notes = body.notes
   if (body.status) {
     const status = body.status.toUpperCase() as VendorStatus
@@ -389,6 +412,61 @@ export async function addVendorDocumentMeta(
   })
   await audit(AUDIT_ACTIONS.VENDOR_UPDATE, vendor, ctx.userId, meta, { documentId: String(doc._id) })
   return getVendor(ctx, vendor.id)
+}
+
+export async function getVendorStatement(ctx: AccessContext, id: string) {
+  assertPermission(ctx, PERMISSIONS.VENDOR_VIEW)
+  const vendor = await loadAccessibleVendor(ctx, id)
+  const [bills, payments, credits] = await Promise.all([
+    listVendorBills({
+      organizationId: vendor.organizationId,
+      vendorId: vendor.id,
+      skip: 0,
+      take: 10000,
+      sort: 'billDate',
+      order: 'asc',
+    }),
+    listApPaymentsByVendor(vendor.organizationId, vendor.id),
+    listSupplierCreditNotes({ organizationId: vendor.organizationId, vendorId: vendor.id }),
+  ])
+  const entries = [
+    ...bills.items
+      .filter((row) => row.status === 'POSTED')
+      .map((row) => ({
+        date: row.billDate.toISOString(),
+        type: 'bill' as const,
+        reference: row.documentNumber ?? row.vendorInvoiceNumber,
+        debit: row.totalAmount,
+        credit: '0.00',
+      })),
+    ...payments.map((row) => ({
+      date: new Date(row.paymentDate as Date).toISOString(),
+      type: 'payment' as const,
+      reference: row.paymentNumber ? String(row.paymentNumber) : String(row._id),
+      debit: '0.00',
+      credit: String(row.amount),
+    })),
+    ...credits.map((row) => ({
+      date: new Date(row.createdAt as Date).toISOString(),
+      type: 'credit_note' as const,
+      reference: String(row.documentNumber),
+      debit: '0.00',
+      credit: String(row.amount),
+    })),
+  ].sort((a, b) => a.date.localeCompare(b.date))
+
+  let balance = '0.00'
+  const lines = entries.map((row) => {
+    balance = subtractMoney(addMoney(balance, row.debit), row.credit, true)
+    return { ...row, balance }
+  })
+  return {
+    vendorId: vendor.id,
+    vendorName: vendor.name,
+    currency: vendor.currency ?? 'AED',
+    outstanding: lines.at(-1)?.balance ?? '0.00',
+    lines,
+  }
 }
 
 export async function requireActiveVendor(ctx: AccessContext, vendorId: string) {

@@ -18,8 +18,11 @@ import {
   HrDepartment,
   HrEmployeeDocument,
   HrEmployeeHistory,
+  HrDisciplinaryRecord,
+  HrDocumentAccess,
   HrNotificationIntent,
   HrPosition,
+  HrSalaryRevision,
 } from '../../models/hr.model.js'
 import { toObjectId } from '../object-id.js'
 
@@ -434,6 +437,7 @@ export async function listEmployees(input: {
   departmentId?: string
   positionId?: string
   status?: EmploymentStatus
+  statuses?: EmploymentStatus[]
   employmentType?: EmploymentType
   jobTitle?: string
   managerEmployeeId?: string
@@ -455,7 +459,8 @@ export async function listEmployees(input: {
   if (input.legalEntityId) filter.legalEntityId = toObjectId(input.legalEntityId)
   if (input.departmentId) filter.departmentId = toObjectId(input.departmentId)
   if (input.positionId) filter.positionId = toObjectId(input.positionId)
-  if (input.status) filter.status = input.status
+  if (input.statuses?.length) filter.status = { $in: input.statuses }
+  else if (input.status) filter.status = input.status
   if (input.employmentType) filter.employmentType = input.employmentType
   if (input.jobTitle) {
     filter.jobTitle = new RegExp(input.jobTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
@@ -524,7 +529,22 @@ export async function countEmployeeStats(input: {
         _id: null,
         total: { $sum: 1 },
         active: {
-          $sum: { $cond: [{ $eq: ['$status', EMPLOYMENT_STATUSES.ACTIVE] }, 1, 0] },
+          $sum: {
+            $cond: [
+              {
+                $in: [
+                  '$status',
+                  [
+                    EMPLOYMENT_STATUSES.ACTIVE,
+                    EMPLOYMENT_STATUSES.PROBATION,
+                    EMPLOYMENT_STATUSES.CONFIRMED,
+                  ],
+                ],
+              },
+              1,
+              0,
+            ],
+          },
         },
         drivers: {
           $sum: { $cond: [{ $eq: ['$employeeCategory', EMPLOYEE_CATEGORIES.DRIVER] }, 1, 0] },
@@ -792,7 +812,14 @@ export async function countEmployeesGrouped(
   if (!orgId) return [] as Array<{ key: string; count: number }>
   const match: FilterQuery<unknown> = {
     organizationId: orgId,
-    status: EMPLOYMENT_STATUSES.ACTIVE,
+    status: {
+      $in: [
+        EMPLOYMENT_STATUSES.ACTIVE,
+        EMPLOYMENT_STATUSES.PROBATION,
+        EMPLOYMENT_STATUSES.CONFIRMED,
+        EMPLOYMENT_STATUSES.ON_LEAVE,
+      ],
+    },
     deletedAt: null,
   }
   if (branchIds?.length) {
@@ -995,6 +1022,230 @@ export async function listHistory(input: {
     HrEmployeeHistory.countDocuments(filter),
   ])
   return { items: items.map((doc) => toHistory(doc as LeanDoc)), total }
+}
+
+export type HrSalaryRevisionRecord = {
+  id: string
+  organizationId: string
+  employeeId: string
+  previousSalary?: string
+  newSalary: string
+  previousAllowance?: string
+  newAllowance?: string
+  effectiveAt: Date
+  reason: string
+  approvedBy: string
+  approvedAt: Date
+  changedBy: string
+  createdAt: Date
+}
+
+export type HrDocumentAccessRecord = {
+  id: string
+  organizationId: string
+  employeeId: string
+  documentId: string
+  action: string
+  accessedBy: string
+  createdAt: Date
+}
+
+export type HrDisciplinaryRecord = {
+  id: string
+  organizationId: string
+  employeeId: string
+  incidentOn: Date
+  category: string
+  summary: string
+  actionTaken?: string
+  createdBy: string
+  createdAt: Date
+}
+
+function sidSafe(value: unknown) {
+  return value && typeof value === 'object' && 'toString' in (value as object)
+    ? String((value as { toString(): string }).toString())
+    : value
+      ? String(value)
+      : ''
+}
+
+export async function insertSalaryRevision(
+  input: Omit<HrSalaryRevisionRecord, 'id' | 'createdAt'>,
+): Promise<HrSalaryRevisionRecord> {
+  const doc = await HrSalaryRevision.create({
+    ...input,
+    organizationId: toObjectId(input.organizationId),
+    employeeId: toObjectId(input.employeeId),
+    approvedBy: toObjectId(input.approvedBy),
+    changedBy: toObjectId(input.changedBy),
+  })
+  const row = doc.toObject() as LeanDoc
+  return {
+    id: row._id.toString(),
+    organizationId: sidSafe(row.organizationId),
+    employeeId: sidSafe(row.employeeId),
+    previousSalary: row.previousSalary ? String(row.previousSalary) : undefined,
+    newSalary: String(row.newSalary),
+    previousAllowance: row.previousAllowance ? String(row.previousAllowance) : undefined,
+    newAllowance: row.newAllowance ? String(row.newAllowance) : undefined,
+    effectiveAt: new Date(String(row.effectiveAt)),
+    reason: String(row.reason),
+    approvedBy: sidSafe(row.approvedBy),
+    approvedAt: new Date(String(row.approvedAt)),
+    changedBy: sidSafe(row.changedBy),
+    createdAt: new Date(String(row.createdAt)),
+  }
+}
+
+export async function listSalaryRevisions(input: {
+  organizationId: string
+  employeeId: string
+  skip: number
+  take: number
+}): Promise<{ items: HrSalaryRevisionRecord[]; total: number }> {
+  const orgId = toObjectId(input.organizationId)
+  const employeeId = toObjectId(input.employeeId)
+  if (!orgId || !employeeId) return { items: [], total: 0 }
+  const filter = { organizationId: orgId, employeeId }
+  const [items, total] = await Promise.all([
+    HrSalaryRevision.find(filter).sort({ effectiveAt: -1, createdAt: -1 }).skip(input.skip).limit(input.take).lean(),
+    HrSalaryRevision.countDocuments(filter),
+  ])
+  return {
+    items: items.map((doc) => {
+      const row = doc as LeanDoc
+      return {
+        id: row._id.toString(),
+        organizationId: sidSafe(row.organizationId),
+        employeeId: sidSafe(row.employeeId),
+        previousSalary: row.previousSalary ? String(row.previousSalary) : undefined,
+        newSalary: String(row.newSalary),
+        previousAllowance: row.previousAllowance ? String(row.previousAllowance) : undefined,
+        newAllowance: row.newAllowance ? String(row.newAllowance) : undefined,
+        effectiveAt: new Date(String(row.effectiveAt)),
+        reason: String(row.reason),
+        approvedBy: sidSafe(row.approvedBy),
+        approvedAt: new Date(String(row.approvedAt)),
+        changedBy: sidSafe(row.changedBy),
+        createdAt: new Date(String(row.createdAt)),
+      }
+    }),
+    total,
+  }
+}
+
+export async function insertDocumentAccess(input: {
+  organizationId: string
+  employeeId: string
+  documentId: string
+  action: string
+  accessedBy: string
+}): Promise<HrDocumentAccessRecord> {
+  const doc = await HrDocumentAccess.create({
+    organizationId: toObjectId(input.organizationId),
+    employeeId: toObjectId(input.employeeId),
+    documentId: toObjectId(input.documentId),
+    action: input.action,
+    accessedBy: toObjectId(input.accessedBy),
+  })
+  const row = doc.toObject() as LeanDoc
+  return {
+    id: row._id.toString(),
+    organizationId: sidSafe(row.organizationId),
+    employeeId: sidSafe(row.employeeId),
+    documentId: sidSafe(row.documentId),
+    action: String(row.action),
+    accessedBy: sidSafe(row.accessedBy),
+    createdAt: new Date(String(row.createdAt)),
+  }
+}
+
+export async function listDocumentAccess(input: {
+  organizationId: string
+  employeeId: string
+  skip: number
+  take: number
+}): Promise<{ items: HrDocumentAccessRecord[]; total: number }> {
+  const orgId = toObjectId(input.organizationId)
+  const employeeId = toObjectId(input.employeeId)
+  if (!orgId || !employeeId) return { items: [], total: 0 }
+  const filter = { organizationId: orgId, employeeId }
+  const [items, total] = await Promise.all([
+    HrDocumentAccess.find(filter).sort({ createdAt: -1 }).skip(input.skip).limit(input.take).lean(),
+    HrDocumentAccess.countDocuments(filter),
+  ])
+  return {
+    items: items.map((doc) => {
+      const row = doc as LeanDoc
+      return {
+        id: row._id.toString(),
+        organizationId: sidSafe(row.organizationId),
+        employeeId: sidSafe(row.employeeId),
+        documentId: sidSafe(row.documentId),
+        action: String(row.action),
+        accessedBy: sidSafe(row.accessedBy),
+        createdAt: new Date(String(row.createdAt)),
+      }
+    }),
+    total,
+  }
+}
+
+export async function insertDisciplinaryRecord(
+  input: Omit<HrDisciplinaryRecord, 'id' | 'createdAt'>,
+): Promise<HrDisciplinaryRecord> {
+  const doc = await HrDisciplinaryRecord.create({
+    ...input,
+    organizationId: toObjectId(input.organizationId),
+    employeeId: toObjectId(input.employeeId),
+    createdBy: toObjectId(input.createdBy),
+  })
+  const row = doc.toObject() as LeanDoc
+  return {
+    id: row._id.toString(),
+    organizationId: sidSafe(row.organizationId),
+    employeeId: sidSafe(row.employeeId),
+    incidentOn: new Date(String(row.incidentOn)),
+    category: String(row.category),
+    summary: String(row.summary),
+    actionTaken: row.actionTaken ? String(row.actionTaken) : undefined,
+    createdBy: sidSafe(row.createdBy),
+    createdAt: new Date(String(row.createdAt)),
+  }
+}
+
+export async function listDisciplinaryRecords(input: {
+  organizationId: string
+  employeeId: string
+  skip: number
+  take: number
+}): Promise<{ items: HrDisciplinaryRecord[]; total: number }> {
+  const orgId = toObjectId(input.organizationId)
+  const employeeId = toObjectId(input.employeeId)
+  if (!orgId || !employeeId) return { items: [], total: 0 }
+  const filter = { organizationId: orgId, employeeId }
+  const [items, total] = await Promise.all([
+    HrDisciplinaryRecord.find(filter).sort({ incidentOn: -1 }).skip(input.skip).limit(input.take).lean(),
+    HrDisciplinaryRecord.countDocuments(filter),
+  ])
+  return {
+    items: items.map((doc) => {
+      const row = doc as LeanDoc
+      return {
+        id: row._id.toString(),
+        organizationId: sidSafe(row.organizationId),
+        employeeId: sidSafe(row.employeeId),
+        incidentOn: new Date(String(row.incidentOn)),
+        category: String(row.category),
+        summary: String(row.summary),
+        actionTaken: row.actionTaken ? String(row.actionTaken) : undefined,
+        createdBy: sidSafe(row.createdBy),
+        createdAt: new Date(String(row.createdAt)),
+      }
+    }),
+    total,
+  }
 }
 
 export async function insertDocument(

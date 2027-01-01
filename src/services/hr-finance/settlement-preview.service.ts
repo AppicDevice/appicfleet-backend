@@ -7,12 +7,15 @@ import {
   listEncashments,
 } from '../../repositories/hr-finance/hr-finance.repository.js'
 import {
+  findActivePrimaryAssignment,
+  findPayrollFormula,
   findPayrollRunById,
   listAdvances,
   listPayslips,
 } from '../../repositories/payroll/payroll.repository.js'
+import { PAYROLL_FORMULA_STATUSES } from '../../constants/payroll.js'
 import type { AccessContext } from '../../types/access.js'
-import { addMoney, compareMoney, normalizeMoney } from '../../utils/money.js'
+import { addMoney, compareMoney, normalizeMoney, percentOfMoney, prorateMoneyByCount } from '../../utils/money.js'
 import { hasPermission } from '../authorization/authorization.service.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import { forbiddenError } from '../../utils/httpErrors.js'
@@ -29,6 +32,7 @@ export async function previewSettlementAmounts(
     organizationId?: string
     employeeId: string
     payrollAlreadySettled?: boolean
+    lastWorkingDate?: string
   },
 ) {
   if (
@@ -51,7 +55,12 @@ export async function previewSettlementAmounts(
     for (const payslip of payslips.items) {
       if (String(payslip.status).toUpperCase() === 'CANCELLED') continue
       const run = await findPayrollRunById(payslip.payrollRunId)
-      if (!run || run.status === PAYROLL_RUN_STATUSES.PAID || run.status === PAYROLL_RUN_STATUSES.CANCELLED) {
+      if (
+        !run ||
+        run.status === PAYROLL_RUN_STATUSES.PAID ||
+        run.status === PAYROLL_RUN_STATUSES.RECONCILED ||
+        run.status === PAYROLL_RUN_STATUSES.CANCELLED
+      ) {
         continue
       }
       unpaid.push(payslip.netSalary)
@@ -102,12 +111,55 @@ export async function previewSettlementAmounts(
   })
   const leaveEncashment = addAll(encashments.items.map((row) => row.amount))
 
+  let gratuityAmount = '0.00'
+  let notes =
+    'Salary, commission, advances, loans, reimbursements, leave encashment and approved recoveries are loaded from HR records. Gratuity stays manual until a legally reviewed rule is configured.'
+  const formula = await findPayrollFormula(employee.organizationId)
+  const lastWorkingDate = query.lastWorkingDate ? new Date(query.lastWorkingDate) : undefined
+  if (
+    formula?.status === PAYROLL_FORMULA_STATUSES.APPROVED &&
+    formula.eosDaysPerYear &&
+    employee.hireDate &&
+    lastWorkingDate &&
+    !Number.isNaN(lastWorkingDate.getTime())
+  ) {
+    let years = lastWorkingDate.getUTCFullYear() - employee.hireDate.getUTCFullYear()
+    const anniversary = new Date(
+      Date.UTC(lastWorkingDate.getUTCFullYear(), employee.hireDate.getUTCMonth(), employee.hireDate.getUTCDate()),
+    )
+    if (lastWorkingDate < anniversary) years -= 1
+    years = Math.max(0, years)
+    const daysPerYearUnits = Math.round(Number(formula.eosDaysPerYear) * 100)
+    let eosDayUnits = years * daysPerYearUnits
+    if (formula.eosMaxDays) {
+      eosDayUnits = Math.min(eosDayUnits, Math.round(Number(formula.eosMaxDays) * 100))
+    }
+    const assignment = (await findActivePrimaryAssignment(employee.organizationId, employee.id, lastWorkingDate))[0]
+    if (assignment && eosDayUnits > 0) {
+      const basis =
+        String(formula.eosSalaryBasis).toUpperCase() === 'GROSS'
+          ? assignment.lines
+              .filter((line) => line.componentType === 'EARNING')
+              .reduce((sum, line) => {
+                const amount =
+                  line.calculationMethod === 'PERCENT_OF_BASIC' && line.percentage
+                    ? percentOfMoney(assignment.basicSalary, line.percentage)
+                    : normalizeMoney(line.fixedAmount ?? '0.00')
+                return addMoney(sum, amount)
+              }, '0.00')
+          : assignment.basicSalary
+      const divisorUnits = Math.round(Number(formula.unpaidLeaveDivisor) * 100)
+      gratuityAmount = prorateMoneyByCount(basis, eosDayUnits, divisorUnits)
+      notes = `End-of-service uses the approved formula (${formula.eosDaysPerYear} days per completed year). Review the amount before HR and legal approval.`
+    }
+  }
+
   const amounts = {
     outstandingSalary,
     eligibleCommission,
     approvedReimbursements,
     leaveEncashment,
-    gratuityAmount: '0.00',
+    gratuityAmount,
     outstandingAdvances,
     authorizedRecoveries,
   }
@@ -119,7 +171,6 @@ export async function previewSettlementAmounts(
     payrollAlreadySettled: Boolean(query.payrollAlreadySettled),
     ...amounts,
     netPayable: settlementNet(amounts),
-    notes:
-      'Salary, commission, advances, loans, reimbursements, leave encashment and approved recoveries are loaded from HR records. Gratuity stays manual until a legally reviewed rule is configured.',
+    notes,
   }
 }

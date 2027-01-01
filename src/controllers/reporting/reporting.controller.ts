@@ -22,12 +22,36 @@ import {
   getVatReportForDashboard,
   getVehicleReport,
 } from '../../services/reporting/report.service.js'
+import {
+  getBalanceSheet,
+  getCashFlow,
+  getProfitAndLoss,
+  listReportFiscalPeriods,
+} from '../../services/accounting/statement.service.js'
+import {
+  getAssetRegisterReport,
+  getBankReconciliationReport,
+  getCostPerKmReport,
+  getDepreciationScheduleReport,
+  getInvestorVehicleProfitabilityReport,
+  getJournalRegister,
+  getPayablesReport,
+  getPayrollReport,
+  getRentalIncomeReport,
+  getSupplierReport,
+  getVehicleDepreciationReport,
+  getVehicleFinancingReport,
+  getVehicleMaintenanceCostReport,
+  getVehicleProfitabilityReport,
+  getVehicleRunningCostReport,
+} from '../../services/reporting/financial-report.service.js'
 import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
 import type {
   DashboardQuery,
   ExportQuery,
   ReportScopeQuery,
+  StatementQuery,
 } from '../../validations/reporting.validation.js'
 
 export const dashboardOverviewHandler = asyncHandler(async (req, res) => {
@@ -139,3 +163,58 @@ export const exportReportHandler = asyncHandler(async (req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`)
   res.status(200).send(file.body)
 })
+
+function reportHandler(
+  message: string,
+  loader: (ctx: ReturnType<typeof requireAccess>, query: never) => Promise<unknown>,
+) {
+  return asyncHandler(async (req, res) => {
+    const { query } = getValidated<ValidatedRequest<unknown, Record<string, unknown>>>(req)
+    sendSuccess(res, message, await loader(requireAccess(req), query as never))
+  })
+}
+
+export const fiscalPeriodsReportHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, { organizationId?: string; legalEntityId?: string }>>(req)
+  sendSuccess(res, 'Fiscal periods loaded.', await listReportFiscalPeriods(requireAccess(req), query))
+})
+
+export const profitAndLossHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, StatementQuery>>(req)
+  sendSuccess(res, 'Profit and loss loaded.', await getProfitAndLoss(requireAccess(req), query))
+})
+
+export const balanceSheetHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, StatementQuery>>(req)
+  sendSuccess(res, 'Balance sheet loaded.', await getBalanceSheet(requireAccess(req), query))
+})
+
+export const cashFlowHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, StatementQuery>>(req)
+  sendSuccess(res, 'Cash flow loaded.', await getCashFlow(requireAccess(req), query))
+})
+
+export const journalRegisterHandler = reportHandler('Journal register loaded.', getJournalRegister)
+export const payablesReportHandler = reportHandler('Payables report loaded.', getPayablesReport)
+export const bankReconciliationReportHandler = reportHandler(
+  'Bank reconciliation report loaded.',
+  getBankReconciliationReport,
+)
+export const supplierReportHandler = reportHandler('Supplier report loaded.', getSupplierReport)
+export const payrollReportHandler = reportHandler('Payroll report loaded.', getPayrollReport)
+export const assetRegisterReportHandler = reportHandler('Asset register loaded.', getAssetRegisterReport)
+export const depreciationScheduleHandler = reportHandler('Depreciation schedule loaded.', getDepreciationScheduleReport)
+export const vehicleProfitabilityHandler = reportHandler('Vehicle profitability loaded.', getVehicleProfitabilityReport)
+export const vehicleRunningCostHandler = reportHandler('Vehicle running cost loaded.', getVehicleRunningCostReport)
+export const vehicleMaintenanceCostHandler = reportHandler(
+  'Vehicle maintenance cost loaded.',
+  getVehicleMaintenanceCostReport,
+)
+export const vehicleDepreciationHandler = reportHandler('Vehicle depreciation loaded.', getVehicleDepreciationReport)
+export const vehicleFinancingHandler = reportHandler('Vehicle financing loaded.', getVehicleFinancingReport)
+export const rentalIncomeHandler = reportHandler('Rental income loaded.', getRentalIncomeReport)
+export const investorVehicleProfitabilityHandler = reportHandler(
+  'Investor vehicle profitability loaded.',
+  getInvestorVehicleProfitabilityReport,
+)
+export const costPerKmHandler = reportHandler('Cost per kilometre loaded.', getCostPerKmReport)

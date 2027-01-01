@@ -68,6 +68,16 @@ describe('tax exclusive / inclusive calculation', () => {
     assert.equal(line.lineTotal, '105.00')
     assert.equal(line.taxableAmount, '100.00')
     assert.equal(line.taxAmount, '5.00')
+    const exclusive = calculateTaxLine({
+      description: 'Exclusive',
+      quantity: 1,
+      unitPrice: '100.00',
+      taxRatePercent: '5.00',
+      pricingMode: 'EXCLUSIVE',
+    })
+    assert.equal(exclusive.taxableAmount, '100.00')
+    assert.equal(exclusive.taxAmount, '5.00')
+    assert.equal(exclusive.lineTotal, '105.00')
   })
 
   it('supports zero tax and multi-line document totals', () => {
@@ -116,6 +126,8 @@ describe('tax period and e-invoice transitions', () => {
   it('enforces e-invoice state machine and retry eligibility', () => {
     assert.equal(canTransitionEInvoice(EINVOICE_STATUSES.GENERATED, EINVOICE_STATUSES.VALIDATING), true)
     assert.equal(canTransitionEInvoice(EINVOICE_STATUSES.ACCEPTED, EINVOICE_STATUSES.SUBMITTED), false)
+    assert.equal(canTransitionEInvoice(EINVOICE_STATUSES.ACCEPTED, EINVOICE_STATUSES.DELIVERED), true)
+    assert.equal(canTransitionEInvoice(EINVOICE_STATUSES.DELIVERED, EINVOICE_STATUSES.REPORTING_ACKNOWLEDGED), true)
     assert.equal(isRetryableEInvoiceStatus(EINVOICE_STATUSES.FAILED), true)
     assert.equal(isRetryableEInvoiceStatus(EINVOICE_STATUSES.ACCEPTED), false)
     for (const from of Object.values(EINVOICE_STATUSES) as EInvoiceStatus[]) {

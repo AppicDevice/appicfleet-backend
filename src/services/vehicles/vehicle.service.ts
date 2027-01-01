@@ -37,24 +37,31 @@ import {
   reconcileVehicleMileageFromCustody,
   reconcileVehiclesMileageFromCustody,
 } from './vehicle-mileage-sync.service.js'
+import {
+  listVehicleMileageHistory,
+  recordMileageHistory,
+  setVehicleMileageCorrection,
+} from './vehicle-custody-sync.service.js'
+import { capitalizeRecognizedVehicle } from '../accounting/depreciation.service.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
-import { assertVehicleCoordinates } from '../../validations/vehicle.validation.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import type {
   ChangeVehicleStatusBody,
   CreateVehicleBody,
   ListVehiclesQuery,
+  MileageCorrectionBody,
   UpdateVehicleBody,
   VehicleStatsQuery,
   VehicleStatusHistoryQuery,
 } from '../../validations/vehicle.validation.js'
+import { assertVehicleCoordinates } from '../../validations/vehicle.validation.js'
 import { logger } from '../../lib/logger/index.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertBranchAccess, assertPermission } from '../authorization/authorization.service.js'
 import { evaluateCompliance } from './compliance.js'
 import { loadOwnershipLinks, syncVehicleOwnershipLinks } from './ownership-links.js'
-import { assertOwnership, coerceLegacyLeasedFinancing, pickOwnership } from './ownership-rules.js'
+import { assertOwnership, coerceLegacyLeasedFinancing, isDepreciableOwnership, pickOwnership } from './ownership-rules.js'
 import { assertTransition } from './status-rules.js'
 import {
   assertVehicleLegalEntityScope,
@@ -264,6 +271,7 @@ export async function addVehicle(
     seatingCapacity: input.seatingCapacity,
     engineNumber: input.engineNumber,
     mileageKm: input.mileageKm,
+    fuelPercent: input.fuelPercent,
     purchasedOn: resolved.purchasedOn,
     salikTagNumber: input.salikTagNumber,
     mulkiyaNumber: input.mulkiyaNumber,
@@ -296,6 +304,26 @@ export async function addVehicle(
       vehicleId: vehicle.id,
       name: error instanceof Error ? error.name : 'Error',
     })
+  }
+
+  await recordMileageHistory({
+    organizationId,
+    vehicleId: vehicle.id,
+    mileageKm: vehicle.mileageKm,
+    fuelPercent: vehicle.fuelPercent,
+    source: 'CREATE',
+    createdBy: ctx.userId,
+  })
+  if (isDepreciableOwnership(vehicle.ownershipType) && vehicle.ownership?.purchasePrice) {
+    try {
+      await capitalizeRecognizedVehicle(ctx, vehicle, vehicle.ownership.purchasePrice, meta)
+    } catch (error) {
+      logger.warn('Vehicle asset capitalization could not complete after create', {
+        module: 'vehicles',
+        vehicleId: vehicle.id,
+        name: error instanceof Error ? error.name : 'Error',
+      })
+    }
   }
 
   await recordAuditEvent({
@@ -347,7 +375,7 @@ export async function changeVehicle(
   input: UpdateVehicleBody,
   meta: RequestMeta,
 ): Promise<VehicleResource> {
-  const existing = await loadAccessibleVehicle(ctx, id)
+  const existing = await reconcileVehicleMileageFromCustody(await loadAccessibleVehicle(ctx, id))
   assertVehicleCoordinates(input)
 
   if (input.branchId && input.branchId !== existing.branchId) {
@@ -355,6 +383,12 @@ export async function changeVehicle(
   }
   if (input.legalEntityId && input.legalEntityId !== existing.legalEntityId) {
     await resolveLegalEntity(ctx, input.legalEntityId, existing.organizationId)
+  }
+
+  if (input.mileageKm !== undefined && input.mileageKm < existing.mileageKm) {
+    throw conflict(
+      `Mileage cannot be lower than the last recorded reading (${existing.mileageKm} km). Use an authorized mileage correction.`,
+    )
   }
 
   // Ownership is replaced as a whole whenever it (or its type) is part of the request.
@@ -397,6 +431,7 @@ export async function changeVehicle(
     seatingCapacity: input.seatingCapacity,
     engineNumber: input.engineNumber,
     mileageKm: input.mileageKm,
+    fuelPercent: input.fuelPercent,
     purchasedOn,
     salikTagNumber: input.salikTagNumber,
     mulkiyaNumber: input.mulkiyaNumber,
@@ -495,7 +530,12 @@ export async function changeVehicleStatus(
   const from: VehicleStatus = vehicle.status
   const to: VehicleStatus = input.status
 
-  if (to === VEHICLE_STATUSES.INACTIVE || from === VEHICLE_STATUSES.INACTIVE) {
+  if (
+    to === VEHICLE_STATUSES.INACTIVE ||
+    from === VEHICLE_STATUSES.INACTIVE ||
+    to === VEHICLE_STATUSES.SOLD ||
+    from === VEHICLE_STATUSES.SOLD
+  ) {
     assertPermission(ctx, PERMISSIONS.VEHICLE_DEACTIVATE)
   }
   assertTransition(from, to)
@@ -503,6 +543,13 @@ export async function changeVehicleStatus(
   // D022 — return does not mark ready before inspection and preparation.
   if (to === VEHICLE_STATUSES.AVAILABLE && vehicle.preparationRequired) {
     throw conflict('Return does not mark ready before inspection and preparation.')
+  }
+  if (to === VEHICLE_STATUSES.AVAILABLE || to === VEHICLE_STATUSES.SOLD || to === VEHICLE_STATUSES.INACTIVE) {
+    const now = new Date()
+    const busy = await findActiveAssignmentsOverlapping(vehicle.id, vehicle.organizationId, now, now)
+    if (busy.length > 0) {
+      throw conflict('Vehicle status must stay aligned with the open assignment.')
+    }
   }
 
   const updated = await transitionVehicleStatus(vehicle.id, vehicle.organizationId, from, to)
@@ -583,6 +630,41 @@ export async function deleteVehicle(
     },
     meta,
   })
+}
+
+export async function correctVehicleMileage(
+  ctx: AccessContext,
+  id: string,
+  input: MileageCorrectionBody,
+  meta: RequestMeta,
+): Promise<VehicleResource> {
+  assertPermission(ctx, PERMISSIONS.VEHICLE_UPDATE)
+  const vehicle = await reconcileVehicleMileageFromCustody(await loadAccessibleVehicle(ctx, id))
+  const saved = await setVehicleMileageCorrection({
+    vehicleId: vehicle.id,
+    organizationId: vehicle.organizationId,
+    mileageKm: input.mileageKm,
+    fuelPercent: input.fuelPercent,
+    reason: input.reason,
+    createdBy: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.VEHICLE_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.VEHICLE,
+    entityId: saved.id,
+    actorUserId: ctx.userId,
+    organizationId: saved.organizationId,
+    branchId: saved.branchId,
+    metadata: { mileageCorrection: true, previousMileageKm: vehicle.mileageKm, mileageKm: saved.mileageKm, reason: input.reason },
+    meta,
+  })
+  return toVehicleDetail(saved)
+}
+
+export async function getVehicleMileageHistory(ctx: AccessContext, id: string) {
+  assertPermission(ctx, PERMISSIONS.VEHICLE_VIEW_HISTORY)
+  const vehicle = await loadAccessibleVehicle(ctx, id)
+  return { items: await listVehicleMileageHistory(vehicle.organizationId, vehicle.id) }
 }
 
 export async function listVehicleStatusHistory(

@@ -29,7 +29,7 @@ import {
   AUDIT_ENTITY_TYPES,
   recordAuditEvent,
 } from '../audit/audit.service.js'
-import { parseHmToMinutes } from './attendance-timezone.js'
+import { getZonedYmd, parseHmToMinutes } from './attendance-timezone.js'
 import { publishWorkforceEvent } from './workforce-notifications.js'
 import {
   assertBranchInOrg,
@@ -45,6 +45,7 @@ export async function createWorkSchedule(
   body: {
     organizationId?: string
     legalEntityId?: string
+    branchId?: string
     code: string
     name: string
     nameAr?: string
@@ -62,6 +63,7 @@ export async function createWorkSchedule(
   const schedule = await insertWorkSchedule({
     organizationId,
     legalEntityId: body.legalEntityId,
+    branchId: body.branchId,
     code: body.code.toUpperCase(),
     name: body.name,
     nameAr: body.nameAr,
@@ -124,6 +126,7 @@ export async function createShift(
   body: {
     organizationId?: string
     legalEntityId?: string
+    branchId?: string
     code: string
     name: string
     nameAr?: string
@@ -141,6 +144,7 @@ export async function createShift(
   const shift = await insertShiftDefinition({
     organizationId,
     legalEntityId: body.legalEntityId,
+    branchId: body.branchId,
     code: body.code.toUpperCase(),
     name: body.name,
     nameAr: body.nameAr,
@@ -224,9 +228,23 @@ export async function resolveEmployeeScheduleContext(
   const schedule = assignment?.workScheduleId
     ? await findWorkScheduleById(assignment.workScheduleId)
     : null
-  const shift = assignment?.shiftDefinitionId
+  let shift = assignment?.shiftDefinitionId
     ? await findShiftById(assignment.shiftDefinitionId)
     : null
+  const rotation = assignment?.rotationShiftIds?.filter(Boolean) ?? []
+  if (rotation.length >= 2 && assignment) {
+    const tz = shift?.timezone || schedule?.timezone || branchTimezone || DEFAULT_WORKFORCE_TIMEZONE
+    const startYmd = getZonedYmd(assignment.effectiveFrom, tz)
+    const atYmd = getZonedYmd(at, tz)
+    const elapsed = Math.max(
+      0,
+      Math.round(
+        (Date.parse(`${atYmd}T00:00:00.000Z`) - Date.parse(`${startYmd}T00:00:00.000Z`)) / 86_400_000,
+      ),
+    )
+    const rotated = await findShiftById(rotation[elapsed % rotation.length]!)
+    if (rotated) shift = rotated
+  }
 
   const startTime = shift?.startTime ?? schedule?.startTime ?? '09:00'
   const endTime = shift?.endTime ?? schedule?.endTime ?? '18:00'
@@ -256,14 +274,15 @@ export async function assignEmployeeSchedule(
     employeeId: string
     workScheduleId?: string
     shiftDefinitionId?: string
+    rotationShiftIds?: string[]
     effectiveFrom: string
     effectiveTo?: string
     reason?: string
   },
   meta?: RequestMeta,
 ) {
-  if (!body.workScheduleId && !body.shiftDefinitionId) {
-    throw invalidField('workScheduleId', 'Provide a work schedule and/or shift.')
+  if (!body.workScheduleId && !body.shiftDefinitionId && !body.rotationShiftIds?.length) {
+    throw invalidField('workScheduleId', 'Provide a work schedule, shift, and/or rotation.')
   }
   const employee = await loadAccessibleEmployee(ctx, body.employeeId, body.organizationId)
   assertEmployeeActive(employee)
@@ -274,11 +293,27 @@ export async function assignEmployeeSchedule(
     if (!schedule || schedule.organizationId !== employee.organizationId) {
       throw invalidField('workScheduleId', 'Work schedule was not found.')
     }
+    if (schedule.branchId && schedule.branchId !== employee.branchId) {
+      throw invalidField('workScheduleId', 'This work schedule belongs to another branch.')
+    }
   }
   if (body.shiftDefinitionId) {
     const shift = await findShiftById(body.shiftDefinitionId)
     if (!shift || shift.organizationId !== employee.organizationId) {
       throw invalidField('shiftDefinitionId', 'Shift was not found.')
+    }
+    if (shift.branchId && shift.branchId !== employee.branchId) {
+      throw invalidField('shiftDefinitionId', 'This shift belongs to another branch.')
+    }
+  }
+  const rotationShiftIds = body.rotationShiftIds ?? []
+  for (const shiftId of rotationShiftIds) {
+    const shift = await findShiftById(shiftId)
+    if (!shift || shift.organizationId !== employee.organizationId) {
+      throw invalidField('rotationShiftIds', 'A rotation shift was not found.')
+    }
+    if (shift.branchId && shift.branchId !== employee.branchId) {
+      throw invalidField('rotationShiftIds', 'A rotation shift belongs to another branch.')
     }
   }
 
@@ -303,7 +338,8 @@ export async function assignEmployeeSchedule(
     branchId: employee.branchId,
     employeeId: employee.id,
     workScheduleId: body.workScheduleId,
-    shiftDefinitionId: body.shiftDefinitionId,
+    shiftDefinitionId: body.shiftDefinitionId ?? rotationShiftIds[0],
+    rotationShiftIds,
     effectiveFrom,
     effectiveTo: body.effectiveTo ? new Date(body.effectiveTo) : undefined,
     status: ENTITY_ACTIVE_STATUSES.ACTIVE,

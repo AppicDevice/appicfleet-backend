@@ -11,11 +11,16 @@ import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { forbiddenError, invalidField, notFound } from '../../utils/httpErrors.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
 import { assertPermission } from '../authorization/authorization.service.js'
-import { dateOnlyUtcRange, resolveReportDateRange } from '../reporting/date-range.js'
+import { resolveReportDateRange } from '../reporting/date-range.js'
 import { resolveSharedBranchTimezone } from '../reporting/report-timezone.js'
 import { findBranchById } from '../../repositories/branches/branch.repository.js'
 import { formatFleetDate, resolveFleetTimezone } from '../vehicles/fleet-timezone.js'
 import { toInvestorProfileResource } from './investor.mapper.js'
+import {
+  getPortalInvestorStatement,
+  listInvestorScopedVehicleIds,
+  rentalIncomeForVehicles,
+} from './investor-agreement.service.js'
 import {
   canAccessReport,
   canAccessVehicleId,
@@ -73,17 +78,21 @@ async function buildInvestorOverview(
 
   const financialAllowed = ctx.permissions.has(PERMISSIONS.INVESTOR_VIEW_FINANCIAL)
 
-  const [fleet, utilization, contracts, revenue, revenueTrend] = await Promise.all([
+  const scopedVehicleIds = await listInvestorScopedVehicleIds(investor)
+  const [fleet, utilization, contracts, scopedRevenue, revenueTrend] = await Promise.all([
     reportRepo.fleetStatusCounts(reportingScope),
     reportRepo.fleetUtilizationSnapshot(reportingScope),
     reportRepo.countActiveContracts(reportingScope),
-    financialAllowed
-      ? reportRepo.sumPostedInvoiceRevenue(reportingScope, range.from, range.toExclusive)
-      : Promise.resolve({ amount: null as string | null, count: 0, currency: null }),
-    financialAllowed
-      ? reportRepo.revenueTrend(reportingScope, range.from, range.toExclusive, 'DAY', range.timezone)
-      : Promise.resolve([]),
+    financialAllowed && scopedVehicleIds.length > 0
+      ? rentalIncomeForVehicles(investor.organizationId, scopedVehicleIds, range.from, range.toExclusive)
+      : Promise.resolve(null as string | null),
+    Promise.resolve([] as Array<{ period: string; amount: string; count: number }>),
   ])
+  const revenue = {
+    amount: scopedVehicleIds.length > 0 ? scopedRevenue : financialAllowed ? '0.00' : null,
+    count: 0,
+    currency: scopedRevenue ? 'AED' : null,
+  }
 
   // When vehicleIds are explicit, re-filter counts via vehicle report page size.
   let fleetSize = Object.values(fleet).reduce((a, b) => a + b, 0)
@@ -267,22 +276,26 @@ export async function getInvestorFinancialSummary(
     to: query.to,
     timezone,
   })
-  const [revenue, payments, receivables] = await Promise.all([
-    reportRepo.sumPostedInvoiceRevenue(reportingScope, range.from, range.toExclusive),
-    reportRepo.sumCompletedPayments(reportingScope, dateOnlyUtcRange(range).from, dateOnlyUtcRange(range).toExclusive),
-    reportRepo.sumOutstandingReceivables(reportingScope),
-  ])
+  const scopedVehicleIds = await listInvestorScopedVehicleIds(investor)
+  const revenueAmount = await rentalIncomeForVehicles(
+    investor.organizationId,
+    scopedVehicleIds,
+    range.from,
+    range.toExclusive,
+  )
+  const statement = await getPortalInvestorStatement(ctx, investor)
   return {
     generatedAt: new Date().toISOString(),
-    revenue: revenue.amount,
-    currency: revenue.currency,
-    invoiceCount: revenue.count,
-    payments: payments.amount,
-    paymentCount: payments.count,
-    outstandingReceivables: receivables.amount,
-    note: 'Operational finance projection from posted invoices/payments. Full GL is not exposed.',
-    expensesAvailable: false,
-    netPerformanceAvailable: false,
+    revenue: revenueAmount,
+    currency: 'AED',
+    invoiceCount: 0,
+    payments: statement.totals.paidAmount,
+    paymentCount: statement.settlements.length,
+    outstandingReceivables: statement.totals.currentPayable,
+    note: 'Agreement-based investor statement. Amounts are limited to this investor.',
+    expensesAvailable: true,
+    netPerformanceAvailable: true,
+    statement,
   }
 }
 

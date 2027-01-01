@@ -37,6 +37,7 @@ import {
   PayrollNotificationIntentModel,
   PayrollOvertimeModel,
   PayrollPaymentModel,
+  PayrollFormulaModel,
   PayrollPeriodModel,
   PayrollRunModel,
   PayslipModel,
@@ -197,6 +198,20 @@ export type PayrollRunRecord = {
   paidBy?: string
   accountingJournalId?: string
   paymentJournalId?: string
+  bankFileHash?: string
+  bankFileGeneratedAt?: Date
+  hrReviewedAt?: Date
+  hrReviewedBy?: string
+  financeApprovedAt?: Date
+  financeApprovedBy?: string
+  reconciledAt?: Date
+  reconciledBy?: string
+  inactiveExceptionApprovals: Array<{
+    employeeId: string
+    reason: string
+    approvedBy: string
+    approvedAt: Date
+  }>
   recalculationCount: number
   lastRecalculationReason?: string
   notes?: string
@@ -529,6 +544,22 @@ function mapRun(doc: LeanDoc): PayrollRunRecord {
     paidBy: doc.paidBy ? sid(doc.paidBy) : undefined,
     accountingJournalId: doc.accountingJournalId ? sid(doc.accountingJournalId) : undefined,
     paymentJournalId: doc.paymentJournalId ? sid(doc.paymentJournalId) : undefined,
+    bankFileHash: doc.bankFileHash ? String(doc.bankFileHash) : undefined,
+    bankFileGeneratedAt: doc.bankFileGeneratedAt as Date | undefined,
+    hrReviewedAt: doc.hrReviewedAt as Date | undefined,
+    hrReviewedBy: doc.hrReviewedBy ? sid(doc.hrReviewedBy) : undefined,
+    financeApprovedAt: doc.financeApprovedAt as Date | undefined,
+    financeApprovedBy: doc.financeApprovedBy ? sid(doc.financeApprovedBy) : undefined,
+    reconciledAt: doc.reconciledAt as Date | undefined,
+    reconciledBy: doc.reconciledBy ? sid(doc.reconciledBy) : undefined,
+    inactiveExceptionApprovals: Array.isArray(doc.inactiveExceptionApprovals)
+      ? (doc.inactiveExceptionApprovals as Array<Record<string, unknown>>).map((row) => ({
+          employeeId: sid(row.employeeId),
+          reason: String(row.reason),
+          approvedBy: sid(row.approvedBy),
+          approvedAt: row.approvedAt as Date,
+        }))
+      : [],
     recalculationCount: Number(doc.recalculationCount ?? 0),
     lastRecalculationReason: doc.lastRecalculationReason
       ? String(doc.lastRecalculationReason)
@@ -1048,10 +1079,22 @@ export async function updatePayrollRun(id: string, patch: Record<string, unknown
   if (prepared.submittedBy) prepared.submittedBy = oid(String(prepared.submittedBy))
   if (prepared.approvedBy) prepared.approvedBy = oid(String(prepared.approvedBy))
   if (prepared.paidBy) prepared.paidBy = oid(String(prepared.paidBy))
+  if (prepared.hrReviewedBy) prepared.hrReviewedBy = oid(String(prepared.hrReviewedBy))
+  if (prepared.financeApprovedBy) prepared.financeApprovedBy = oid(String(prepared.financeApprovedBy))
+  if (prepared.reconciledBy) prepared.reconciledBy = oid(String(prepared.reconciledBy))
   if (prepared.updatedBy) prepared.updatedBy = oid(String(prepared.updatedBy))
   if (prepared.accountingJournalId)
     prepared.accountingJournalId = oid(String(prepared.accountingJournalId))
   if (prepared.paymentJournalId) prepared.paymentJournalId = oid(String(prepared.paymentJournalId))
+  if (Array.isArray(prepared.inactiveExceptionApprovals)) {
+    prepared.inactiveExceptionApprovals = (
+      prepared.inactiveExceptionApprovals as Array<Record<string, unknown>>
+    ).map((row) => ({
+      ...row,
+      employeeId: oid(String(row.employeeId)),
+      approvedBy: oid(String(row.approvedBy)),
+    }))
+  }
   const doc = await PayrollRunModel.findByIdAndUpdate(oid(id), { $set: prepared }, { new: true }).lean()
   return doc ? mapRun(doc as LeanDoc) : null
 }
@@ -1069,6 +1112,9 @@ export async function transitionPayrollRun(
     'submittedBy',
     'approvedBy',
     'paidBy',
+    'hrReviewedBy',
+    'financeApprovedBy',
+    'reconciledBy',
     'updatedBy',
     'accountingJournalId',
     'paymentJournalId',
@@ -1358,11 +1404,25 @@ export async function listApprovedOvertimeForPeriod(
   organizationId: string,
   payrollPeriodId: string,
   employeeIds?: string[],
+  startDate?: Date,
+  endDate?: Date,
 ) {
   const query: FilterQuery<typeof PayrollOvertimeModel> = {
     organizationId: oid(organizationId),
-    payrollPeriodId: oid(payrollPeriodId),
     status: PAYROLL_INPUT_STATUSES.APPROVED,
+  }
+  if (startDate && endDate) {
+    query.$or = [
+      { payrollPeriodId: oid(payrollPeriodId) },
+      {
+        $and: [
+          { $or: [{ payrollPeriodId: null }, { payrollPeriodId: { $exists: false } }] },
+          { workDate: { $gte: startDate, $lte: endDate } },
+        ],
+      },
+    ]
+  } else {
+    query.payrollPeriodId = oid(payrollPeriodId)
   }
   if (employeeIds?.length) query.employeeId = { $in: employeeIds.map((id) => oid(id)) }
   const docs = await PayrollOvertimeModel.find(query).lean()
@@ -1677,6 +1737,127 @@ export async function findCurrentOpenPeriod(organizationId: string, legalEntityI
   if (legalEntityId) query.legalEntityId = oid(legalEntityId)
   const doc = await PayrollPeriodModel.findOne(query).sort({ startDate: -1 }).lean()
   return doc ? mapPeriod(doc as LeanDoc) : null
+}
+
+export async function findPayrollFormula(organizationId: string) {
+  const doc = await PayrollFormulaModel.findOne({ organizationId: oid(organizationId) }).lean()
+  if (!doc) return null
+  const row = doc as LeanDoc
+  return {
+    id: sid(row._id),
+    organizationId: sid(row.organizationId),
+    unpaidLeaveDivisor: String(row.unpaidLeaveDivisor ?? '30'),
+    dailyRateBasis: String(row.dailyRateBasis ?? 'BASIC'),
+    eosDaysPerYear: row.eosDaysPerYear ? String(row.eosDaysPerYear) : undefined,
+    eosSalaryBasis: String(row.eosSalaryBasis ?? 'BASIC'),
+    eosMaxDays: row.eosMaxDays ? String(row.eosMaxDays) : undefined,
+    status: String(row.status ?? 'DRAFT'),
+    hrApprovedBy: row.hrApprovedBy ? sid(row.hrApprovedBy) : undefined,
+    hrApprovedAt: row.hrApprovedAt as Date | undefined,
+    legalApprovedBy: row.legalApprovedBy ? sid(row.legalApprovedBy) : undefined,
+    legalApprovedAt: row.legalApprovedAt as Date | undefined,
+    financeApprovedBy: row.financeApprovedBy ? sid(row.financeApprovedBy) : undefined,
+    financeApprovedAt: row.financeApprovedAt as Date | undefined,
+    approvedBy: row.approvedBy ? sid(row.approvedBy) : undefined,
+    approvedAt: row.approvedAt as Date | undefined,
+  }
+}
+
+export async function upsertPayrollFormula(
+  organizationId: string,
+  patch: Record<string, unknown>,
+) {
+  const doc = await PayrollFormulaModel.findOneAndUpdate(
+    { organizationId: oid(organizationId) },
+    {
+      $set: {
+        ...patch,
+        organizationId: oid(organizationId),
+        ...(patch.approvedBy ? { approvedBy: oid(String(patch.approvedBy)) } : {}),
+        ...(patch.hrApprovedBy ? { hrApprovedBy: oid(String(patch.hrApprovedBy)) } : {}),
+        ...(patch.legalApprovedBy ? { legalApprovedBy: oid(String(patch.legalApprovedBy)) } : {}),
+        ...(patch.financeApprovedBy ? { financeApprovedBy: oid(String(patch.financeApprovedBy)) } : {}),
+        ...(patch.updatedBy ? { updatedBy: oid(String(patch.updatedBy)) } : {}),
+      },
+    },
+    { upsert: true, new: true },
+  ).lean()
+  return findPayrollFormula(organizationId).then((row) => row ?? doc)
+}
+
+export async function findPreviousPayrollPeriod(
+  organizationId: string,
+  legalEntityId: string,
+  startDate: Date,
+) {
+  const doc = await PayrollPeriodModel.findOne({
+    organizationId: oid(organizationId),
+    legalEntityId: oid(legalEntityId),
+    endDate: { $lt: startDate },
+    status: { $ne: PAYROLL_PERIOD_STATUSES.CANCELLED },
+  })
+    .sort({ endDate: -1 })
+    .lean()
+  return doc ? mapPeriod(doc as LeanDoc) : null
+}
+
+export async function findLatestRunForPeriod(organizationId: string, payrollPeriodId: string) {
+  const doc = await PayrollRunModel.findOne({
+    organizationId: oid(organizationId),
+    payrollPeriodId: oid(payrollPeriodId),
+    status: { $ne: PAYROLL_RUN_STATUSES.CANCELLED },
+  })
+    .sort({ createdAt: -1 })
+    .lean()
+  return doc ? mapRun(doc as LeanDoc) : null
+}
+
+export async function findRunByBankFileHash(organizationId: string, bankFileHash: string) {
+  const doc = await PayrollRunModel.findOne({
+    organizationId: oid(organizationId),
+    bankFileHash,
+  }).lean()
+  return doc ? mapRun(doc as LeanDoc) : null
+}
+
+export async function findPayrollPeriodCoveringDate(
+  organizationId: string,
+  legalEntityId: string,
+  date: Date,
+) {
+  const doc = await PayrollPeriodModel.findOne({
+    organizationId: oid(organizationId),
+    legalEntityId: oid(legalEntityId),
+    startDate: { $lte: date },
+    endDate: { $gte: date },
+    status: { $ne: PAYROLL_PERIOD_STATUSES.CANCELLED },
+  })
+    .sort({ startDate: -1 })
+    .lean()
+  return doc ? mapPeriod(doc as LeanDoc) : null
+}
+
+export async function findClosedPeriodsCoveringDate(
+  organizationId: string,
+  legalEntityId: string,
+  date: Date,
+) {
+  const docs = await PayrollPeriodModel.find({
+    organizationId: oid(organizationId),
+    legalEntityId: oid(legalEntityId),
+    startDate: { $lte: date },
+    endDate: { $gte: date },
+    status: {
+      $in: [
+        PAYROLL_PERIOD_STATUSES.APPROVED,
+        PAYROLL_PERIOD_STATUSES.POSTED,
+        PAYROLL_PERIOD_STATUSES.PAYMENT_PREPARED,
+        PAYROLL_PERIOD_STATUSES.PAID,
+        PAYROLL_PERIOD_STATUSES.RECONCILED,
+      ],
+    },
+  }).lean()
+  return (docs as LeanDoc[]).map(mapPeriod)
 }
 
 export { PAYROLL_RUN_STATUSES, PAYROLL_PERIOD_STATUSES }

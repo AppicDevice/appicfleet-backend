@@ -135,9 +135,7 @@ export async function resolveApplicableTax(input: {
     codeRow = await loadTaxCode(input.organizationId, 'OUT_OF_SCOPE')
   } else if (requestedCode || input.taxCodeId) {
     const requested = await loadTaxCode(input.organizationId, requestedCode, input.taxCodeId)
-    codeRow = isOutOfScopeCode(requested)
-      ? await loadDefaultVatTaxCode(input.organizationId, config)
-      : requested
+    codeRow = requested
   } else {
     codeRow = await loadDefaultVatTaxCode(input.organizationId, config)
   }

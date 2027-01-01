@@ -1,7 +1,12 @@
 import { z } from 'zod'
-import { INVESTOR_REPORT_KEYS, INVESTOR_SORT_FIELDS, INVESTOR_STATUSES } from '../constants/investors.js'
+import {
+  INVESTOR_PROFIT_SHARE_METHODS,
+  INVESTOR_REPORT_KEYS,
+  INVESTOR_SORT_FIELDS,
+  INVESTOR_STATUSES,
+} from '../constants/investors.js'
 import { objectIdSchema, paginationQuerySchema } from './common.validation.js'
-import { clearableText, enumInput, instantSchema, optionalText } from './vehicle.validation.js'
+import { clearableText, enumInput, instantSchema, moneySchema, optionalText } from './vehicle.validation.js'
 
 const statusInput = enumInput(Object.values(INVESTOR_STATUSES))
 const reportKeyInput = enumInput(Object.values(INVESTOR_REPORT_KEYS))
@@ -85,4 +90,42 @@ export const idParamsSchema = z.object({ id: objectIdSchema })
 export const vehicleParamsSchema = z.object({ vehicleId: objectIdSchema })
 export const reportKeyParamsSchema = z.object({
   key: z.string().trim().min(3).max(64),
+})
+
+const profitShareMethodInput = enumInput(Object.values(INVESTOR_PROFIT_SHARE_METHODS))
+
+export const createInvestorAgreementBodySchema = z.object({
+  investmentAmount: moneySchema,
+  vehicleIds: z.array(objectIdSchema).min(1).max(100),
+  ownershipPercent: moneySchema,
+  effectiveFrom: instantSchema,
+  effectiveTo: instantSchema.optional(),
+  profitShareMethod: profitShareMethodInput,
+  profitSharePercent: moneySchema,
+  agreedDeductionAmount: moneySchema.optional(),
+  agreedDeductionPercent: moneySchema.optional(),
+  eligibleExpenseCategories: z.array(z.string().trim().min(1).max(40)).max(40).optional(),
+  settlementTerms: z.string().trim().min(2).max(2000),
+})
+
+export const investorAgreementParamsSchema = z.object({
+  id: objectIdSchema,
+  agreementId: objectIdSchema,
+})
+
+export const investorSettlementParamsSchema = z.object({
+  id: objectIdSchema,
+  settlementId: objectIdSchema,
+})
+
+export const investorSettlementPeriodBodySchema = z.object({
+  agreementId: objectIdSchema,
+  periodStart: instantSchema,
+  periodEnd: instantSchema,
+})
+
+export const investorSettlementPayBodySchema = z.object({
+  amount: moneySchema,
+  paymentDate: instantSchema.optional(),
+  useBank: z.boolean().optional(),
 })

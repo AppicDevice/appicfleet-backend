@@ -8,6 +8,7 @@ import {
   getAttendance,
   getTodayAttendance,
   importAttendanceBatch,
+  markAttendanceAbsent,
   listAttendanceService,
   listCorrectionsService,
   listExceptionsService,
@@ -227,6 +228,15 @@ export const listExceptionsHandler = asyncHandler(async (req, res) => {
     res,
     'Exceptions loaded.',
     await listExceptionsService(requireAccess(req), query as never),
+  )
+})
+
+export const markAbsentHandler = asyncHandler(async (req, res) => {
+  const { body } = getValidated<ValidatedRequest<Record<string, unknown>>>(req)
+  sendSuccess(
+    res,
+    'Absence recorded.',
+    await markAttendanceAbsent(requireAccess(req), body as never, getRequestMeta(req)),
   )
 })
 

@@ -59,7 +59,12 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
     purpose: 'Reservations and holds that later convert into rental contracts.',
     screens: ['Bookings', 'Booking calendar'],
     statuses: ['draft', 'hold', 'confirmed', 'cancelled', 'converted'],
-    howTo: ['A confirmed booking holds the vehicle only for that pickup and return window. Other dates stay available for another booking. Convert it to a contract on or after pickup.'],
+    howTo: [
+      'A confirmed booking holds the vehicle only for that pickup and return window. Other dates stay available for another booking. Convert it to a contract on or after pickup.',
+      'Pickup and return times use the vehicle branch timezone, the same clock the Bookings screen shows.',
+      'The assistant creates a draft booking. Confirming that booking is a separate action: place a hold, then confirm, from Bookings or with confirm_booking.',
+      'Cancel a draft, hold, or confirmed booking from Bookings, or ask the assistant to cancel it. Cancellation releases the vehicle reservation window.',
+    ],
   },
   {
     id: 'crm',
@@ -79,6 +84,8 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
       'Overdue contracts are active rentals past the return time. Complete the return or extend the contract.',
       'Fines and tolls attach to the contract that covered the vehicle at the event time, not the current renter.',
       'Contract extras and protection plans come from Settings → Add-ons. Only items marked Show on contracts appear on the contract form.',
+      'Create each contract type with its own fields: B2C individual rental, B2B corporate billing, LPO purchase order reference, borrow terms and supplier, old contract historical reference and dates, non-revenue reason with zero rental value.',
+      'Contract pickup and return times use the vehicle branch timezone, the same clock the Contracts screen shows.',
     ],
   },
   {
@@ -127,6 +134,7 @@ export const FLEET_ASSISTANT_MODULES: FleetAssistantModuleGuide[] = [
     howTo: [
       'Purchase orders are LPOs. Approve an LPO before receiving. Match vendor bills to the LPO before posting.',
       'A work order in progress keeps the vehicle in service until the order is completed.',
+      'Scheduling a work order needs a scheduled date and time. The Service screen Schedule action, or the assistant after confirmation, sets status to scheduled and records downtime. An approved work order is not scheduled yet.',
     ],
   },
   {
@@ -375,6 +383,9 @@ export function relatedToolsForQuestion(text: string): string[] {
   if (/\b(create|add|register|new customer|new booking|new vehicle|new employee)\b/i.test(text)) {
     tools.add('get_module_schema')
     tools.add('search_branches')
+  }
+  if (/\b(cancel|void|confirm)\b.{0,40}\bbookings?\b/i.test(text)) {
+    tools.add('search_bookings')
   }
   if (/\b(how|what is|explain|where|resolve|fix)\b/i.test(text)) tools.add('module_guide')
   return [...tools].slice(0, 4)

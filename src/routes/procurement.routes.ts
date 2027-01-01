@@ -3,21 +3,30 @@ import { PERMISSIONS } from '../constants/permissions.js'
 import {
   addVendorDocumentHandler,
   allocateApPaymentHandler,
+  apReconciliationHandler,
   allocateBorrowCostHandler,
   approveLpoHandler,
   approveVendorBillHandler,
   approveWorkOrderHandler,
   cancelLpoHandler,
+  closeLpoHandler,
+  creditNoteVendorBillHandler,
   cancelVendorBillHandler,
   cancelWorkOrderHandler,
   completeReminderHandler,
   completeWorkOrderHandler,
   createApPaymentHandler,
   createBorrowTermHandler,
+  approveExpenseHandler,
   createExpenseCategoryHandler,
   createExpenseHandler,
   deleteExpenseHandler,
   expenseDocumentOcrHandler,
+  payExpenseHandler,
+  postExpenseHandler,
+  rejectExpenseHandler,
+  submitExpenseHandler,
+  vehicleExpenseSummaryHandler,
   createLpoHandler,
   createReminderHandler,
   createVendorBillHandler,
@@ -30,6 +39,7 @@ import {
   getLpoHandler,
   getVendorBillHandler,
   getVendorHandler,
+  getVendorStatementHandler,
   getWorkOrderHandler,
   listBorrowTermsHandler,
   listExpenseCategoriesHandler,
@@ -38,6 +48,9 @@ import {
   listRemindersHandler,
   listVendorBillsHandler,
   listVendorsHandler,
+  receiveLpoHandler,
+  rejectLpoHandler,
+  sendLpoHandler,
   listWorkOrdersHandler,
   postVendorBillHandler,
   requestWorkOrderHandler,
@@ -54,7 +67,9 @@ import { authenticate, requirePermission } from '../middlewares/auth.middleware.
 import { validate } from '../middlewares/validation.middleware.js'
 import { idParamsSchema } from '../validations/common.validation.js'
 import {
+  apReconciliationQuerySchema,
   allocateApPaymentBodySchema,
+  creditNoteBodySchema,
   allocateBorrowCostBodySchema,
   completeReminderBodySchema,
   completeWorkOrderBodySchema,
@@ -63,6 +78,8 @@ import {
   createExpenseBodySchema,
   createExpenseCategoryBodySchema,
   expenseDocumentOcrBodySchema,
+  payExpenseBodySchema,
+  vehicleIdParamsSchema,
   createLpoBodySchema,
   createReminderBodySchema,
   createVendorBillBodySchema,
@@ -75,6 +92,7 @@ import {
   listVendorsQuerySchema,
   listWorkOrdersQuerySchema,
   reasonBodySchema,
+  receiveLpoBodySchema,
   scheduleWorkOrderBodySchema,
   updateExpenseBodySchema,
   updateLpoBodySchema,
@@ -103,7 +121,19 @@ apPaymentRouter.use(authenticate)
 
 vendorRouter.get('/', requirePermission(PERMISSIONS.VENDOR_VIEW), validate({ query: listVendorsQuerySchema }), listVendorsHandler)
 vendorRouter.post('/', requirePermission(PERMISSIONS.VENDOR_CREATE), validate({ body: createVendorBodySchema }), createVendorHandler)
+vendorRouter.get(
+  '/ap-reconciliation',
+  requirePermission(PERMISSIONS.VENDOR_BILL_VIEW),
+  validate({ query: apReconciliationQuerySchema }),
+  apReconciliationHandler,
+)
 vendorRouter.get('/:id', requirePermission(PERMISSIONS.VENDOR_VIEW), validate({ params: idParamsSchema }), getVendorHandler)
+vendorRouter.get(
+  '/:id/statement',
+  requirePermission(PERMISSIONS.VENDOR_VIEW),
+  validate({ params: idParamsSchema }),
+  getVendorStatementHandler,
+)
 vendorRouter.patch(
   '/:id',
   requirePermission(PERMISSIONS.VENDOR_EDIT),
@@ -135,6 +165,20 @@ lpoRouter.get('/:id', requirePermission(PERMISSIONS.LPO_VIEW), validate({ params
 lpoRouter.patch('/:id', requirePermission(PERMISSIONS.LPO_EDIT), validate({ params: idParamsSchema, body: updateLpoBodySchema }), updateLpoHandler)
 lpoRouter.post('/:id/submit', requirePermission(PERMISSIONS.LPO_SUBMIT), validate({ params: idParamsSchema }), submitLpoHandler)
 lpoRouter.post('/:id/approve', requirePermission(PERMISSIONS.LPO_APPROVE), validate({ params: idParamsSchema }), approveLpoHandler)
+lpoRouter.post('/:id/send', requirePermission(PERMISSIONS.LPO_EDIT), validate({ params: idParamsSchema }), sendLpoHandler)
+lpoRouter.post(
+  '/:id/reject',
+  requirePermission(PERMISSIONS.LPO_APPROVE),
+  validate({ params: idParamsSchema, body: reasonBodySchema }),
+  rejectLpoHandler,
+)
+lpoRouter.post(
+  '/:id/receive',
+  requirePermission(PERMISSIONS.LPO_EDIT),
+  validate({ params: idParamsSchema, body: receiveLpoBodySchema }),
+  receiveLpoHandler,
+)
+lpoRouter.post('/:id/close', requirePermission(PERMISSIONS.LPO_APPROVE), validate({ params: idParamsSchema }), closeLpoHandler)
 lpoRouter.post(
   '/:id/cancel',
   requirePermission(PERMISSIONS.LPO_CANCEL),
@@ -154,6 +198,12 @@ vendorBillRouter.post(
   validate({ params: idParamsSchema, body: reasonBodySchema }),
   cancelVendorBillHandler,
 )
+vendorBillRouter.post(
+  '/:id/credit-note',
+  requirePermission(PERMISSIONS.VENDOR_BILL_EDIT),
+  validate({ params: idParamsSchema, body: creditNoteBodySchema }),
+  creditNoteVendorBillHandler,
+)
 
 expenseRouter.get('/categories', requirePermission(PERMISSIONS.EXPENSE_VIEW), listExpenseCategoriesHandler)
 expenseRouter.post(
@@ -161,6 +211,12 @@ expenseRouter.post(
   requirePermission(PERMISSIONS.EXPENSE_CREATE),
   validate({ body: createExpenseCategoryBodySchema }),
   createExpenseCategoryHandler,
+)
+expenseRouter.get(
+  '/vehicles/:vehicleId/summary',
+  requirePermission(PERMISSIONS.EXPENSE_VIEW),
+  validate({ params: vehicleIdParamsSchema }),
+  vehicleExpenseSummaryHandler,
 )
 expenseRouter.get('/', requirePermission(PERMISSIONS.EXPENSE_VIEW), validate({ query: listExpensesQuerySchema }), listExpensesHandler)
 expenseRouter.post('/', requirePermission(PERMISSIONS.EXPENSE_CREATE), validate({ body: createExpenseBodySchema }), createExpenseHandler)
@@ -182,6 +238,36 @@ expenseRouter.delete(
   requirePermission(PERMISSIONS.EXPENSE_DELETE),
   validate({ params: idParamsSchema }),
   deleteExpenseHandler,
+)
+expenseRouter.post(
+  '/:id/submit',
+  requirePermission(PERMISSIONS.EXPENSE_SUBMIT),
+  validate({ params: idParamsSchema }),
+  submitExpenseHandler,
+)
+expenseRouter.post(
+  '/:id/approve',
+  requirePermission(PERMISSIONS.EXPENSE_APPROVE),
+  validate({ params: idParamsSchema }),
+  approveExpenseHandler,
+)
+expenseRouter.post(
+  '/:id/reject',
+  requirePermission(PERMISSIONS.EXPENSE_APPROVE),
+  validate({ params: idParamsSchema, body: reasonBodySchema }),
+  rejectExpenseHandler,
+)
+expenseRouter.post(
+  '/:id/post',
+  requirePermission(PERMISSIONS.EXPENSE_POST),
+  validate({ params: idParamsSchema }),
+  postExpenseHandler,
+)
+expenseRouter.post(
+  '/:id/pay',
+  requirePermission(PERMISSIONS.EXPENSE_POST),
+  validate({ params: idParamsSchema, body: payExpenseBodySchema }),
+  payExpenseHandler,
 )
 
 workOrderRouter.get('/', requirePermission(PERMISSIONS.SERVICE_VIEW), validate({ query: listWorkOrdersQuerySchema }), listWorkOrdersHandler)

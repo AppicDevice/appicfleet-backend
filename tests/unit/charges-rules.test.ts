@@ -10,6 +10,7 @@ import {
   canTransitionFine,
   canTransitionRefund,
   canTransitionToll,
+  recoveryCollectionStatus,
 } from '../../src/services/charges/charges-rules.js'
 
 const F = FINE_STATUSES
@@ -20,8 +21,11 @@ describe('fine transitions', () => {
   it('allows review and recovery path and blocks recovered reopen', () => {
     assert.equal(canTransitionFine(F.IMPORTED, F.PENDING_REVIEW), true)
     assert.equal(canTransitionFine(F.ASSIGNED, F.APPROVED), true)
-    assert.equal(canTransitionFine(F.APPROVED, F.RECOVERY_PENDING), true)
-    assert.equal(canTransitionFine(F.RECOVERY_PENDING, F.RECOVERED), true)
+    assert.equal(canTransitionFine(F.APPROVED, F.CHARGED), true)
+    assert.equal(canTransitionFine(F.CHARGED, F.INVOICED), true)
+    assert.equal(canTransitionFine(F.INVOICED, F.PARTIALLY_RECOVERED), true)
+    assert.equal(canTransitionFine(F.PARTIALLY_RECOVERED, F.FULLY_RECOVERED), true)
+    assert.equal(canTransitionFine(F.CHARGED, F.FULLY_RECOVERED), false)
     assert.equal(canTransitionFine(F.RECOVERED, F.APPROVED), false)
     assert.equal(canTransitionFine(F.WAIVED, F.ASSIGNED), false)
   })
@@ -37,7 +41,8 @@ describe('toll transitions', () => {
   it('mirrors fine recovery workflow', () => {
     assert.equal(canTransitionToll(T.IMPORTED, T.ASSIGNED), true)
     assert.equal(canTransitionToll(T.ASSIGNED, T.APPROVED), true)
-    assert.equal(canTransitionToll(T.APPROVED, T.RECOVERY_PENDING), true)
+    assert.equal(canTransitionToll(T.APPROVED, T.CHARGED), true)
+    assert.equal(canTransitionToll(T.CHARGED, T.INVOICED), true)
     assert.equal(canTransitionToll(T.RECOVERED, T.APPROVED), false)
   })
 })
@@ -51,6 +56,14 @@ describe('refund transitions', () => {
     assert.equal(canTransitionRefund(R.PROCESSING, R.COMPLETED), true)
     assert.equal(canTransitionRefund(R.COMPLETED, R.APPROVED), false)
     assert.equal(canTransitionRefund(R.FAILED, R.PROCESSING), true)
+  })
+})
+
+describe('collection status', () => {
+  it('is fully recovered only when outstanding collection is zero', () => {
+    assert.equal(recoveryCollectionStatus('0.00', '500.00'), 'INVOICED')
+    assert.equal(recoveryCollectionStatus('200.00', '300.00'), 'PARTIALLY_RECOVERED')
+    assert.equal(recoveryCollectionStatus('500.00', '0.00'), 'FULLY_RECOVERED')
   })
 })
 

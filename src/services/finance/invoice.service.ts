@@ -1,6 +1,7 @@
 import {
   DEFAULT_CURRENCY,
   DOC_STATUSES,
+  INVOICE_KINDS,
   INVOICE_LINE_SOURCES,
   type DocStatus,
 } from '../../constants/finance.js'
@@ -95,6 +96,7 @@ type CreateInvoiceBody = {
   rentalDays?: number
   finesTotal?: string
   source?: string
+  kind?: string
 }
 
 type UpdateInvoiceBody = {
@@ -280,7 +282,6 @@ async function resolveLines(
 }
 
 async function withContractSnapshot(invoice: InvoiceRecord): Promise<InvoiceRecord> {
-  if (invoice.status !== DOC_STATUSES.DRAFT) return invoice
   if (!invoice.contractId) return invoice
   if (invoice.contractNumber && invoice.vehicleName && invoice.vehiclePlate && invoice.rentalStartsAt) return invoice
   const contract = await findContractById(invoice.contractId)
@@ -294,7 +295,7 @@ async function withContractSnapshot(invoice: InvoiceRecord): Promise<InvoiceReco
   const rentalDays =
     invoice.rentalDays ??
     Math.max(1, Math.ceil((contract.endsAt.getTime() - contract.startsAt.getTime()) / (24 * 60 * 60 * 1000)))
-  return {
+  const hydrated = {
     ...invoice,
     contractNumber: invoice.contractNumber ?? contract.contractNumber,
     vehiclePlate: invoice.vehiclePlate ?? contract.currentPlate ?? vehicle?.plateNumber,
@@ -303,13 +304,29 @@ async function withContractSnapshot(invoice: InvoiceRecord): Promise<InvoiceReco
     rentalEndsAt: invoice.rentalEndsAt ?? contract.endsAt,
     rentalDays,
   }
+  if (!invoice.contractNumber && hydrated.contractNumber) {
+    await patchInvoiceContractSnapshot(invoice.id, {
+      contractNumber: hydrated.contractNumber,
+      ...(hydrated.vehiclePlate ? { vehiclePlate: hydrated.vehiclePlate } : {}),
+      ...(hydrated.vehicleName ? { vehicleName: hydrated.vehicleName } : {}),
+      ...(hydrated.rentalStartsAt ? { rentalStartsAt: hydrated.rentalStartsAt } : {}),
+      ...(hydrated.rentalEndsAt ? { rentalEndsAt: hydrated.rentalEndsAt } : {}),
+      ...(hydrated.rentalDays != null ? { rentalDays: hydrated.rentalDays } : {}),
+    }).catch(() => undefined)
+  }
+  return hydrated
 }
 
 async function detail(invoice: InvoiceRecord) {
   const { listInvoicePdfHistory } = await import('../../repositories/finance/invoice-pdf-history.repository.js')
-  const [hydrated, lines, history, allocations, pdfHistory] = await Promise.all([
+  let lines = await listInvoiceLines(invoice.id)
+  try {
+    lines = await loadProjectedInvoiceLines(invoice)
+  } catch {
+    // Detail must load even if issued tax projection fails.
+  }
+  const [hydrated, history, allocations, pdfHistory] = await Promise.all([
     withContractSnapshot(invoice),
-    loadProjectedInvoiceLines(invoice),
     listFinanceStatusEvents('invoice', invoice.id),
     listAllocationsByInvoice(invoice.id),
     listInvoicePdfHistory(invoice.id, invoice.organizationId),
@@ -325,7 +342,10 @@ async function detail(invoice: InvoiceRecord) {
       originalFilename: row.originalFilename,
       byteSize: row.byteSize,
       mimeType: row.mimeType,
-      createdAt: row.createdAt.toISOString(),
+      createdAt:
+        row.createdAt instanceof Date && !Number.isNaN(row.createdAt.getTime())
+          ? row.createdAt.toISOString()
+          : new Date(0).toISOString(),
     })),
   )
 }
@@ -370,7 +390,8 @@ export async function listInvoiceDirectory(ctx: AccessContext, query: ListQuery)
     sort: (query.sort as 'createdAt') ?? 'createdAt',
     order: query.order ?? 'desc',
   })
-  return toPaginated(page.items.map(toInvoiceResource), pagination.page, pagination.limit, page.total)
+  const items = await Promise.all(page.items.map((row) => withContractSnapshot(row)))
+  return toPaginated(items.map(toInvoiceResource), pagination.page, pagination.limit, page.total)
 }
 
 export async function getInvoiceStats(
@@ -402,20 +423,7 @@ export async function getInvoice(ctx: AccessContext, id: string) {
       if (contract) {
         const { repairMissingContractAddonInvoice } = await import('./contract-invoice.service.js')
         await repairMissingContractAddonInvoice(ctx, contract, {})
-        const refreshed = await loadAccessibleInvoice(ctx, id)
-        if (refreshed.status === DOC_STATUSES.VOIDED) {
-          const live = await listInvoices({
-            organizationId: refreshed.organizationId,
-            contractId: refreshed.contractId,
-            skip: 0,
-            take: 50,
-            sort: 'createdAt',
-            order: 'desc',
-          })
-          const replacement = live.items.find((row) => row.status !== DOC_STATUSES.VOIDED)
-          if (replacement) return detail(replacement)
-        }
-        return detail(refreshed)
+        return detail(await loadAccessibleInvoice(ctx, id))
       }
     } catch {
       // Viewing the invoice must succeed even if add-on charge repair fails.
@@ -449,6 +457,12 @@ export async function createInvoiceDraft(
   let contractId = body.contractId
   let legalEntityId = customer.legalEntityId
   let branchId = customer.branchId
+  let contractNumber = body.contractNumber
+  let vehiclePlate = body.vehiclePlate
+  let vehicleName = body.vehicleName
+  let rentalStartsAt = body.rentalStartsAt
+  let rentalEndsAt = body.rentalEndsAt
+  let rentalDays = body.rentalDays
   if (contractId) {
     const contract = await requireContract(ctx, contractId, organizationId, customer.id)
     if (contract.branchId !== customer.branchId && !hasBranchAccess(ctx, contract.branchId, organizationId)) {
@@ -464,6 +478,12 @@ export async function createInvoiceDraft(
     }
     legalEntityId = contract.legalEntityId
     branchId = contract.branchId
+    contractNumber = contractNumber ?? contract.contractNumber
+    vehiclePlate = vehiclePlate ?? contract.currentPlate
+    rentalStartsAt = rentalStartsAt ?? contract.startsAt
+    rentalEndsAt = rentalEndsAt ?? contract.endsAt
+  } else if (!options?.trustOperationalCaller && !body.source) {
+    throw invalidField('contractId', 'A contract is required on a customer invoice.')
   }
   if (body.dueDate.getTime() < body.documentDate.getTime()) {
     throw invalidField('dueDate', 'Due date must be on or after the invoice date.')
@@ -516,15 +536,17 @@ export async function createInvoiceDraft(
     creditedAmount: '0.00',
     outstandingAmount: totals.totalAmount,
     notes: body.notes,
-    contractNumber: body.contractNumber,
-    vehiclePlate: body.vehiclePlate,
-    vehicleName: body.vehicleName,
-    rentalStartsAt: body.rentalStartsAt,
-    rentalEndsAt: body.rentalEndsAt,
-    rentalDays: body.rentalDays,
+    contractNumber,
+    vehiclePlate,
+    vehicleName,
+    rentalStartsAt,
+    rentalEndsAt,
+    rentalDays,
     finesTotal: body.finesTotal,
     source: body.source?.toUpperCase(),
+    kind: (body.kind ?? INVOICE_KINDS.OTHER).toUpperCase(),
     createdBy: ctx.userId,
+    documentNumber: await allocateDocumentNumber(organizationId, 'invoice'),
   })
   await replaceInvoiceLines(invoice.id, organizationId, persistedInvoiceLines(totals))
   if (body.chargeIds?.length) {
@@ -620,6 +642,32 @@ export async function updateInvoiceDraft(ctx: AccessContext, id: string, body: U
   return detail(updated)
 }
 
+export async function approveInvoice(ctx: AccessContext, id: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.INVOICE_EDIT)
+  const existing = await loadAccessibleInvoice(ctx, id)
+  if (!canTransitionDoc(existing.status, DOC_STATUSES.APPROVED)) {
+    throw invalidField('status', `An invoice cannot move from ${toPublicEnum(existing.status)} to approved`)
+  }
+  const lines = await listInvoiceLines(existing.id)
+  if (lines.length === 0) throw invalidField('lines', 'At least one invoice line is required before approval.')
+  const approved = await transitionInvoice(existing.id, existing.status, DOC_STATUSES.APPROVED, {
+    actorUserId: ctx.userId,
+  })
+  if (!approved) throw conflict('Invoice could not be approved.')
+  await recordFinanceStatusEvent({
+    entityType: 'invoice',
+    entityId: approved.id,
+    organizationId: approved.organizationId,
+    branchId: approved.branchId,
+    fromStatus: existing.status,
+    toStatus: DOC_STATUSES.APPROVED,
+    reason: 'approved',
+    actorUserId: ctx.userId,
+  })
+  await audit(AUDIT_ACTIONS.INVOICE_UPDATE, approved, ctx.userId, meta, { status: DOC_STATUSES.APPROVED })
+  return detail(approved)
+}
+
 /** Rebuild a draft contract invoice from the current unsuperseded charges. */
 export async function rebuildDraftInvoiceFromCharges(
   ctx: AccessContext,
@@ -704,7 +752,10 @@ async function executePostInvoice(
   options?: { trustOperationalCaller?: boolean },
 ) {
   let existing = await loadAccessibleInvoice(ctx, id)
-  if (existing.status === DOC_STATUSES.DRAFT && existing.contractId) {
+  if (
+    (existing.status === DOC_STATUSES.DRAFT || existing.status === DOC_STATUSES.APPROVED) &&
+    existing.contractId
+  ) {
     const contract = await findContractById(existing.contractId)
     if (
       contract &&
@@ -724,6 +775,9 @@ async function executePostInvoice(
     throw conflict(
       'This invoice is posted without a ledger journal. Use GET /invoices/ledger-reconciliation; historical journals are not created automatically.',
     )
+  }
+  if (existing.status === DOC_STATUSES.DRAFT && !options?.trustOperationalCaller) {
+    throw invalidField('status', 'Approve the invoice before issuing it.')
   }
   if (!canTransitionDoc(existing.status, DOC_STATUSES.POSTED)) {
     throw invalidField('status', `An invoice cannot move from ${toPublicEnum(existing.status)} to posted`)
@@ -797,13 +851,17 @@ async function executePostInvoice(
     : totals.lines.map((line) => {
         const kind = line.sourceId ? kindById.get(line.sourceId) : undefined
         const revenueRole =
-          kind != null
-            ? rentalKinds.has(kind)
-              ? ('RENTAL_REVENUE' as const)
-              : ('OTHER_REVENUE' as const)
-            : existing.contractId
-              ? ('RENTAL_REVENUE' as const)
-              : ('OTHER_REVENUE' as const)
+          kind === CHARGE_KINDS.FINE_RECOVERY
+            ? ('FINE_RECOVERY_REVENUE' as const)
+            : kind === CHARGE_KINDS.TOLL_RECOVERY
+              ? ('TOLL_RECOVERY_REVENUE' as const)
+              : kind != null
+                ? rentalKinds.has(kind)
+                  ? ('RENTAL_REVENUE' as const)
+                  : ('OTHER_REVENUE' as const)
+                : existing.contractId
+                  ? ('RENTAL_REVENUE' as const)
+                  : ('OTHER_REVENUE' as const)
         return {
           taxableAmount: line.taxableAmount,
           taxAmount: line.taxAmount,
@@ -857,7 +915,7 @@ async function executePostInvoice(
   }
 
   const documentNumber = existing.documentNumber ?? (await allocateDocumentNumber(existing.organizationId, 'invoice'))
-  const posted = await transitionInvoice(existing.id, DOC_STATUSES.DRAFT, DOC_STATUSES.POSTED, {
+  const posted = await transitionInvoice(existing.id, existing.status, DOC_STATUSES.POSTED, {
     actorUserId: ctx.userId,
     documentNumber,
     accountingJournalId: postedJournal.journalId,
@@ -865,14 +923,14 @@ async function executePostInvoice(
   if (!posted) {
     const current = await loadAccessibleInvoice(ctx, id)
     if (current.status === DOC_STATUSES.POSTED && current.accountingJournalId) return detail(current)
-    throw conflict('Invoice was already posted or is no longer a draft.')
+    throw conflict('Invoice was already posted or is no longer approved.')
   }
   await recordFinanceStatusEvent({
     entityType: 'invoice',
     entityId: posted.id,
     organizationId: posted.organizationId,
     branchId: posted.branchId,
-    fromStatus: DOC_STATUSES.DRAFT,
+    fromStatus: existing.status,
     toStatus: DOC_STATUSES.POSTED,
     reason: 'posted',
     actorUserId: ctx.userId,
@@ -905,6 +963,12 @@ async function executePostInvoice(
       pricingMode: line.pricingMode,
     })),
   })
+  if (posted.contractId) {
+    const { syncContractRevenueSchedule } = await import('../accounting/accrual.service.js')
+    await syncContractRevenueSchedule(ctx, posted.contractId).catch(() => undefined)
+  }
+  const { syncChargeRecoveryFromInvoice } = await import('../charges/recovery-collection.service.js')
+  await syncChargeRecoveryFromInvoice(posted.id)
   return detail(posted)
 }
 
@@ -913,6 +977,9 @@ export async function voidInvoice(ctx: AccessContext, id: string, reason: string
   const existing = await loadAccessibleInvoice(ctx, id)
   if (!canTransitionDoc(existing.status, DOC_STATUSES.VOIDED)) {
     throw invalidField('status', `An invoice cannot move from ${toPublicEnum(existing.status)} to voided`)
+  }
+  if (compareMoney(existing.paidAmount, '0.00') > 0) {
+    throw conflict('An invoice with payments cannot be cancelled. Reverse the payments first.')
   }
   // Keep GL aligned: reverse the posting journal before voiding a posted invoice.
   if (existing.status === DOC_STATUSES.POSTED) {
@@ -932,6 +999,10 @@ export async function voidInvoice(ctx: AccessContext, id: string, reason: string
     actorUserId: ctx.userId,
   })
   if (!voided) throw conflict('Invoice could not be voided.')
+  if (voided.contractId) {
+    const { syncContractRevenueSchedule } = await import('../accounting/accrual.service.js')
+    await syncContractRevenueSchedule(ctx, voided.contractId).catch(() => undefined)
+  }
   await recordFinanceStatusEvent({
     entityType: 'invoice',
     entityId: voided.id,
@@ -946,6 +1017,8 @@ export async function voidInvoice(ctx: AccessContext, id: string, reason: string
     reason,
     accountingJournalId: existing.accountingJournalId,
   })
+  const { syncChargeRecoveryFromInvoice } = await import('../charges/recovery-collection.service.js')
+  await syncChargeRecoveryFromInvoice(voided.id)
   return detail(voided)
 }
 

@@ -34,10 +34,14 @@ export type LinkAccountingInput = {
   paymentMethod?: string
   taxAmount?: string
   taxableAmount?: string
+  expenseCategory?: string
+  paymentStatus?: string
+  unpaid?: boolean
+  depositLinked?: boolean
   revenueLines?: Array<{
     taxableAmount: string
     taxAmount: string
-    revenueRole: 'RENTAL_REVENUE' | 'OTHER_REVENUE'
+    revenueRole: 'RENTAL_REVENUE' | 'OTHER_REVENUE' | 'FINE_RECOVERY_REVENUE' | 'TOLL_RECOVERY_REVENUE'
     description?: string
   }>
   extraPayload?: Record<string, unknown>
@@ -86,11 +90,39 @@ export async function linkOperationalDocumentToAccounting(
     paymentMethod: input.paymentMethod,
     taxAmount: input.taxAmount,
     taxableAmount: input.taxableAmount,
+    expenseCategory: input.expenseCategory,
+    paymentStatus: input.paymentStatus,
+    unpaid: input.unpaid,
+    depositLinked: input.depositLinked,
     revenueLines: input.revenueLines,
     idempotencyKey: input.idempotencyKey,
   }
 
-  const journal = await postFromOperationalSource(ctx, body, meta, { trustOperationalCaller: true })
+  let journal
+  try {
+    journal = await postFromOperationalSource(ctx, body, meta, { trustOperationalCaller: true })
+  } catch (error) {
+    const { recordIntegrationFailure } = await import('../integration/integration.service.js')
+    await recordIntegrationFailure({
+      organizationId: input.organizationId,
+      actorUserId: ctx.userId,
+      correlationId: meta.correlationId,
+      sourceModule: input.sourceModule,
+      workflow: input.eventType,
+      aggregateType: input.entityType,
+      aggregateId: input.sourceId,
+      idempotencyKey: `outbox:${input.idempotencyKey}`,
+      reason: error instanceof Error ? error.message : 'Accounting post failed',
+      recoveryHint:
+        'Retry this outbox event, then re-run the original post. The source idempotency key prevents a duplicate journal.',
+      payload: {
+        ...body,
+        accountingDate: input.accountingDate.toISOString(),
+      },
+      retryable: true,
+    })
+    throw error
+  }
 
   await emitAccountingSourceEvent({
     organizationId: input.organizationId,

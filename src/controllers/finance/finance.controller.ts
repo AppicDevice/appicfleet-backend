@@ -14,6 +14,7 @@ import {
   downloadInvoicePdfHistoryPdf,
 } from '../../services/finance/invoice-pdf-history.service.js'
 import {
+  approveInvoice,
   createInvoiceDraft,
   getInvoice,
   getInvoiceStats,
@@ -135,6 +136,11 @@ export const createInvoiceHandler = asyncHandler(async (req, res) => {
 export const updateInvoiceHandler = asyncHandler(async (req, res) => {
   const { params, body } = getValidated<ValidatedRequest<UpdateInvoiceBody, unknown, CustomerIdParams>>(req)
   sendSuccess(res, 'Invoice draft updated successfully.', await updateInvoiceDraft(requireAccess(req), params.id, body, getRequestMeta(req)))
+})
+
+export const approveInvoiceHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Invoice approved successfully.', await approveInvoice(requireAccess(req), params.id, getRequestMeta(req)))
 })
 
 export const postInvoiceHandler = asyncHandler(async (req, res) => {

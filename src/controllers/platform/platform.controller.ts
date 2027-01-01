@@ -23,6 +23,11 @@ import {
   revokeMySession,
   saveMyTheme,
 } from '../../services/platform/platform.service.js'
+import {
+  listIntegrationFailures,
+  reconcileLedgerLinks,
+  retryIntegrationFailure,
+} from '../../services/integration/integration.service.js'
 import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
 
@@ -54,6 +59,25 @@ export const completeOutboxHandler = asyncHandler(async (req, res) => {
 
 export const listModulesHandler = asyncHandler(async (req, res) => {
   sendSuccess(res, 'Module registry loaded.', await getModuleRegistry(requireAccess(req)))
+})
+
+export const listIntegrationFailuresHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, Record<string, unknown>>>(req)
+  sendSuccess(res, 'Integration failures loaded.', await listIntegrationFailures(requireAccess(req), query))
+})
+
+export const retryIntegrationFailureHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, IdParams>>(req)
+  sendSuccess(
+    res,
+    'Integration retry queued.',
+    await retryIntegrationFailure(requireAccess(req), params.id, getRequestMeta(req)),
+  )
+})
+
+export const reconcileLedgerLinksHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, { organizationId?: string }>>(req)
+  sendSuccess(res, 'Ledger reconciliation loaded.', await reconcileLedgerLinks(requireAccess(req), query.organizationId))
 })
 
 export const listTenantsHandler = asyncHandler(async (req, res) => {

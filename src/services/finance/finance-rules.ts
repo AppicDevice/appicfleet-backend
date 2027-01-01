@@ -5,7 +5,8 @@ const D = DOC_STATUSES
 const P = PAYMENT_STATUSES
 
 export const DOC_TRANSITIONS: Readonly<Record<DocStatus, readonly DocStatus[]>> = {
-  [D.DRAFT]: [D.POSTED, D.VOIDED],
+  [D.DRAFT]: [D.APPROVED, D.POSTED, D.VOIDED],
+  [D.APPROVED]: [D.POSTED, D.VOIDED],
   [D.POSTED]: [D.VOIDED],
   [D.VOIDED]: [],
 }
@@ -34,6 +35,26 @@ export function assertDraftMutable(status: DocStatus): void {
 export function creditCapacity(invoiceTotal: string, alreadyCredited: string): string {
   if (compareMoney(alreadyCredited, invoiceTotal) >= 0) return '0.00'
   return subtractMoney(invoiceTotal, alreadyCredited)
+}
+
+export function invoiceCollectionStatus(invoice: {
+  status: DocStatus
+  dueDate: Date
+  outstandingAmount: string
+  paidAmount: string
+  totalAmount: string
+}): 'DRAFT' | 'APPROVED' | 'ISSUED' | 'PARTIALLY_PAID' | 'PAID' | 'OVERDUE' | 'CANCELLED' {
+  if (invoice.status === D.VOIDED) return 'CANCELLED'
+  if (invoice.status === D.DRAFT) return 'DRAFT'
+  if (invoice.status === D.APPROVED) return 'APPROVED'
+  const payment = invoicePaymentStatus(invoice.totalAmount, invoice.paidAmount, invoice.outstandingAmount)
+  if (payment === 'PAID') return 'PAID'
+  const due = invoice.dueDate instanceof Date ? invoice.dueDate : new Date(invoice.dueDate)
+  if (!Number.isNaN(due.getTime()) && due.getTime() < Date.now() && compareMoney(invoice.outstandingAmount, '0.00') > 0) {
+    return 'OVERDUE'
+  }
+  if (payment === 'PARTIAL') return 'PARTIALLY_PAID'
+  return 'ISSUED'
 }
 
 export function invoicePaymentStatus(

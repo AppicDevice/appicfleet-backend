@@ -220,6 +220,25 @@ const payrollRunSchema = new Schema(
     paidBy: { type: Schema.Types.ObjectId, ref: 'User' },
     accountingJournalId: { type: Schema.Types.ObjectId, ref: 'Journal' },
     paymentJournalId: { type: Schema.Types.ObjectId, ref: 'Journal' },
+    bankFileHash: { type: String, trim: true, maxlength: 64 },
+    bankFileGeneratedAt: { type: Date },
+    reconciledAt: { type: Date },
+    reconciledBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    hrReviewedAt: { type: Date },
+    hrReviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    financeApprovedAt: { type: Date },
+    financeApprovedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    inactiveExceptionApprovals: {
+      type: [
+        {
+          employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+          reason: { type: String, required: true, trim: true, maxlength: 500 },
+          approvedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+          approvedAt: { type: Date, required: true },
+        },
+      ],
+      default: [],
+    },
     recalculationCount: { type: Number, default: 0 },
     lastRecalculationReason: { type: String, trim: true, maxlength: 500 },
     notes: { type: String, trim: true, maxlength: 2000 },
@@ -231,6 +250,10 @@ const payrollRunSchema = new Schema(
 payrollRunSchema.index({ organizationId: 1, runNumber: 1 }, { unique: true })
 payrollRunSchema.index({ organizationId: 1, payrollPeriodId: 1, createdAt: -1 })
 payrollRunSchema.index({ organizationId: 1, status: 1 })
+payrollRunSchema.index(
+  { organizationId: 1, bankFileHash: 1 },
+  { unique: true, partialFilterExpression: { bankFileHash: { $type: 'string' } } },
+)
 
 const lineSnapshotSchema = new Schema(
   {
@@ -577,4 +600,28 @@ export const PayrollNotificationIntentModel = model(
   'PayrollNotificationIntent',
   payrollNotificationIntentSchema,
 )
+const payrollFormulaSchema = new Schema(
+  {
+    organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
+    unpaidLeaveDivisor: { type: String, required: true, trim: true, maxlength: 12, default: '30' },
+    dailyRateBasis: { type: String, required: true, enum: ['BASIC', 'GROSS'], default: 'BASIC' },
+    eosDaysPerYear: { type: String, trim: true, maxlength: 12 },
+    eosSalaryBasis: { type: String, enum: ['BASIC', 'GROSS'], default: 'BASIC' },
+    eosMaxDays: { type: String, trim: true, maxlength: 12 },
+    status: { type: String, required: true, enum: ['DRAFT', 'APPROVED'], default: 'DRAFT' },
+    hrApprovedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    hrApprovedAt: { type: Date },
+    legalApprovedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    legalApprovedAt: { type: Date },
+    financeApprovedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    financeApprovedAt: { type: Date },
+    approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    approvedAt: { type: Date },
+    updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  },
+  { timestamps: true, collection: 'payroll_formula_settings' },
+)
+payrollFormulaSchema.index({ organizationId: 1 }, { unique: true })
+
 export const PayrollCounterModel = model('PayrollCounter', payrollCounterSchema)
+export const PayrollFormulaModel = model('PayrollFormula', payrollFormulaSchema)

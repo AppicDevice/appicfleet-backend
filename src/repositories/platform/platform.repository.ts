@@ -35,6 +35,11 @@ function toOutbox(doc: Lean) {
     processedAt: doc.processedAt ? new Date(doc.processedAt as Date).toISOString() : null,
     lastError: doc.lastError ? String(doc.lastError) : null,
     idempotencyKey: String(doc.idempotencyKey),
+    correlationId: doc.correlationId ? String(doc.correlationId) : null,
+    sourceModule: doc.sourceModule ? String(doc.sourceModule) : null,
+    workflow: doc.workflow ? String(doc.workflow) : null,
+    recoveryHint: doc.recoveryHint ? String(doc.recoveryHint) : null,
+    actorUserId: doc.actorUserId ? String(doc.actorUserId) : null,
     createdAt: doc.createdAt ? doc.createdAt.toISOString() : new Date().toISOString(),
   }
 }
@@ -46,6 +51,11 @@ export async function enqueueOutboxEvent(input: {
   aggregateId: string
   payload?: Record<string, unknown>
   idempotencyKey: string
+  correlationId?: string
+  sourceModule?: string
+  workflow?: string
+  recoveryHint?: string
+  actorUserId?: string
 }) {
   const existing = await OutboxEvent.findOne({
     organizationId: oid(input.organizationId) ?? null,
@@ -61,6 +71,11 @@ export async function enqueueOutboxEvent(input: {
     payload: input.payload ?? {},
     status: OUTBOX_STATUSES.PENDING,
     idempotencyKey: input.idempotencyKey,
+    correlationId: input.correlationId,
+    sourceModule: input.sourceModule,
+    workflow: input.workflow,
+    recoveryHint: input.recoveryHint,
+    actorUserId: oid(input.actorUserId),
   })
   return toOutbox(doc.toObject() as Lean)
 }
@@ -96,15 +111,77 @@ export async function markOutboxProcessed(id: string) {
 export async function markOutboxFailed(id: string, error: string) {
   const objectId = toObjectId(id)
   if (!objectId) return null
+  const current = await OutboxEvent.findById(objectId).lean()
+  if (!current) return null
+  const attempts = Number(current.attempts ?? 0) + 1
+  const dead = attempts >= 5
+  const delayMs = Math.min(60 * 60_000, 2 ** attempts * 60_000)
   const doc = await OutboxEvent.findByIdAndUpdate(
     objectId,
     {
-      $set: { status: OUTBOX_STATUSES.FAILED, lastError: error.slice(0, 1000) },
+      $set: {
+        status: dead ? OUTBOX_STATUSES.DEAD : OUTBOX_STATUSES.FAILED,
+        lastError: error.slice(0, 1000),
+        availableAt: dead ? current.availableAt : new Date(Date.now() + delayMs),
+      },
       $inc: { attempts: 1 },
     },
     { returnDocument: 'after' },
   ).lean()
   return doc ? toOutbox(doc as Lean) : null
+}
+
+export async function claimDueOutboxEvents(limit = 20) {
+  const now = new Date()
+  const due = await OutboxEvent.find({
+    availableAt: { $lte: now },
+    attempts: { $lt: 5 },
+    $or: [
+      { status: OUTBOX_STATUSES.PENDING },
+      { status: OUTBOX_STATUSES.FAILED, eventType: 'accounting.source.post' },
+    ],
+  })
+    .sort({ availableAt: 1 })
+    .limit(limit)
+    .lean()
+  const claimed = []
+  for (const row of due) {
+    const doc = await OutboxEvent.findOneAndUpdate(
+      { _id: row._id, status: { $in: [OUTBOX_STATUSES.PENDING, OUTBOX_STATUSES.FAILED] } },
+      { $set: { status: OUTBOX_STATUSES.PROCESSING } },
+      { returnDocument: 'after' },
+    ).lean()
+    if (doc) claimed.push(toOutbox(doc as Lean))
+  }
+  return claimed
+}
+
+export async function requeueOutboxEvent(id: string) {
+  const objectId = toObjectId(id)
+  if (!objectId) return null
+  const doc = await OutboxEvent.findOneAndUpdate(
+    { _id: objectId, status: { $in: [OUTBOX_STATUSES.FAILED, OUTBOX_STATUSES.DEAD] } },
+    { $set: { status: OUTBOX_STATUSES.PENDING, availableAt: new Date(), lastError: null } },
+    { returnDocument: 'after' },
+  ).lean()
+  return doc ? toOutbox(doc as Lean) : null
+}
+
+export async function listFailedOutboxEvents(filter: {
+  organizationId?: string
+  page: number
+  pageSize: number
+}) {
+  const query: Record<string, unknown> = {
+    status: { $in: [OUTBOX_STATUSES.FAILED, OUTBOX_STATUSES.DEAD, OUTBOX_STATUSES.PROCESSING] },
+  }
+  if (filter.organizationId) query.organizationId = oid(filter.organizationId)
+  const skip = (filter.page - 1) * filter.pageSize
+  const [items, total] = await Promise.all([
+    OutboxEvent.find(query).sort({ updatedAt: -1 }).skip(skip).limit(filter.pageSize).lean(),
+    OutboxEvent.countDocuments(query),
+  ])
+  return { items: items.map((doc) => toOutbox(doc as Lean)), total, page: filter.page, pageSize: filter.pageSize }
 }
 
 export async function ensureFoundationModules() {

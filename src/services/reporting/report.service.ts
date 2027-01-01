@@ -6,10 +6,12 @@ import type { AccessContext } from '../../types/access.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { subtractMoney } from '../../utils/money.js'
 import { getVatReport } from '../tax/tax-config.service.js'
+import { journalsBySource, sumPostedExpenses, sumRecognizedRevenue } from './financial-report.service.js'
 import {
   assertFinancialReports,
   assertOperationalReports,
   assertReportsAccess,
+  canViewFinancialReports,
   resolveReportScope,
 } from './reporting-access.js'
 import { dateOnlyUtcRange, resolveReportDateRange, resolveUpcomingWindow } from './date-range.js'
@@ -52,14 +54,22 @@ export async function getReportsOverview(ctx: AccessContext, query: CommonQuery)
   const scope = resolveReportScope(ctx, query)
   const range = await rangeFrom(ctx, query)
   const groupBy = pickGroupBy(range.from, range.toExclusive)
-  const [bookingStatuses, fleet, contracts, revenue, creditNotes, utilization] = await Promise.all([
-    repo.countBookingsByStatus(scope, range.from, range.toExclusive),
-    repo.fleetStatusCounts(scope),
-    repo.countContractsByStatus(scope),
-    repo.sumPostedInvoiceRevenue(scope, range.from, range.toExclusive),
-    repo.sumPostedCreditNotes(scope, range.from, range.toExclusive),
-    repo.fleetUtilizationSnapshot(scope),
-  ])
+  const financial = canViewFinancialReports(ctx)
+  const [bookingStatuses, fleet, contracts, revenue, creditNotes, utilization, recognized, collected, receivables, expenses] =
+    await Promise.all([
+      repo.countBookingsByStatus(scope, range.from, range.toExclusive),
+      repo.fleetStatusCounts(scope),
+      repo.countContractsByStatus(scope),
+      repo.sumPostedInvoiceRevenue(scope, range.from, range.toExclusive),
+      repo.sumPostedCreditNotes(scope, range.from, range.toExclusive),
+      repo.fleetUtilizationSnapshot(scope),
+      financial ? sumRecognizedRevenue(scope, range.from, range.toExclusive) : Promise.resolve({ amount: '0.00', count: 0 }),
+      financial
+        ? repo.sumCompletedPayments(scope, dateOnlyUtcRange(range).from, dateOnlyUtcRange(range).toExclusive)
+        : Promise.resolve({ amount: '0.00', count: 0 }),
+      financial ? repo.sumOutstandingReceivables(scope) : Promise.resolve({ amount: '0.00', count: 0, currency: null }),
+      financial ? sumPostedExpenses(scope, range.from, range.toExclusive) : Promise.resolve({ incurred: '0.00', paid: '0.00', count: 0 }),
+    ])
   return {
     generatedAt: new Date().toISOString(),
     range: {
@@ -90,9 +100,15 @@ export async function getReportsOverview(ctx: AccessContext, query: CommonQuery)
       count: revenue.count,
       currency: revenue.currency,
       trendGroupBy: groupBy.toLowerCase(),
+      salesInvoiced: revenue.amount,
       grossInvoicedSales: revenue.amount,
       creditNotes: creditNotes.amount,
       netInvoicedSales: subtractMoney(revenue.amount, creditNotes.amount, true),
+      revenueRecognized: recognized.amount,
+      cashCollected: collected.amount,
+      accountsReceivable: receivables.amount,
+      expensesIncurred: expenses.incurred,
+      expensesPaid: expenses.paid,
     },
     utilization,
   }
@@ -360,11 +376,16 @@ export async function getExpenseReport(
     skip: pagination.skip,
     take: pagination.take,
   })
+  const journals = await journalsBySource(
+    scope.organizationId,
+    page.items.map((row) => row.id),
+  )
   return toPaginated(
     page.items.map((row) => ({
       ...row,
       status: toPublicEnum(row.status as never),
       expenseDate: row.expenseDate.toISOString(),
+      journalId: journals.get(row.id) ?? null,
     })),
     pagination.page,
     pagination.limit,
@@ -503,7 +524,7 @@ export async function getProfitabilityReport(
   return {
     generatedAt: new Date().toISOString(),
     dimension,
-    note: 'Direct costs and gross contribution are unavailable until cost postings are complete in accounting.',
+    note: 'Accounting contribution uses recognized revenue and posted vehicle costs. Sales invoiced is listed separately and is not accounting profit.',
     rows,
   }
 }
@@ -545,8 +566,19 @@ export async function getSalesReport(
     sort: query.sort ?? 'createdAt',
     order: query.order ?? 'desc',
   })
+  const [invoiced, recognized, collected] = await Promise.all([
+    repo.sumPostedInvoiceRevenue(scope, range.from, range.toExclusive),
+    sumRecognizedRevenue(scope, range.from, range.toExclusive),
+    repo.sumCompletedPayments(scope, dateOnlyUtcRange(range).from, dateOnlyUtcRange(range).toExclusive),
+  ])
   return {
-    summary: page.summary,
+    summary: {
+      ...page.summary,
+      salesInvoiced: invoiced.amount,
+      revenueRecognized: recognized.amount,
+      cashCollected: collected.amount,
+      source: 'posted_invoices_for_sales_invoiced',
+    },
     trend: page.trend,
     ...toPaginated(
       page.items.map((row) => ({

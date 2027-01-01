@@ -494,6 +494,8 @@ function mapSettlement(doc: LeanDoc) {
     notes: doc.notes ? sid(doc.notes) : undefined,
     status: sid(doc.status),
     payrollAlreadySettled: Boolean(doc.payrollAlreadySettled),
+    createdBy: doc.createdBy ? sid(doc.createdBy) : undefined,
+    hrApprovedBy: doc.hrApprovedBy ? sid(doc.hrApprovedBy) : undefined,
     createdAt: doc.createdAt as Date,
   }
 }
@@ -524,7 +526,7 @@ export async function findOpenSettlementForEmployee(organizationId: string, empl
   const doc = await EmployeeFinalSettlementModel.findOne({
     organizationId: oid(organizationId),
     employeeId: oid(employeeId),
-    status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'POSTED', 'PAID'] },
+    status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'HR_APPROVED', 'APPROVED', 'POSTED', 'PAID'] },
   }).lean()
   return doc ? mapSettlement(doc as LeanDoc) : null
 }

@@ -37,6 +37,10 @@ export function toFineResource(fine: FineRecord) {
     status: toPublicEnum(fine.status),
     recoveryId: fine.recoveryId,
     recoveryAmount: fine.recoveryAmount,
+    contractChargeId: fine.contractChargeId,
+    invoiceId: fine.invoiceId,
+    collectedAmount: fine.collectedAmount,
+    outstandingAmount: fine.outstandingAmount,
     createdAt: fine.createdAt.toISOString(),
     updatedAt: fine.updatedAt.toISOString(),
   }
@@ -92,6 +96,10 @@ export function toTollResource(toll: TollRecord) {
     status: toPublicEnum(toll.status),
     recoveryId: toll.recoveryId,
     recoveryAmount: toll.recoveryAmount,
+    contractChargeId: toll.contractChargeId,
+    invoiceId: toll.invoiceId,
+    collectedAmount: toll.collectedAmount,
+    outstandingAmount: toll.outstandingAmount,
     createdAt: toll.createdAt.toISOString(),
     updatedAt: toll.updatedAt.toISOString(),
   }

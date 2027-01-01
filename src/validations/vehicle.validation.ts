@@ -363,6 +363,7 @@ export const createVehicleBodySchema = z
     seatingCapacity: seatingSchema,
     engineNumber: optionalText(60),
     mileageKm: mileageSchema.default(0),
+    fuelPercent: z.number().int(WHOLE_NUMBER_MESSAGE).min(0).max(100).optional(),
     purchasedOn: dateOnlySchema.optional(),
     salikTagNumber: optionalText(40),
     mulkiyaNumber: optionalText(60),
@@ -406,6 +407,7 @@ export const updateVehicleBodySchema = z
     seatingCapacity: seatingSchema.optional(),
     engineNumber: clearableText(60),
     mileageKm: mileageSchema.optional(),
+    fuelPercent: z.number().int(WHOLE_NUMBER_MESSAGE).min(0).max(100).nullable().optional(),
     purchasedOn: dateOnlySchema.nullable().optional(),
     salikTagNumber: clearableText(40),
     mulkiyaNumber: clearableText(60),
@@ -418,6 +420,12 @@ export const updateVehicleBodySchema = z
     compliance: complianceUpdateSchema.optional(),
   })
   .refine(atLeastOneField, AT_LEAST_ONE_FIELD_MESSAGE)
+
+export const mileageCorrectionBodySchema = z.object({
+  mileageKm: mileageSchema,
+  fuelPercent: z.number().int(WHOLE_NUMBER_MESSAGE).min(0).max(100).optional(),
+  reason: z.string().trim().min(3).max(500),
+})
 
 export const vehicleIdParamsSchema = idParamsSchema
 
@@ -570,6 +578,7 @@ export const vehicleAssignmentParamsSchema = z.object({
 
 export type CreateVehicleBody = z.infer<typeof createVehicleBodySchema>
 export type UpdateVehicleBody = z.infer<typeof updateVehicleBodySchema>
+export type MileageCorrectionBody = z.infer<typeof mileageCorrectionBodySchema>
 export type UploadVehiclePhotoBody = z.infer<typeof uploadVehiclePhotoBodySchema>
 export type VehicleIdParams = z.infer<typeof vehicleIdParamsSchema>
 export type ListVehiclesQuery = z.infer<typeof listVehiclesQuerySchema>

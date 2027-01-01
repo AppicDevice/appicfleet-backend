@@ -1,5 +1,5 @@
 import React from 'react'
-import { Document, Page, StyleSheet, Text, View } from '@react-pdf/renderer'
+import { Document, Image, Page, StyleSheet, Text, View } from '@react-pdf/renderer'
 import { LETTERHEAD_CONTENT_BOTTOM } from './apply-letterhead.js'
 import {
   contentStyle,
@@ -482,16 +482,18 @@ function SignatureTrio({ branding }: { branding: PdfBranding }) {
   )
 }
 
-export function InvoicePdfDocument({
+export function InvoicePdfPage({
   branding,
   data,
   titleEn = 'Tax Invoice',
   titleAr = 'فاتورة ضريبية',
+  paidStampSrc,
 }: {
   branding: PdfBranding
   data: InvoicePdfData
   titleEn?: string
   titleAr?: string
+  paidStampSrc?: string
 }) {
   const currency = data.currency || 'AED'
   const daysLabel =
@@ -502,8 +504,7 @@ export function InvoicePdfDocument({
       : ''
 
   return (
-    <Document>
-      <Page size="A4" style={invoicePageStyle(branding)} wrap>
+    <Page size="A4" style={invoicePageStyle(branding)} wrap>
         <PdfHeader branding={branding} />
         <View style={contentStyle(branding)}>
           <View style={s.titleRow}>
@@ -684,9 +685,39 @@ export function InvoicePdfDocument({
               />
             </View>
           </View>
+          {paidStampSrc ? (
+            <View style={{ marginTop: 10, alignItems: 'flex-end' }}>
+              <Image src={paidStampSrc} style={{ width: 118, height: 118, objectFit: 'contain' }} />
+            </View>
+          ) : null}
         </View>
         <SignatureTrio branding={branding} />
       </Page>
+  )
+}
+
+export function InvoicePdfDocument({
+  branding,
+  data,
+  titleEn = 'Tax Invoice',
+  titleAr = 'فاتورة ضريبية',
+  paidStampSrc,
+}: {
+  branding: PdfBranding
+  data: InvoicePdfData
+  titleEn?: string
+  titleAr?: string
+  paidStampSrc?: string
+}) {
+  return (
+    <Document>
+      <InvoicePdfPage
+        branding={branding}
+        data={data}
+        titleEn={titleEn}
+        titleAr={titleAr}
+        paidStampSrc={paidStampSrc}
+      />
     </Document>
   )
 }

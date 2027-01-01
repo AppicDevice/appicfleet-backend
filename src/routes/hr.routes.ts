@@ -4,6 +4,7 @@ import {
   archiveDocumentHandler,
   changeStatusHandler,
   createDepartmentHandler,
+  createDisciplinaryHandler,
   createEmployeeHandler,
   createPositionHandler,
   deactivateHandler,
@@ -18,10 +19,15 @@ import {
   hrSummaryHandler,
   linkUserHandler,
   listDepartmentsHandler,
+  listDisciplinaryHandler,
+  listDocumentAccessHandler,
   listDocumentsHandler,
   listEmployeesHandler,
   listPositionsHandler,
+  listSalaryHistoryHandler,
+  promoteHandler,
   reportsHandler,
+  salaryRevisionHandler,
   transferHandler,
   unlinkUserHandler,
   updateDepartmentHandler,
@@ -37,6 +43,7 @@ import {
   createDepartmentBodySchema,
   createEmployeeBodySchema,
   createPositionBodySchema,
+  disciplinaryBodySchema,
   documentParamsSchema,
   employeeStatsQuerySchema,
   linkUserBodySchema,
@@ -45,6 +52,8 @@ import {
   listEmployeesQuerySchema,
   listExpiryQuerySchema,
   listPositionsQuerySchema,
+  promoteBodySchema,
+  salaryRevisionBodySchema,
   transferBodySchema,
   updateDepartmentBodySchema,
   updateEmployeeBodySchema,
@@ -118,6 +127,36 @@ hrRouter.post(
   transferHandler,
 )
 hrRouter.post(
+  '/employees/:id/salary-revisions',
+  requirePermission(PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE),
+  validate({ params: idParamsSchema, body: salaryRevisionBodySchema }),
+  salaryRevisionHandler,
+)
+hrRouter.get(
+  '/employees/:id/salary-revisions',
+  requirePermission(PERMISSIONS.HR_EMPLOYEE_SENSITIVE_VIEW),
+  validate({ params: idParamsSchema }),
+  listSalaryHistoryHandler,
+)
+hrRouter.post(
+  '/employees/:id/promote',
+  requirePermission(PERMISSIONS.HR_EMPLOYEE_UPDATE),
+  validate({ params: idParamsSchema, body: promoteBodySchema }),
+  promoteHandler,
+)
+hrRouter.get(
+  '/employees/:id/disciplinary',
+  requirePermission(PERMISSIONS.HR_EMPLOYEE_SENSITIVE_VIEW),
+  validate({ params: idParamsSchema }),
+  listDisciplinaryHandler,
+)
+hrRouter.post(
+  '/employees/:id/disciplinary',
+  requirePermission(PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE),
+  validate({ params: idParamsSchema, body: disciplinaryBodySchema }),
+  createDisciplinaryHandler,
+)
+hrRouter.post(
   '/employees/:id/link-user',
   requirePermission(PERMISSIONS.HR_EMPLOYEE_UPDATE),
   validate({ params: idParamsSchema, body: linkUserBodySchema }),
@@ -171,6 +210,12 @@ hrRouter.get(
   requirePermission(PERMISSIONS.HR_EMPLOYEE_DOCUMENT_VIEW),
   validate({ params: documentParamsSchema }),
   downloadDocumentHandler,
+)
+hrRouter.get(
+  '/employees/:id/document-access',
+  requirePermission(PERMISSIONS.HR_EMPLOYEE_DOCUMENT_VIEW),
+  validate({ params: idParamsSchema }),
+  listDocumentAccessHandler,
 )
 
 hrRouter.get(

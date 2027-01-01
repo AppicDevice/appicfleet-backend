@@ -16,11 +16,15 @@ import {
   countEmployeeStats,
   findEmployeeByUserId,
   findEmployeeByWorkEmail,
+  insertDisciplinaryRecord,
   insertEmployee,
   insertHistory,
+  insertSalaryRevision,
   listDirectReports,
+  listDisciplinaryRecords,
   listEmployees,
   listHistory,
+  listSalaryRevisions,
   softDeleteEmployee,
   updateEmployee,
   type EmployeeRecord,
@@ -316,8 +320,6 @@ export async function createEmployee(
   if (
     body.dateOfBirth ||
     body.nationality ||
-    body.personalEmail ||
-    body.personalPhone ||
     body.address ||
     body.drivingLicenseNumber ||
     body.emiratesId ||
@@ -405,7 +407,7 @@ export async function createEmployee(
     leavePolicyId: body.leavePolicyId,
     holidayCalendarKey: body.holidayCalendarKey?.trim(),
     commissionPlanId: body.commissionPlanId,
-    status: EMPLOYMENT_STATUSES.ACTIVE,
+    status: body.probationEndsAt ? EMPLOYMENT_STATUSES.PROBATION : EMPLOYMENT_STATUSES.ACTIVE,
     employmentType: (body.employmentType?.toUpperCase() as never) ?? EMPLOYMENT_TYPES.FULL_TIME,
     jobTitle: body.jobTitle?.trim(),
     departmentId: body.departmentId,
@@ -440,12 +442,23 @@ export async function createEmployee(
 
     await applyEmployeeOnboardingLinks(ctx, employee, body, meta)
 
+    if (body.basicSalary) {
+      await recordSalaryChange(ctx, employee, {
+        previousSalary: undefined,
+        newSalary: body.basicSalary,
+        previousAllowance: undefined,
+        newAllowance: body.allowanceAmount,
+        effectiveAt: body.compensationEffectiveDate ?? body.employmentStartsAt ?? body.hireDate ?? new Date(),
+        reason: 'Initial salary',
+      })
+    }
+
     await insertHistory({
       organizationId,
       employeeId: employee.id,
       kind: HR_HISTORY_KINDS.STATUS,
       previousValue: null,
-      newValue: EMPLOYMENT_STATUSES.ACTIVE,
+      newValue: employee.status,
       effectiveAt: body.hireDate ?? new Date(),
       reason: 'Employee created',
       changedBy: ctx.userId,
@@ -499,8 +512,6 @@ export async function updateEmployeeProfile(
   const sensitiveKeys = [
     'dateOfBirth',
     'nationality',
-    'personalEmail',
-    'personalPhone',
     'address',
     'drivingLicenseNumber',
     'emiratesId',
@@ -628,6 +639,25 @@ export async function updateEmployeeProfile(
         : normalizeEmployeeModuleAccess(existing.moduleAccess)
 
   const previousManager = existing.managerEmployeeId
+  const salaryChanging =
+    (body.basicSalary !== undefined && String(body.basicSalary ?? '') !== String(existing.basicSalary ?? '')) ||
+    (body.allowanceAmount !== undefined &&
+      String(body.allowanceAmount ?? '') !== String(existing.allowanceAmount ?? ''))
+  if (salaryChanging) {
+    if (body.basicSalary === null || body.basicSalary === '') {
+      throw invalidField('basicSalary', 'A salary revision requires a new basic salary.')
+    }
+    await recordSalaryChange(ctx, existing, {
+      previousSalary: existing.basicSalary,
+      newSalary: String(body.basicSalary ?? existing.basicSalary ?? ''),
+      previousAllowance: existing.allowanceAmount,
+      newAllowance:
+        body.allowanceAmount === undefined ? existing.allowanceAmount : String(body.allowanceAmount ?? ''),
+      effectiveAt:
+        (body.compensationEffectiveDate as Date | undefined) ?? new Date(),
+      reason: (body.reason as string | undefined)?.trim() || 'Salary revision',
+    })
+  }
   const updated = await updateEmployee(existing.id, {
     firstName: body.firstName as string | undefined,
     middleName: body.middleName as string | null | undefined,
@@ -859,7 +889,10 @@ export async function changeEmployeeStatus(
   await insertHistory({
     organizationId: existing.organizationId,
     employeeId: existing.id,
-    kind: HR_HISTORY_KINDS.STATUS,
+    kind:
+      next === EMPLOYMENT_STATUSES.CONFIRMED
+        ? HR_HISTORY_KINDS.CONFIRMATION
+        : HR_HISTORY_KINDS.STATUS,
     previousValue: existing.status,
     newValue: next,
     effectiveAt: body.effectiveAt ?? new Date(),
@@ -1026,17 +1059,266 @@ export async function unlinkEmployeeUser(ctx: AccessContext, id: string, meta: R
   return toEmployeeResource(updated!, canViewSensitive(ctx))
 }
 
-export async function getEmployeeHistory(ctx: AccessContext, id: string, query: { page?: number; pageSize?: number }) {
+export async function getEmployeeHistory(
+  ctx: AccessContext,
+  id: string,
+  query: { page?: number; pageSize?: number } = {},
+) {
   assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_VIEW)
   const employee = await loadAccessibleEmployee(ctx, id)
-  const pagination = resolvePagination(query)
+  const pagination = resolvePagination(query ?? {})
   const page = await listHistory({
     organizationId: employee.organizationId,
     employeeId: employee.id,
     skip: pagination.skip,
     take: pagination.take,
   })
-  return toPaginated(page.items.map(toHistoryResource), pagination.page, pagination.limit, page.total)
+  const sensitive = canViewSensitive(ctx)
+  return toPaginated(
+    page.items.map((row) => {
+      const resource = toHistoryResource(row)
+      if (sensitive || row.kind !== HR_HISTORY_KINDS.SALARY) return resource
+      return { ...resource, previousValue: '[REDACTED]', newValue: '[REDACTED]' }
+    }),
+    pagination.page,
+    pagination.limit,
+    page.total,
+  )
+}
+
+async function recordSalaryChange(
+  ctx: AccessContext,
+  employee: EmployeeRecord,
+  input: {
+    previousSalary?: string
+    newSalary: string
+    previousAllowance?: string
+    newAllowance?: string
+    effectiveAt: Date
+    reason: string
+  },
+) {
+  if (!input.newSalary) throw invalidField('basicSalary', 'A valid basic salary is required.')
+  const now = new Date()
+  await insertSalaryRevision({
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    previousSalary: input.previousSalary,
+    newSalary: input.newSalary,
+    previousAllowance: input.previousAllowance,
+    newAllowance: input.newAllowance,
+    effectiveAt: input.effectiveAt,
+    reason: input.reason,
+    approvedBy: ctx.userId,
+    approvedAt: now,
+    changedBy: ctx.userId,
+  })
+  await insertHistory({
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    kind: HR_HISTORY_KINDS.SALARY,
+    previousValue: input.previousSalary ?? null,
+    newValue: input.newSalary,
+    effectiveAt: input.effectiveAt,
+    reason: input.reason,
+    changedBy: ctx.userId,
+  })
+}
+
+export async function reviseEmployeeSalary(
+  ctx: AccessContext,
+  id: string,
+  body: {
+    newSalary: string
+    newAllowance?: string
+    effectiveAt: Date
+    reason: string
+  },
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE)
+  const existing = await loadAccessibleEmployee(ctx, id)
+  if (!body.reason?.trim()) throw invalidField('reason', 'A salary revision requires a reason.')
+  await recordSalaryChange(ctx, existing, {
+    previousSalary: existing.basicSalary,
+    newSalary: body.newSalary,
+    previousAllowance: existing.allowanceAmount,
+    newAllowance: body.newAllowance ?? existing.allowanceAmount,
+    effectiveAt: body.effectiveAt,
+    reason: body.reason.trim(),
+  })
+  const updated = await updateEmployee(existing.id, {
+    basicSalary: body.newSalary,
+    allowanceAmount: body.newAllowance ?? existing.allowanceAmount,
+    compensationEffectiveDate: body.effectiveAt,
+    updatedBy: ctx.userId,
+  })
+  await applyEmployeeOnboardingLinks(
+    ctx,
+    updated ?? existing,
+    {
+      basicSalary: body.newSalary,
+      allowanceAmount: body.newAllowance ?? existing.allowanceAmount,
+      compensationEffectiveDate: body.effectiveAt,
+    },
+    meta,
+    existing,
+  )
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.HR_EMPLOYEE_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.EMPLOYEE,
+    entityId: existing.id,
+    actorUserId: ctx.userId,
+    organizationId: existing.organizationId,
+    metadata: { salaryRevision: true, previous: existing.basicSalary ?? null, next: body.newSalary },
+    meta,
+  })
+  return toEmployeeResource(updated ?? existing, canViewSensitive(ctx))
+}
+
+export async function listEmployeeSalaryHistory(
+  ctx: AccessContext,
+  id: string,
+  query: { page?: number; pageSize?: number } = {},
+) {
+  assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_VIEW)
+  const employee = await loadAccessibleEmployee(ctx, id)
+  const pagination = resolvePagination(query ?? {})
+  const page = await listSalaryRevisions({
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    skip: pagination.skip,
+    take: pagination.take,
+  })
+  return toPaginated(
+    page.items.map((row) => ({
+      id: row.id,
+      employeeId: row.employeeId,
+      previousSalary: row.previousSalary ?? null,
+      newSalary: row.newSalary,
+      previousAllowance: row.previousAllowance ?? null,
+      newAllowance: row.newAllowance ?? null,
+      effectiveAt: row.effectiveAt.toISOString(),
+      reason: row.reason,
+      approvedBy: row.approvedBy,
+      approvedAt: row.approvedAt.toISOString(),
+      changedBy: row.changedBy,
+      createdAt: row.createdAt.toISOString(),
+    })),
+    pagination.page,
+    pagination.limit,
+    page.total,
+  )
+}
+
+export async function promoteEmployee(
+  ctx: AccessContext,
+  id: string,
+  body: { positionId: string; jobTitle?: string; effectiveAt?: Date; reason?: string },
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_UPDATE)
+  const existing = await loadAccessibleEmployee(ctx, id)
+  await validateAssignments(ctx, existing.organizationId, {
+    legalEntityId: existing.legalEntityId,
+    branchId: existing.branchId,
+    positionId: body.positionId,
+    employeeId: existing.id,
+  })
+  const updated = await updateEmployee(existing.id, {
+    positionId: body.positionId,
+    jobTitle: body.jobTitle?.trim() || existing.jobTitle,
+    updatedBy: ctx.userId,
+  })
+  await insertHistory({
+    organizationId: existing.organizationId,
+    employeeId: existing.id,
+    kind: HR_HISTORY_KINDS.PROMOTION,
+    previousValue: { positionId: existing.positionId ?? null, jobTitle: existing.jobTitle ?? null },
+    newValue: { positionId: body.positionId, jobTitle: body.jobTitle ?? existing.jobTitle ?? null },
+    effectiveAt: body.effectiveAt ?? new Date(),
+    reason: body.reason,
+    changedBy: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.HR_EMPLOYEE_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.EMPLOYEE,
+    entityId: existing.id,
+    actorUserId: ctx.userId,
+    organizationId: existing.organizationId,
+    metadata: { promotion: true, positionId: body.positionId },
+    meta,
+  })
+  return toEmployeeResource(updated!, canViewSensitive(ctx))
+}
+
+export async function listEmployeeDisciplinary(
+  ctx: AccessContext,
+  id: string,
+  query: { page?: number; pageSize?: number } = {},
+) {
+  assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_VIEW)
+  const employee = await loadAccessibleEmployee(ctx, id)
+  const pagination = resolvePagination(query ?? {})
+  const page = await listDisciplinaryRecords({
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    skip: pagination.skip,
+    take: pagination.take,
+  })
+  return toPaginated(
+    page.items.map((row) => ({
+      id: row.id,
+      employeeId: row.employeeId,
+      incidentOn: row.incidentOn.toISOString().slice(0, 10),
+      category: row.category,
+      summary: row.summary,
+      actionTaken: row.actionTaken ?? null,
+      createdBy: row.createdBy,
+      createdAt: row.createdAt.toISOString(),
+    })),
+    pagination.page,
+    pagination.limit,
+    page.total,
+  )
+}
+
+export async function createEmployeeDisciplinary(
+  ctx: AccessContext,
+  id: string,
+  body: { incidentOn: Date; category: string; summary: string; actionTaken?: string },
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE)
+  const employee = await loadAccessibleEmployee(ctx, id)
+  const row = await insertDisciplinaryRecord({
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    incidentOn: body.incidentOn,
+    category: body.category.trim(),
+    summary: body.summary.trim(),
+    actionTaken: body.actionTaken?.trim(),
+    createdBy: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.HR_EMPLOYEE_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.EMPLOYEE,
+    entityId: employee.id,
+    actorUserId: ctx.userId,
+    organizationId: employee.organizationId,
+    metadata: { disciplinaryRecordId: row.id },
+    meta,
+  })
+  return {
+    id: row.id,
+    employeeId: row.employeeId,
+    incidentOn: row.incidentOn.toISOString().slice(0, 10),
+    category: row.category,
+    summary: row.summary,
+    actionTaken: row.actionTaken ?? null,
+    createdBy: row.createdBy,
+    createdAt: row.createdAt.toISOString(),
+  }
 }
 
 export async function getDirectReports(ctx: AccessContext, id: string) {

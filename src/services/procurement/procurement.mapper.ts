@@ -15,8 +15,12 @@ function idOf(value: unknown) {
   return value && typeof value === 'object' && 'toString' in value ? String(value) : String(value ?? '')
 }
 
-export function toVendorResource(vendor: VendorRecord, options?: { includeCertificateData?: boolean }) {
+export function toVendorResource(
+  vendor: VendorRecord,
+  options?: { includeCertificateData?: boolean; includeBank?: boolean },
+) {
   const includeCertificateData = options?.includeCertificateData !== false
+  const includeBank = Boolean(options?.includeBank)
   return {
     id: vendor.id,
     vendorCode: vendor.vendorCode,
@@ -41,6 +45,12 @@ export function toVendorResource(vendor: VendorRecord, options?: { includeCertif
     vatCertificateMimeType: vendor.vatCertificateMimeType,
     paymentTerms: toPublicEnum(vendor.paymentTerms),
     customPaymentDays: vendor.customPaymentDays,
+    currency: vendor.currency ?? 'AED',
+    bankName: vendor.bankName,
+    bankAccountNumber: includeBank ? vendor.bankAccountNumber : undefined,
+    bankAccountMasked: vendor.bankAccountMasked,
+    iban: includeBank ? vendor.iban : vendor.iban ? `${'*'.repeat(Math.max(0, vendor.iban.length - 4))}${vendor.iban.slice(-4)}` : undefined,
+    bankRestricted: !includeBank,
     notes: vendor.notes,
     createdAt: vendor.createdAt.toISOString(),
     updatedAt: vendor.updatedAt.toISOString(),
@@ -90,6 +100,7 @@ export function toLpoDetail(lpo: LpoRecord, lines: Array<Record<string, unknown>
       taxAmount: String(row.taxAmount),
       lineTotal: String(row.lineTotal),
       billedQuantity: Number(row.billedQuantity ?? 0),
+      receivedQuantity: Number(row.receivedQuantity ?? 0),
       vehicleId: row.vehicleId ? idOf(row.vehicleId) : undefined,
       sortOrder: Number(row.sortOrder),
     })),
@@ -190,16 +201,28 @@ export function toExpenseResource(expense: ExpenseRecord) {
     expenseDate: expense.expenseDate.toISOString(),
     expiresOn: expense.expiresOn ? expense.expiresOn.toISOString() : undefined,
     description: expense.description,
-    paymentStatus: expense.paymentStatus ? toPublicEnum(expense.paymentStatus) : undefined,
+    status: toPublicEnum(expense.status),
+    paymentStatus: expense.paymentStatus
+      ? toPublicEnum(
+          String(expense.paymentStatus).toUpperCase() === 'PENDING' ? 'UNPAID' : expense.paymentStatus,
+        )
+      : undefined,
     paymentType: expense.paymentType ? toPublicEnum(expense.paymentType) : undefined,
     addVat: expense.addVat,
     amountContainsVat: expense.amountContainsVat,
     addToVehiclePnL: expense.addToVehiclePnL,
     emirate: expense.emirate,
+    taxCode: expense.taxCode ? toPublicEnum(expense.taxCode) : undefined,
+    taxTreatment: expense.taxTreatment ? toPublicEnum(expense.taxTreatment) : undefined,
     amount: expense.amount,
+    taxableAmount: expense.taxableAmount,
     taxRatePercent: expense.taxRatePercent,
     taxAmount: expense.taxAmount,
     totalAmount: expense.totalAmount,
+    paidAmount: expense.paidAmount,
+    outstandingAmount: expense.outstandingAmount,
+    rejectionReason: expense.rejectionReason,
+    createdBy: expense.createdBy,
     notes: expense.notes,
     attachmentKey: expense.attachmentKey,
     attachmentDataUrl: expense.attachmentDataUrl,

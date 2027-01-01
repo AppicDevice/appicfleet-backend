@@ -4,11 +4,16 @@ import {
   approveFineHandler,
   approveRefundHandler,
   approveTollHandler,
+  cancelFineHandler,
+  cancelTollHandler,
   createFineHandler,
   createImportHandler,
   createRefundHandler,
   createTollHandler,
   disputeFineHandler,
+  disputeTollHandler,
+  invoiceFineHandler,
+  invoiceTollHandler,
   executeRefundHandler,
   getFineHandler,
   getImportHandler,
@@ -23,6 +28,7 @@ import {
   rejectRefundHandler,
   requestRefundHandler,
   resolveDisputeHandler,
+  resolveTollDisputeHandler,
   reviewFineHandler,
   reviewTollHandler,
   updateFineHandler,
@@ -101,6 +107,18 @@ fineRouter.post(
   validate({ params: idParamsSchema, body: recoverBodySchema }),
   recoverFineHandler,
 )
+fineRouter.post(
+  '/:id/invoice',
+  requirePermission(PERMISSIONS.FINE_RECOVER),
+  validate({ params: idParamsSchema }),
+  invoiceFineHandler,
+)
+fineRouter.post(
+  '/:id/cancel',
+  requirePermission(PERMISSIONS.FINE_EDIT),
+  validate({ params: idParamsSchema, body: reasonBodySchema }),
+  cancelFineHandler,
+)
 
 tollRouter.get('/', requirePermission(PERMISSIONS.TOLL_VIEW), validate({ query: listTollsQuerySchema }), listTollsHandler)
 tollRouter.post('/', requirePermission(PERMISSIONS.TOLL_CREATE), validate({ body: createTollBodySchema }), createTollHandler)
@@ -123,6 +141,30 @@ tollRouter.post(
   requirePermission(PERMISSIONS.TOLL_RECOVER),
   validate({ params: idParamsSchema, body: recoverBodySchema }),
   recoverTollHandler,
+)
+tollRouter.post(
+  '/:id/invoice',
+  requirePermission(PERMISSIONS.TOLL_RECOVER),
+  validate({ params: idParamsSchema }),
+  invoiceTollHandler,
+)
+tollRouter.post(
+  '/:id/cancel',
+  requirePermission(PERMISSIONS.TOLL_EDIT),
+  validate({ params: idParamsSchema, body: reasonBodySchema }),
+  cancelTollHandler,
+)
+tollRouter.post(
+  '/:id/dispute',
+  requirePermission(PERMISSIONS.TOLL_REVIEW),
+  validate({ params: idParamsSchema, body: disputeFineBodySchema }),
+  disputeTollHandler,
+)
+tollRouter.post(
+  '/:id/resolve-dispute',
+  requirePermission(PERMISSIONS.TOLL_REVIEW),
+  validate({ params: idParamsSchema, body: resolveDisputeBodySchema }),
+  resolveTollDisputeHandler,
 )
 
 fineTollImportRouter.get(

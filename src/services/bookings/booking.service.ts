@@ -249,6 +249,7 @@ export async function createDraft(
   ctx: AccessContext,
   input: CreateBookingBody,
   meta: RequestMeta,
+  options?: { keepDraft?: boolean },
 ): Promise<BookingResource> {
   assertPermission(ctx, PERMISSIONS.BOOKING_CREATE)
   const organizationId = resolveBookingOrganization(ctx, input.organizationId)
@@ -318,6 +319,7 @@ export async function createDraft(
     metadata: { bookingNumber, source: booking.source },
     meta,
   })
+  if (options?.keepDraft) return toBookingResource(booking)
   const reserved = await reserveConfirmedBooking(ctx, booking, vehicle, meta)
   return toBookingResource(reserved)
 }

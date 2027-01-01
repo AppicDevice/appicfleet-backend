@@ -15,6 +15,17 @@ import {
   suspendInvestor,
   updateInvestorProfile,
 } from '../../services/investors/investor-admin.service.js'
+import {
+  closeInvestorAgreement,
+  createInvestorAgreement,
+  createInvestorSettlement,
+  getAdminInvestorSettlement,
+  getAdminInvestorStatement,
+  listAdminInvestorAgreements,
+  listAdminInvestorSettlements,
+  payInvestorSettlement,
+  previewInvestorSettlement,
+} from '../../services/investors/investor-agreement.service.js'
 import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
 
@@ -91,4 +102,77 @@ export const replaceAccessHandler = asyncHandler(async (req, res) => {
 export const activityHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string }>>(req)
   sendSuccess(res, 'Investor activity loaded.', await getInvestorActivity(requireAccess(req), params.id))
+})
+
+export const listAgreementsHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string }>>(req)
+  sendSuccess(res, 'Investor agreements loaded.', await listAdminInvestorAgreements(requireAccess(req), params.id))
+})
+
+export const createAgreementHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<Record<string, unknown>, unknown, { id: string }>>(req)
+  sendSuccess(
+    res,
+    'Investor agreement created.',
+    await createInvestorAgreement(requireAccess(req), params.id, body as never, getRequestMeta(req)),
+    201,
+  )
+})
+
+export const closeAgreementHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string; agreementId: string }>>(req)
+  sendSuccess(
+    res,
+    'Investor agreement closed.',
+    await closeInvestorAgreement(requireAccess(req), params.id, params.agreementId, getRequestMeta(req)),
+  )
+})
+
+export const previewSettlementHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<Record<string, unknown>, unknown, { id: string }>>(req)
+  sendSuccess(
+    res,
+    'Investor settlement preview loaded.',
+    await previewInvestorSettlement(requireAccess(req), params.id, body as never),
+  )
+})
+
+export const createSettlementHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<Record<string, unknown>, unknown, { id: string }>>(req)
+  sendSuccess(
+    res,
+    'Investor settlement posted.',
+    await createInvestorSettlement(requireAccess(req), params.id, body as never, getRequestMeta(req)),
+    201,
+  )
+})
+
+export const listSettlementsHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string }>>(req)
+  sendSuccess(res, 'Investor settlements loaded.', await listAdminInvestorSettlements(requireAccess(req), params.id))
+})
+
+export const getSettlementHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string; settlementId: string }>>(req)
+  sendSuccess(
+    res,
+    'Investor settlement loaded.',
+    await getAdminInvestorSettlement(requireAccess(req), params.id, params.settlementId),
+  )
+})
+
+export const paySettlementHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<
+    ValidatedRequest<Record<string, unknown>, unknown, { id: string; settlementId: string }>
+  >(req)
+  sendSuccess(
+    res,
+    'Investor settlement payment recorded.',
+    await payInvestorSettlement(requireAccess(req), params.id, params.settlementId, body as never, getRequestMeta(req)),
+  )
+})
+
+export const statementHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string }>>(req)
+  sendSuccess(res, 'Investor statement loaded.', await getAdminInvestorStatement(requireAccess(req), params.id))
 })

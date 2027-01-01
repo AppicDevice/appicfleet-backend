@@ -238,6 +238,51 @@ const historySchema = new Schema(
 historySchema.index({ organizationId: 1, employeeId: 1, createdAt: -1 })
 historySchema.index({ organizationId: 1, kind: 1, effectiveAt: -1 })
 
+const salaryRevisionSchema = new Schema(
+  {
+    organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
+    employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+    previousSalary: { type: String, trim: true, maxlength: 20 },
+    newSalary: { type: String, required: true, trim: true, maxlength: 20 },
+    previousAllowance: { type: String, trim: true, maxlength: 20 },
+    newAllowance: { type: String, trim: true, maxlength: 20 },
+    effectiveAt: { type: Date, required: true },
+    reason: { type: String, required: true, trim: true, maxlength: 1000 },
+    approvedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    approvedAt: { type: Date, required: true },
+    changedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'hr_salary_revisions' },
+)
+salaryRevisionSchema.index({ organizationId: 1, employeeId: 1, effectiveAt: -1 })
+
+const documentAccessSchema = new Schema(
+  {
+    organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
+    employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+    documentId: { type: Schema.Types.ObjectId, ref: 'HrEmployeeDocument', required: true },
+    action: { type: String, required: true, enum: ['VIEW', 'DOWNLOAD'], default: 'DOWNLOAD' },
+    accessedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'hr_document_access' },
+)
+documentAccessSchema.index({ organizationId: 1, employeeId: 1, createdAt: -1 })
+documentAccessSchema.index({ documentId: 1, createdAt: -1 })
+
+const disciplinarySchema = new Schema(
+  {
+    organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
+    employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+    incidentOn: { type: Date, required: true },
+    category: { type: String, required: true, trim: true, maxlength: 80 },
+    summary: { type: String, required: true, trim: true, maxlength: 2000 },
+    actionTaken: { type: String, trim: true, maxlength: 1000 },
+    createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'hr_disciplinary_records' },
+)
+disciplinarySchema.index({ organizationId: 1, employeeId: 1, incidentOn: -1 })
+
 const notificationIntentSchema = new Schema(
   {
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
@@ -271,5 +316,8 @@ export const HrDepartment = model('HrDepartment', departmentSchema)
 export const HrPosition = model('HrPosition', positionSchema)
 export const HrEmployeeDocument = model('HrEmployeeDocument', documentSchema)
 export const HrEmployeeHistory = model('HrEmployeeHistory', historySchema)
+export const HrSalaryRevision = model('HrSalaryRevision', salaryRevisionSchema)
+export const HrDocumentAccess = model('HrDocumentAccess', documentAccessSchema)
+export const HrDisciplinaryRecord = model('HrDisciplinaryRecord', disciplinarySchema)
 export const HrNotificationIntent = model('HrNotificationIntent', notificationIntentSchema)
 export const HrCounter = model('HrCounter', counterSchema)

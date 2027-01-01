@@ -1,10 +1,12 @@
 import { ENTITY_STATUSES } from '../../constants/roles.js'
 import { findBranchById } from '../../repositories/branches/branch.repository.js'
 import { findEmployeeById, type EmployeeRecord } from '../../repositories/hr/hr.repository.js'
+import { CLOSED_PAYROLL_STATUSES, PAYROLL_PERIOD_STATUSES } from '../../constants/payroll.js'
 import { findLegalEntityById } from '../../repositories/legal-entities/legal-entity.repository.js'
 import { findOrganizationById } from '../../repositories/organizations/organization.repository.js'
+import { findClosedPeriodsCoveringDate, findPayrollPeriodById } from '../../repositories/payroll/payroll.repository.js'
 import type { AccessContext } from '../../types/access.js'
-import { forbiddenError, invalidField, notFound } from '../../utils/httpErrors.js'
+import { conflict, forbiddenError, invalidField, notFound } from '../../utils/httpErrors.js'
 import {
   hasBranchAccess,
   hasOrganizationAccess,
@@ -62,4 +64,24 @@ export async function assertLegalEntityInOrg(legalEntityId: string, organization
 export function branchScopeForList(ctx: AccessContext): string[] | undefined {
   if (ctx.accessAllOrganizations || ctx.accessAllBranches) return undefined
   return [...ctx.branchIds]
+}
+
+export async function assertPayrollDateOpen(
+  organizationId: string,
+  legalEntityId: string,
+  date: Date,
+  periodId?: string,
+) {
+  if (periodId) {
+    const period = await findPayrollPeriodById(periodId)
+    if (
+      period &&
+      (CLOSED_PAYROLL_STATUSES.includes(period.status as (typeof CLOSED_PAYROLL_STATUSES)[number]) ||
+        period.status === PAYROLL_PERIOD_STATUSES.PAID)
+    ) {
+      throw conflict('Closed payroll periods cannot be changed.')
+    }
+  }
+  const closed = await findClosedPeriodsCoveringDate(organizationId, legalEntityId, date)
+  if (closed.length) throw conflict('Closed payroll periods cannot be changed.')
 }

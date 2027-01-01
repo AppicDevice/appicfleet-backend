@@ -39,12 +39,14 @@ export const listAccountsQuerySchema = paginationQuerySchema.extend({
 export const createAccountBodySchema = z.object({
   organizationId: objectIdSchema.optional(),
   legalEntityId: objectIdSchema.optional(),
+  branchId: objectIdSchema.optional(),
   code: z.string().trim().min(1).max(32),
   name: z.string().trim().min(1).max(200),
   accountType: accountTypeInput,
   parentAccountId: objectIdSchema.optional(),
   description: optionalText(2000),
   isPostable: z.boolean().optional(),
+  openingBalance: moneySchema.optional(),
 })
 
 export const updateAccountBodySchema = z.object({
@@ -203,6 +205,11 @@ export const overviewQuerySchema = z.object({
   legalEntityId: objectIdSchema.optional(),
 })
 
+export const reconciliationQuerySchema = z.object({
+  organizationId: objectIdSchema.optional(),
+  legalEntityId: objectIdSchema,
+})
+
 export type ListAccountsQuery = z.infer<typeof listAccountsQuerySchema>
 export type CreateAccountBody = z.infer<typeof createAccountBodySchema>
 export type UpdateAccountBody = z.infer<typeof updateAccountBodySchema>
@@ -216,5 +223,6 @@ export type TrialBalanceQuery = z.infer<typeof trialBalanceQuerySchema>
 export type MappingBody = z.infer<typeof mappingBodySchema>
 export type SourcePostBody = z.infer<typeof sourcePostBodySchema>
 export type OverviewQuery = z.infer<typeof overviewQuerySchema>
+export type ReconciliationQuery = z.infer<typeof reconciliationQuerySchema>
 
 void periodStatusInput

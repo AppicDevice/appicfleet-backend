@@ -4,6 +4,8 @@
  */
 
 export const EMPLOYMENT_STATUSES = {
+  PROBATION: 'PROBATION',
+  CONFIRMED: 'CONFIRMED',
   ACTIVE: 'ACTIVE',
   ON_LEAVE: 'ON_LEAVE',
   SUSPENDED: 'SUSPENDED',
@@ -12,6 +14,12 @@ export const EMPLOYMENT_STATUSES = {
   RETIRED: 'RETIRED',
 } as const
 export type EmploymentStatus = (typeof EMPLOYMENT_STATUSES)[keyof typeof EMPLOYMENT_STATUSES]
+
+export const WORKING_EMPLOYMENT_STATUSES = [
+  EMPLOYMENT_STATUSES.PROBATION,
+  EMPLOYMENT_STATUSES.CONFIRMED,
+  EMPLOYMENT_STATUSES.ACTIVE,
+] as const
 
 export const EMPLOYMENT_TYPES = {
   FULL_TIME: 'FULL_TIME',
@@ -74,7 +82,19 @@ export const HR_HISTORY_KINDS = {
   TRANSFER: 'TRANSFER',
   USER_LINK: 'USER_LINK',
   USER_UNLINK: 'USER_UNLINK',
+  SALARY: 'SALARY',
+  PROMOTION: 'PROMOTION',
+  CONFIRMATION: 'CONFIRMATION',
 } as const
+
+export const HR_IDENTITY_DOCUMENT_TYPES = [
+  'PASSPORT',
+  'EMIRATES_ID',
+  'VISA',
+  'LABOUR_PERMIT',
+  'DRIVING_LICENSE',
+  'EMPLOYMENT_CONTRACT',
+] as const
 export type HrHistoryKind = (typeof HR_HISTORY_KINDS)[keyof typeof HR_HISTORY_KINDS]
 
 export const EMPLOYEE_PAYMENT_FREQUENCIES = {
@@ -125,4 +145,8 @@ export const EMPLOYEE_SENSITIVE_FIELDS = [
   'drivingLicenseExpiryDate',
   'basicSalary',
   'allowanceAmount',
+  'bankName',
+  'accountName',
+  'iban',
+  'wpsPersonId',
 ] as const

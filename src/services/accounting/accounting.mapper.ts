@@ -7,8 +7,14 @@ import type {
   JournalRecord,
 } from '../../repositories/accounting/accounting.repository.js'
 
-function iso(value?: Date) {
-  return value ? value.toISOString() : undefined
+function iso(value?: Date | string) {
+  if (!value) return undefined
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
+}
+
+function isoRequired(value?: Date | string) {
+  return iso(value) ?? new Date(0).toISOString()
 }
 
 export function toAccountResource(account: GlAccountRecord) {
@@ -16,6 +22,7 @@ export function toAccountResource(account: GlAccountRecord) {
     id: account.id,
     organizationId: account.organizationId,
     legalEntityId: account.legalEntityId,
+    branchId: account.branchId,
     code: account.code,
     name: account.name,
     accountType: toPublicEnum(account.accountType),
@@ -28,9 +35,11 @@ export function toAccountResource(account: GlAccountRecord) {
     isPostable: account.isPostable,
     status: toPublicEnum(account.status),
     isActive: account.isActive,
+    openingBalance: account.openingBalance ?? '0.00',
+    allowOpeningBalance: Boolean(account.allowOpeningBalance),
     version: account.version,
-    createdAt: account.createdAt.toISOString(),
-    updatedAt: account.updatedAt.toISOString(),
+    createdAt: isoRequired(account.createdAt),
+    updatedAt: isoRequired(account.updatedAt),
   }
 }
 
@@ -42,13 +51,14 @@ export function toJournalResource(journal: JournalRecord) {
     branchId: journal.branchId,
     journalNumber: journal.journalNumber,
     journalType: toPublicEnum(journal.journalType),
-    accountingDate: journal.accountingDate.toISOString(),
+    accountingDate: isoRequired(journal.accountingDate),
     postingDate: iso(journal.postingDate),
     description: journal.description,
     reference: journal.reference,
     sourceModule: toPublicEnum(journal.sourceModule),
     sourceType: journal.sourceType ? toPublicEnum(journal.sourceType) : undefined,
     sourceId: journal.sourceId,
+    sourceIdempotencyKey: journal.sourceIdempotencyKey,
     customerId: journal.customerId,
     fiscalPeriodId: journal.fiscalPeriodId,
     status: toPublicEnum(journal.status),
@@ -57,6 +67,7 @@ export function toJournalResource(journal: JournalRecord) {
     totalCredit: journal.totalCredit,
     postedAt: iso(journal.postedAt),
     postedBy: journal.postedBy,
+    createdBy: journal.createdBy,
     reversedJournalId: journal.reversedJournalId,
     reversalOfJournalId: journal.reversalOfJournalId,
     reversalReason: journal.reversalReason,
@@ -65,8 +76,8 @@ export function toJournalResource(journal: JournalRecord) {
     approvedAt: iso(journal.approvedAt),
     approvedBy: journal.approvedBy,
     rejectionReason: journal.rejectionReason,
-    createdAt: journal.createdAt.toISOString(),
-    updatedAt: journal.updatedAt.toISOString(),
+    createdAt: isoRequired(journal.createdAt),
+    updatedAt: isoRequired(journal.updatedAt),
   }
 }
 

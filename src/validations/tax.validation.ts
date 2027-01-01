@@ -37,6 +37,9 @@ export const createTaxCodeBodySchema = z.object({
   name: z.string().trim().min(1).max(120),
   description: optionalText(2000),
   treatment: treatmentInput,
+  reportingCategory: z.string().trim().min(1).max(64).optional(),
+  outputAccountId: optionalText(64),
+  inputAccountId: optionalText(64),
   ratePercent: moneySchema,
   effectiveFrom: instantSchema,
 })
@@ -44,6 +47,9 @@ export const createTaxCodeBodySchema = z.object({
 export const updateTaxCodeBodySchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   description: optionalText(2000),
+  reportingCategory: z.string().trim().min(1).max(64).optional(),
+  outputAccountId: optionalText(64),
+  inputAccountId: optionalText(64),
   isActive: z.boolean().optional(),
 })
 
@@ -103,6 +109,7 @@ export const applicableTaxQuerySchema = z.object({
     .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
     .optional()
     .transform((value) => value === undefined ? undefined : value === true || value === 'true' || value === '1'),
+  taxCode: z.string().trim().max(32).optional(),
   at: instantSchema.optional(),
 })
 

@@ -303,6 +303,28 @@ async function finishApprove(ctx: AccessContext, approved: RefundRecord, meta: R
     idempotencyKey: `refund.approved:${approved.id}`,
     payload: { refundId: approved.id, amount: approved.amount },
   })
+  if (approved.sourceKind !== REFUND_SOURCES.DEPOSIT) {
+    await linkOperationalDocumentToAccounting(
+      ctx,
+      {
+        organizationId: approved.organizationId,
+        legalEntityId: approved.legalEntityId,
+        branchId: approved.branchId,
+        sourceModule: 'charges',
+        sourceType: 'REFUND_ACCRUAL',
+        sourceId: approved.id,
+        eventType: 'refund.approved',
+        entityType: 'refund',
+        amount: approved.amount,
+        currency: approved.currency,
+        description: `Refund liability ${approved.documentNumber ?? approved.id}`,
+        accountingDate: approved.approvedAt ?? new Date(),
+        idempotencyKey: `refund.approved:${approved.id}`,
+        customerId: approved.customerId,
+      },
+      meta,
+    )
+  }
   await recordAuditEvent({
     action: AUDIT_ACTIONS.REFUND_APPROVE,
     entityType: AUDIT_ENTITY_TYPES.REFUND,

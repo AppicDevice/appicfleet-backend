@@ -53,7 +53,13 @@ type CreateFineBody = {
 
 function initialStatus(resolution: string): FineStatus {
   if (resolution === ASSIGNMENT_RESOLUTIONS.ASSIGNED) return FINE_STATUSES.ASSIGNED
-  return FINE_STATUSES.PENDING_REVIEW
+  if (
+    resolution === ASSIGNMENT_RESOLUTIONS.OVERLAP_CONFLICT ||
+    resolution === ASSIGNMENT_RESOLUTIONS.REVIEW_REQUIRED
+  ) {
+    return FINE_STATUSES.PENDING_REVIEW
+  }
+  return FINE_STATUSES.RECORDED
 }
 
 async function detail(fine: FineRecord) {
@@ -222,7 +228,12 @@ export async function reviewFine(
 ) {
   assertPermission(ctx, PERMISSIONS.FINE_REVIEW)
   const existing = await loadAccessibleFine(ctx, id)
-  if (!canTransitionFine(existing.status, FINE_STATUSES.ASSIGNED) && existing.status !== FINE_STATUSES.PENDING_REVIEW && existing.status !== FINE_STATUSES.IMPORTED) {
+  if (
+    !canTransitionFine(existing.status, FINE_STATUSES.ASSIGNED) &&
+    existing.status !== FINE_STATUSES.PENDING_REVIEW &&
+    existing.status !== FINE_STATUSES.IMPORTED &&
+    existing.status !== FINE_STATUSES.RECORDED
+  ) {
     throw invalidField('status', `Fine cannot be reviewed from ${toPublicEnum(existing.status)}`)
   }
   let contractId = body.contractId
@@ -389,7 +400,11 @@ export async function updateFineDraftFields(
 ) {
   assertPermission(ctx, PERMISSIONS.FINE_EDIT)
   const existing = await loadAccessibleFine(ctx, id)
-  if (![FINE_STATUSES.IMPORTED, FINE_STATUSES.PENDING_REVIEW, FINE_STATUSES.ASSIGNED].includes(existing.status as typeof FINE_STATUSES.IMPORTED)) {
+  if (
+    ![FINE_STATUSES.RECORDED, FINE_STATUSES.IMPORTED, FINE_STATUSES.PENDING_REVIEW, FINE_STATUSES.ASSIGNED].includes(
+      existing.status as typeof FINE_STATUSES.IMPORTED,
+    )
+  ) {
     throw conflict('Only early-lifecycle fines can be edited.')
   }
   const updated = await updateFine(existing.id, body)
@@ -405,4 +420,37 @@ export async function updateFineDraftFields(
     meta,
   })
   return detail(updated)
+}
+
+export async function cancelFine(ctx: AccessContext, id: string, reason: string, meta: RequestMeta) {
+  assertPermission(ctx, PERMISSIONS.FINE_EDIT)
+  const existing = await loadAccessibleFine(ctx, id)
+  if (!canTransitionFine(existing.status, FINE_STATUSES.CANCELLED)) {
+    throw invalidField('status', `Fine cannot be cancelled from ${toPublicEnum(existing.status)}`)
+  }
+  const cancelled = await transitionFine(existing.id, existing.status, FINE_STATUSES.CANCELLED, {
+    waivedReason: reason,
+  })
+  if (!cancelled) throw conflict('Fine could not be cancelled.')
+  await recordChargeStatusEvent({
+    entityType: 'fine',
+    entityId: cancelled.id,
+    organizationId: cancelled.organizationId,
+    branchId: cancelled.branchId,
+    fromStatus: existing.status,
+    toStatus: FINE_STATUSES.CANCELLED,
+    reason,
+    actorUserId: ctx.userId,
+  })
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.FINE_UPDATE,
+    entityType: AUDIT_ENTITY_TYPES.FINE,
+    entityId: cancelled.id,
+    actorUserId: ctx.userId,
+    organizationId: cancelled.organizationId,
+    branchId: cancelled.branchId,
+    metadata: { reason },
+    meta,
+  })
+  return detail(cancelled)
 }

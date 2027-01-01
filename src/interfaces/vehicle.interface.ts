@@ -107,6 +107,8 @@ export interface IVehicle {
   seatingCapacity: number
   engineNumber?: string
   mileageKm: number
+  /** Last recorded fuel tank level, 0–100. */
+  fuelPercent?: number
   /** Purchase / acquisition calendar date when known. */
   purchasedOn?: Date
   salikTagNumber?: string

@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto'
-import { HR_DOCUMENT_STATUSES } from '../../constants/hr.js'
+import { HR_DOCUMENT_STATUSES, HR_IDENTITY_DOCUMENT_TYPES } from '../../constants/hr.js'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   findDocumentById,
   insertDocument,
+  insertDocumentAccess,
+  listDocumentAccess,
   listDocuments,
   listExpiringDocuments,
   updateDocument,
@@ -13,7 +15,7 @@ import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { invalidField, notFound } from '../../utils/httpErrors.js'
 import { resolvePagination, toPaginated } from '../../utils/pagination.js'
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/audit.service.js'
-import { assertPermission } from '../authorization/authorization.service.js'
+import { assertPermission, hasPermission } from '../authorization/authorization.service.js'
 import {
   decodeBase64Content,
   matchesMagicBytes,
@@ -40,7 +42,17 @@ export async function listEmployeeDocuments(
     skip: pagination.skip,
     take: pagination.take,
   })
-  return toPaginated(page.items.map(toDocumentResource), pagination.page, pagination.limit, page.total)
+  const sensitive = hasPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_VIEW)
+  return toPaginated(
+    page.items.map((row) => {
+      const resource = toDocumentResource(row)
+      if (sensitive || !HR_IDENTITY_DOCUMENT_TYPES.includes(row.documentType as never)) return resource
+      return { ...resource, documentNumber: resource.documentNumber ? '[REDACTED]' : null }
+    }),
+    pagination.page,
+    pagination.limit,
+    page.total,
+  )
 }
 
 export async function uploadEmployeeDocument(
@@ -60,6 +72,9 @@ export async function uploadEmployeeDocument(
   meta: RequestMeta,
 ) {
   assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_DOCUMENT_MANAGE)
+  if (HR_IDENTITY_DOCUMENT_TYPES.includes(body.documentType.toUpperCase() as never)) {
+    assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_UPDATE)
+  }
   const employee = await loadAccessibleEmployee(ctx, employeeId)
   const filename = sanitizeFilename(body.filename)
   if (!filename.ok) throw invalidField('filename', filename.reason)
@@ -149,14 +164,53 @@ export async function downloadEmployeeDocument(
   const employee = await loadAccessibleEmployee(ctx, employeeId)
   const document = await findDocumentById(documentId)
   if (!document || document.employeeId !== employee.id) throw notFound('Document was not found.')
+  if (HR_IDENTITY_DOCUMENT_TYPES.includes(document.documentType as never)) {
+    assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_SENSITIVE_VIEW)
+  }
   const storage = getStorage()
   if (!(await storage.exists(document.storageKey))) throw notFound('The document file was not found.')
   const bytes = await storage.read(document.storageKey)
+  await insertDocumentAccess({
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    documentId: document.id,
+    action: 'DOWNLOAD',
+    accessedBy: ctx.userId,
+  })
   return {
     bytes,
     mimeType: document.mimeType,
     filename: document.originalFilename,
   }
+}
+
+export async function listEmployeeDocumentAccess(
+  ctx: AccessContext,
+  employeeId: string,
+  query: { page?: number; pageSize?: number } = {},
+) {
+  assertPermission(ctx, PERMISSIONS.HR_EMPLOYEE_DOCUMENT_VIEW)
+  const employee = await loadAccessibleEmployee(ctx, employeeId)
+  const pagination = resolvePagination(query ?? {})
+  const page = await listDocumentAccess({
+    organizationId: employee.organizationId,
+    employeeId: employee.id,
+    skip: pagination.skip,
+    take: pagination.take,
+  })
+  return toPaginated(
+    page.items.map((row) => ({
+      id: row.id,
+      employeeId: row.employeeId,
+      documentId: row.documentId,
+      action: row.action.toLowerCase(),
+      accessedBy: row.accessedBy,
+      createdAt: row.createdAt.toISOString(),
+    })),
+    pagination.page,
+    pagination.limit,
+    page.total,
+  )
 }
 
 export async function listDocumentExpiry(

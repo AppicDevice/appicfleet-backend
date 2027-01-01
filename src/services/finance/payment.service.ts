@@ -18,6 +18,7 @@ import {
   claimWebhookEvent,
   deletePaymentAllocations,
   deletePendingPayment,
+  findDepositByPaymentId,
   findPaymentById,
   findReceiptByPaymentId,
   hashFinanceRequest,
@@ -73,6 +74,7 @@ type CreatePaymentBody = {
   provider?: string
   notes?: string
   idempotencyKey?: string
+  treatAsCredit?: boolean
   allocations?: Array<{ invoiceId: string; amount: string }>
 }
 
@@ -294,7 +296,10 @@ async function allocateToInvoices(
   allocations: Array<{ invoiceId: string; amount: string }>,
   meta: RequestMeta,
 ) {
-  return withMongoTransaction((session) => applyAllocations(ctx, payment, allocations, meta, session))
+  const updated = await withMongoTransaction((session) => applyAllocations(ctx, payment, allocations, meta, session))
+  const { syncChargeRecoveryFromInvoice } = await import('../charges/recovery-collection.service.js')
+  for (const item of allocations) await syncChargeRecoveryFromInvoice(item.invoiceId)
+  return updated
 }
 
 async function rollbackFailedPaymentCreate(paymentId: string) {
@@ -312,8 +317,11 @@ async function rollbackFailedPaymentCreate(paymentId: string) {
       subtractMoney(invoice.paidAmount, amount, true),
     )
   }
+  const invoiceIds = allocations.map((row) => String(row.invoiceId))
   await deletePaymentAllocations(paymentId)
   await deletePendingPayment(paymentId)
+  const { syncChargeRecoveryFromInvoice } = await import('../charges/recovery-collection.service.js')
+  for (const invoiceId of invoiceIds) await syncChargeRecoveryFromInvoice(invoiceId)
 }
 
 export async function createPayment(ctx: AccessContext, body: CreatePaymentBody, meta: RequestMeta) {
@@ -321,6 +329,19 @@ export async function createPayment(ctx: AccessContext, body: CreatePaymentBody,
   const organizationId = resolveFinanceOrganization(ctx, body.organizationId)
   const amount = normalizeMoney(body.amount)
   if (compareMoney(amount, '0.00') <= 0) throw invalidField('amount', 'Payment amount must be positive.')
+  let allocatedTotal = '0.00'
+  for (const item of body.allocations ?? []) {
+    allocatedTotal = addMoney(allocatedTotal, normalizeMoney(item.amount))
+  }
+  if (compareMoney(allocatedTotal, amount) > 0) {
+    throw invalidField('allocations', 'Allocated amount cannot exceed the payment amount.')
+  }
+  if (compareMoney(allocatedTotal, amount) < 0 && !body.treatAsCredit) {
+    throw invalidField(
+      'treatAsCredit',
+      'Unallocated remainder must be recorded as customer credit or an advance.',
+    )
+  }
   const method = upperMethod(body.method)
   if (!Object.values(PAYMENT_METHODS).includes(method)) {
     throw invalidField('method', 'Unsupported payment method.')
@@ -387,6 +408,10 @@ export async function createPayment(ctx: AccessContext, body: CreatePaymentBody,
       if (!body.allocations?.length) return created
       return applyAllocations(ctx, created, body.allocations, meta, session)
     })
+    if (body.allocations?.length) {
+      const { syncChargeRecoveryFromInvoice } = await import('../charges/recovery-collection.service.js')
+      for (const item of body.allocations) await syncChargeRecoveryFromInvoice(item.invoiceId)
+    }
     if (body.idempotencyKey) {
       await attachIdempotencyPayment(organizationId, body.idempotencyKey, payment.id)
     }
@@ -501,6 +526,7 @@ async function postPaymentJournal(ctx: AccessContext, payment: PaymentRecord, me
       allocations: links.journalAllocations,
       useBank: paymentMethodUsesBank(payment.method),
       paymentMethod: payment.method,
+      depositLinked: Boolean(await findDepositByPaymentId(payment.id)),
       extraPayload: {
         paymentNumber: payment.paymentNumber,
         method: payment.method,
@@ -718,6 +744,9 @@ export async function reversePayment(ctx: AccessContext, id: string, reason: str
     actorUserId: ctx.userId,
   })
   await audit(AUDIT_ACTIONS.PAYMENT_REVERSE, reversed, ctx.userId, meta, { reason })
+  const reversedAllocations = await listAllocationsByPayment(reversed.id, true)
+  const { syncChargeRecoveryFromInvoice } = await import('../charges/recovery-collection.service.js')
+  for (const row of reversedAllocations) await syncChargeRecoveryFromInvoice(String(row.invoiceId))
   return detail(reversed)
 }
 

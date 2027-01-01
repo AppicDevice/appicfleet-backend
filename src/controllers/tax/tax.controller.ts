@@ -7,6 +7,7 @@ import {
   generateEInvoiceFromInvoice,
   getEInvoiceDetail,
   listEInvoiceDirectory,
+  refreshEInvoiceStatus,
   retryEInvoice,
   submitEInvoice,
 } from '../../services/einvoice/einvoice.service.js'
@@ -120,7 +121,7 @@ export const getApplicableTaxHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<
     ValidatedRequest<
       unknown,
-      { organizationId?: string; legalEntityId: string; vatApplicable?: boolean; at?: Date }
+      { organizationId?: string; legalEntityId: string; vatApplicable?: boolean; taxCode?: string; at?: Date }
     >
   >(req)
   sendSuccess(res, 'Applicable tax loaded.', await getApplicableContractTax(requireAccess(req), query))
@@ -164,6 +165,11 @@ export const generateEInvoiceHandler = asyncHandler(async (req, res) => {
 export const submitEInvoiceHandler = asyncHandler(async (req, res) => {
   const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
   sendSuccess(res, 'E-invoice submitted.', await submitEInvoice(requireAccess(req), params.id, getRequestMeta(req)))
+})
+
+export const refreshEInvoiceHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'E-invoice status refreshed.', await refreshEInvoiceStatus(requireAccess(req), params.id, getRequestMeta(req)))
 })
 
 export const retryEInvoiceHandler = asyncHandler(async (req, res) => {

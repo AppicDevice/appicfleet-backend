@@ -14,6 +14,8 @@ const accountRoleInput = enumInput(Object.values(ACCOUNT_ROLES))
 
 export const listChartQuerySchema = paginationQuerySchema.extend({
   organizationId: objectIdSchema.optional(),
+  legalEntityId: objectIdSchema.optional(),
+  branchId: objectIdSchema.optional(),
   accountType: accountTypeInput.optional(),
   status: accountStatusInput.optional(),
   isPostable: z
@@ -36,6 +38,8 @@ export const chartActionParamsSchema = z.object({
     CHART_ACTIONS.RESTORE,
     CHART_ACTIONS.SEED,
     CHART_ACTIONS.UPSERT_MAPPING,
+    CHART_ACTIONS.DEACTIVATE,
+    CHART_ACTIONS.ACTIVATE,
   ]),
 })
 
@@ -43,8 +47,10 @@ export const chartActionBodySchema = z
   .object({
     organizationId: objectIdSchema.optional(),
     legalEntityId: objectIdSchema.optional(),
+    branchId: objectIdSchema.optional(),
     accountId: objectIdSchema.optional(),
     parentAccountId: objectIdSchema.nullable().optional(),
+    openingBalance: optionalText(20),
     code: optionalText(32),
     name: optionalText(200),
     accountType: accountTypeInput.optional(),

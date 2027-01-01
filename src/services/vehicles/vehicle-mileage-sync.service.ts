@@ -1,4 +1,4 @@
-import { ContractReturn } from '../../models/contract.model.js'
+import { ContractHandover, ContractReturn } from '../../models/contract.model.js'
 import { VehicleAssignment } from '../../models/vehicle-assignment.model.js'
 import { VehicleInspection } from '../../models/vehicle-fleet.model.js'
 import { toObjectId, toObjectIds } from '../../repositories/object-id.js'
@@ -14,8 +14,8 @@ function remember(map: Map<string, number>, vehicleId: string, reading: unknown)
 }
 
 /**
- * Latest custody odometer per vehicle: assignment KM In, contract return, and inspection.
- * Used to catch up a master reading that lagged behind a completed return.
+ * Latest custody odometer per vehicle: assignment KM Out/In, handover, contract return, and inspection.
+ * Used to catch up a master reading that lagged behind handover or return.
  */
 export async function latestCustodyMileageByVehicleIds(
   organizationId: string,
@@ -29,27 +29,40 @@ export async function latestCustodyMileageByVehicleIds(
   const assignments = await VehicleAssignment.find({
     organizationId: orgId,
     vehicleId: { $in: ids },
-    kmIn: { $type: 'number' },
+    $or: [{ kmIn: { $type: 'number' } }, { kmOut: { $type: 'number' } }],
   })
-    .select({ _id: 1, vehicleId: 1, kmIn: 1 })
+    .select({ _id: 1, vehicleId: 1, kmIn: 1, kmOut: 1 })
     .lean()
 
   const assignmentVehicle = new Map<string, string>()
   for (const row of assignments) {
     const vehicleId = String(row.vehicleId)
     assignmentVehicle.set(String(row._id), vehicleId)
+    remember(latest, vehicleId, row.kmOut)
     remember(latest, vehicleId, row.kmIn)
   }
 
   const assignmentIds = assignments.map((row) => row._id)
   if (assignmentIds.length > 0) {
-    const returns = await ContractReturn.find({
-      organizationId: orgId,
-      assignmentId: { $in: assignmentIds },
-    })
-      .select({ assignmentId: 1, mileageKm: 1 })
-      .lean()
+    const [returns, handovers] = await Promise.all([
+      ContractReturn.find({
+        organizationId: orgId,
+        assignmentId: { $in: assignmentIds },
+      })
+        .select({ assignmentId: 1, mileageKm: 1 })
+        .lean(),
+      ContractHandover.find({
+        organizationId: orgId,
+        assignmentId: { $in: assignmentIds },
+      })
+        .select({ assignmentId: 1, mileageKm: 1 })
+        .lean(),
+    ])
     for (const row of returns) {
+      const vehicleId = assignmentVehicle.get(String(row.assignmentId))
+      if (vehicleId) remember(latest, vehicleId, row.mileageKm)
+    }
+    for (const row of handovers) {
       const vehicleId = assignmentVehicle.get(String(row.assignmentId))
       if (vehicleId) remember(latest, vehicleId, row.mileageKm)
     }

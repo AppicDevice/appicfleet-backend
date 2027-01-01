@@ -4,6 +4,7 @@ import { requireAccess } from '../../middlewares/auth.middleware.js'
 import { getValidated } from '../../middlewares/validation.middleware.js'
 import {
   approveFine,
+  cancelFine,
   createFine,
   getFine,
   listFineDirectory,
@@ -18,9 +19,13 @@ import {
 } from '../../services/charges/import.service.js'
 import {
   disputeFine,
+  disputeToll,
+  invoiceFine,
+  invoiceToll,
   recoverFine,
   recoverToll,
   resolveFineDispute,
+  resolveTollDispute,
 } from '../../services/charges/recovery.service.js'
 import {
   approveRefund,
@@ -33,6 +38,7 @@ import {
 } from '../../services/charges/refund.service.js'
 import {
   approveToll,
+  cancelToll,
   createToll,
   getToll,
   listTollDirectory,
@@ -106,7 +112,17 @@ export const resolveDisputeHandler = asyncHandler(async (req, res) => {
 
 export const recoverFineHandler = asyncHandler(async (req, res) => {
   const { params, body } = getValidated<ValidatedRequest<RecoverBody, unknown, CustomerIdParams>>(req)
-  sendSuccess(res, 'Fine recovery created successfully.', await recoverFine(requireAccess(req), params.id, body ?? {}, getRequestMeta(req)), 201)
+  sendSuccess(res, 'Fine customer charge created successfully.', await recoverFine(requireAccess(req), params.id, body ?? {}, getRequestMeta(req)), 201)
+})
+
+export const invoiceFineHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Fine invoice created successfully.', await invoiceFine(requireAccess(req), params.id, getRequestMeta(req)), 201)
+})
+
+export const cancelFineHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<{ reason: string }, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Fine cancelled successfully.', await cancelFine(requireAccess(req), params.id, body.reason, getRequestMeta(req)))
 })
 
 export const listTollsHandler = asyncHandler(async (req, res) => {
@@ -141,7 +157,27 @@ export const approveTollHandler = asyncHandler(async (req, res) => {
 
 export const recoverTollHandler = asyncHandler(async (req, res) => {
   const { params, body } = getValidated<ValidatedRequest<RecoverBody, unknown, CustomerIdParams>>(req)
-  sendSuccess(res, 'Toll recovery created successfully.', await recoverToll(requireAccess(req), params.id, body ?? {}, getRequestMeta(req)), 201)
+  sendSuccess(res, 'Toll customer charge created successfully.', await recoverToll(requireAccess(req), params.id, body ?? {}, getRequestMeta(req)), 201)
+})
+
+export const invoiceTollHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Toll invoice created successfully.', await invoiceToll(requireAccess(req), params.id, getRequestMeta(req)), 201)
+})
+
+export const cancelTollHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<{ reason: string }, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Toll cancelled successfully.', await cancelToll(requireAccess(req), params.id, body.reason, getRequestMeta(req)))
+})
+
+export const disputeTollHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<DisputeFineBody, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Toll disputed successfully.', await disputeToll(requireAccess(req), params.id, body, getRequestMeta(req)), 201)
+})
+
+export const resolveTollDisputeHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<ValidatedRequest<ResolveDisputeBody, unknown, CustomerIdParams>>(req)
+  sendSuccess(res, 'Dispute resolved successfully.', await resolveTollDispute(requireAccess(req), params.id, body, getRequestMeta(req)))
 })
 
 export const listImportsHandler = asyncHandler(async (req, res) => {

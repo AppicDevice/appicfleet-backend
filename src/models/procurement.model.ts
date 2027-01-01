@@ -6,6 +6,7 @@ import {
   LPO_STATUSES,
   MATCH_RESULTS,
   PAYMENT_TERMS,
+  RECEIPT_CONDITIONS,
   REMINDER_BASES,
   REMINDER_STATUSES,
   SERVICE_PRIORITIES,
@@ -44,8 +45,11 @@ const vendorSchema = new Schema(
     vatCertificateMimeType: { type: String, trim: true, maxlength: 120 },
     paymentTerms: { type: String, required: true, enum: Object.values(PAYMENT_TERMS) },
     customPaymentDays: { type: Number, min: 1, max: 365 },
+    currency: { type: String, trim: true, uppercase: true, maxlength: 3, default: 'AED' },
     bankName: { type: String, trim: true, maxlength: 120 },
+    bankAccountNumber: { type: String, trim: true, maxlength: 64 },
     bankAccountMasked: { type: String, trim: true, maxlength: 64 },
+    iban: { type: String, trim: true, maxlength: 34 },
     notes: { type: String, trim: true, maxlength: 2000 },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
@@ -100,6 +104,10 @@ const lineFields = {
   unitPrice: money,
   discountAmount: { ...money, default: '0.00' },
   taxRatePercent: { ...money, default: '0.00' },
+  taxCode: { type: String, trim: true, uppercase: true, maxlength: 32 },
+  taxCodeId: { type: Schema.Types.ObjectId, ref: 'TaxCode' },
+  taxTreatment: { type: String, trim: true, uppercase: true, maxlength: 32 },
+  pricingMode: { type: String, trim: true, uppercase: true, maxlength: 16 },
   lineSubtotal: money,
   taxableAmount: money,
   taxAmount: money,
@@ -153,9 +161,63 @@ const lpoLineSchema = new Schema(
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
     ...lineFields,
     billedQuantity: { type: Number, required: true, min: 0, default: 0 },
+    receivedQuantity: { type: Number, required: true, min: 0, default: 0 },
   },
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'lpo_lines' },
 )
+
+const goodsReceiptSchema = new Schema(
+  {
+    organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
+    legalEntityId: { type: Schema.Types.ObjectId, ref: 'LegalEntity', required: true },
+    branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
+    lpoId: { type: Schema.Types.ObjectId, ref: 'Lpo', required: true },
+    vendorId: { type: Schema.Types.ObjectId, ref: 'Vendor', required: true },
+    documentNumber: { type: String, required: true, trim: true, maxlength: 32 },
+    receivedAt: { type: Date, required: true },
+    notes: { type: String, trim: true, maxlength: 2000 },
+    overReceiveApproved: { type: Boolean, default: false },
+    createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'goods_receipts' },
+)
+goodsReceiptSchema.index({ organizationId: 1, documentNumber: 1 }, { unique: true })
+goodsReceiptSchema.index({ organizationId: 1, lpoId: 1, receivedAt: 1 })
+
+const goodsReceiptLineSchema = new Schema(
+  {
+    goodsReceiptId: { type: Schema.Types.ObjectId, ref: 'GoodsReceipt', required: true },
+    organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
+    lpoId: { type: Schema.Types.ObjectId, ref: 'Lpo', required: true },
+    lpoLineId: { type: Schema.Types.ObjectId, ref: 'LpoLine', required: true },
+    quantity: { type: Number, required: true, min: 0 },
+    condition: { type: String, required: true, enum: Object.values(RECEIPT_CONDITIONS), default: RECEIPT_CONDITIONS.GOOD },
+    notes: { type: String, trim: true, maxlength: 500 },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'goods_receipt_lines' },
+)
+goodsReceiptLineSchema.index({ goodsReceiptId: 1 })
+goodsReceiptLineSchema.index({ lpoId: 1, lpoLineId: 1 })
+
+const supplierCreditNoteSchema = new Schema(
+  {
+    organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
+    legalEntityId: { type: Schema.Types.ObjectId, ref: 'LegalEntity', required: true },
+    branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
+    vendorId: { type: Schema.Types.ObjectId, ref: 'Vendor', required: true },
+    vendorBillId: { type: Schema.Types.ObjectId, ref: 'VendorBill', required: true },
+    documentNumber: { type: String, required: true, trim: true, maxlength: 32 },
+    amount: money,
+    taxAmount: { ...money, default: '0.00' },
+    taxableAmount: { ...money, default: '0.00' },
+    reason: { type: String, required: true, trim: true, maxlength: 500 },
+    createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'supplier_credit_notes' },
+)
+supplierCreditNoteSchema.index({ organizationId: 1, documentNumber: 1 }, { unique: true })
+supplierCreditNoteSchema.index({ organizationId: 1, vendorId: 1, createdAt: 1 })
+supplierCreditNoteSchema.index({ vendorBillId: 1, createdAt: 1 })
 lpoLineSchema.index({ lpoId: 1, sortOrder: 1 })
 
 const vendorBillSchema = new Schema(
@@ -259,10 +321,16 @@ const expenseSchema = new Schema(
     amountContainsVat: { type: Boolean, default: false },
     addToVehiclePnL: { type: Boolean, default: false },
     emirate: { type: String, trim: true, maxlength: 64 },
+    taxCode: { type: String, trim: true, uppercase: true, maxlength: 32 },
+    taxTreatment: { type: String, trim: true, uppercase: true, maxlength: 32 },
     amount: money,
+    taxableAmount: { ...money, default: '0.00' },
     taxRatePercent: { ...money, default: '0.00' },
     taxAmount: money,
     totalAmount: money,
+    paidAmount: { ...money, default: '0.00' },
+    outstandingAmount: { ...money, default: '0.00' },
+    postedAsPaid: { type: Boolean, default: false },
     notes: { type: String, trim: true, maxlength: 2000 },
     attachmentKey: { type: String, trim: true, maxlength: 500 },
     /** Data URL for primary attachment preview on edit/view. */
@@ -276,6 +344,9 @@ const expenseSchema = new Schema(
     approvedAt: { type: Date },
     postedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     postedAt: { type: Date },
+    rejectedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    rejectedAt: { type: Date },
+    rejectionReason: { type: String, trim: true, maxlength: 500 },
     deletedAt: { type: Date, default: null, index: true },
     deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   },
@@ -485,6 +556,9 @@ export const VendorContact = model('VendorContact', vendorContactSchema)
 export const VendorDocument = model('VendorDocument', vendorDocumentSchema)
 export const Lpo = model('Lpo', lpoSchema)
 export const LpoLine = model('LpoLine', lpoLineSchema)
+export const GoodsReceipt = model('GoodsReceipt', goodsReceiptSchema)
+export const GoodsReceiptLine = model('GoodsReceiptLine', goodsReceiptLineSchema)
+export const SupplierCreditNote = model('SupplierCreditNote', supplierCreditNoteSchema)
 export const VendorBill = model('VendorBill', vendorBillSchema)
 export const VendorBillLine = model('VendorBillLine', vendorBillLineSchema)
 export const ExpenseCategory = model('ExpenseCategory', expenseCategorySchema)

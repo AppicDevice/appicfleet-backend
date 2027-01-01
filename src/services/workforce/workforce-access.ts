@@ -1,4 +1,4 @@
-import { EMPLOYMENT_STATUSES } from '../../constants/hr.js'
+import { WORKING_EMPLOYMENT_STATUSES } from '../../constants/hr.js'
 import { ENTITY_STATUSES } from '../../constants/roles.js'
 import { findBranchById } from '../../repositories/branches/branch.repository.js'
 import {
@@ -53,7 +53,7 @@ export async function loadSelfEmployee(ctx: AccessContext, organizationId?: stri
 }
 
 export function assertEmployeeActive(employee: EmployeeRecord) {
-  if (employee.status !== EMPLOYMENT_STATUSES.ACTIVE) {
+  if (!WORKING_EMPLOYMENT_STATUSES.includes(employee.status as never)) {
     throw invalidField('employeeId', 'Employee is not active.')
   }
 }

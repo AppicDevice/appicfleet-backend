@@ -27,6 +27,7 @@ import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES, recordAuditEvent } from '../audit/au
 import {
   assertBranchInOrg,
   assertLegalEntityInOrg,
+  assertPayrollDateOpen,
   loadAccessiblePayrollEmployee,
   requirePayrollOrganization,
 } from './payroll-access.js'
@@ -88,7 +89,7 @@ export async function createSalaryComponent(
     fixedAmount,
     percentage,
     taxable: body.taxable !== false,
-    status: ENTITY_ACTIVE_STATUSES.ACTIVE,
+    status: ENTITY_ACTIVE_STATUSES.PENDING_APPROVAL,
     effectiveFrom: new Date(String(body.effectiveFrom)),
     effectiveTo: body.effectiveTo ? new Date(String(body.effectiveTo)) : undefined,
     description: body.description ? String(body.description).trim() : undefined,
@@ -143,7 +144,13 @@ export async function updateSalaryComponentService(
   if (body.name !== undefined) patch.name = String(body.name).trim()
   if (body.nameAr !== undefined) patch.nameAr = String(body.nameAr).trim()
   if (body.description !== undefined) patch.description = String(body.description).trim()
-  if (body.status !== undefined) patch.status = String(body.status).toUpperCase()
+  if (body.status !== undefined) {
+    const nextStatus = String(body.status).toUpperCase()
+    if (nextStatus === ENTITY_ACTIVE_STATUSES.ACTIVE && existing.status !== ENTITY_ACTIVE_STATUSES.ACTIVE) {
+      throw conflict('Approve the salary component before activating it.')
+    }
+    patch.status = nextStatus
+  }
   if (body.taxable !== undefined) patch.taxable = Boolean(body.taxable)
   if (body.fixedAmount !== undefined) {
     if (!isMoneyString(String(body.fixedAmount))) throw invalidField('fixedAmount', 'Invalid amount.')
@@ -168,6 +175,36 @@ export async function updateSalaryComponentService(
   return mapSalaryComponent(updated)
 }
 
+export async function approveSalaryComponent(
+  ctx: AccessContext,
+  id: string,
+  meta: RequestMeta,
+) {
+  assertPermission(ctx, PERMISSIONS.PAYROLL_APPROVE)
+  const existing = await findSalaryComponentById(id)
+  if (!existing) throw notFound('Salary component was not found.')
+  await requirePayrollOrganization(ctx, existing.organizationId)
+  if (existing.status === ENTITY_ACTIVE_STATUSES.ACTIVE) return mapSalaryComponent(existing)
+  if (existing.status !== ENTITY_ACTIVE_STATUSES.PENDING_APPROVAL) {
+    throw conflict('Only a pending salary component can be approved.')
+  }
+  const updated = await updateSalaryComponent(id, {
+    status: ENTITY_ACTIVE_STATUSES.ACTIVE,
+    updatedBy: ctx.userId,
+  })
+  if (!updated) throw notFound('Salary component was not found.')
+  await recordAuditEvent({
+    action: AUDIT_ACTIONS.PAYROLL_COMPENSATION_CHANGED,
+    entityType: AUDIT_ENTITY_TYPES.SALARY_COMPONENT,
+    entityId: id,
+    actorUserId: ctx.userId,
+    organizationId: existing.organizationId,
+    metadata: { status: ENTITY_ACTIVE_STATUSES.ACTIVE },
+    meta,
+  })
+  return mapSalaryComponent(updated)
+}
+
 export async function createCompensationStructure(
   ctx: AccessContext,
   body: Record<string, unknown>,
@@ -182,6 +219,9 @@ export async function createCompensationStructure(
     const component = await findSalaryComponentById(String(line.salaryComponentId))
     if (!component || component.organizationId !== organizationId) {
       throw invalidField('lines', 'Salary component was not found in this organization.')
+    }
+    if (component.status !== ENTITY_ACTIVE_STATUSES.ACTIVE) {
+      throw invalidField('lines', 'Salary component must be approved before it is used in a structure.')
     }
   }
 
@@ -245,7 +285,6 @@ export async function assignCompensation(
   )
   await assertLegalEntityInOrg(employee.legalEntityId, employee.organizationId)
   await assertBranchInOrg(employee.branchId, employee.organizationId)
-
   if (!body.basicSalary || !isMoneyString(String(body.basicSalary))) {
     throw invalidField('basicSalary', 'A valid basic salary is required.')
   }
@@ -254,6 +293,7 @@ export async function assignCompensation(
   if (Number.isNaN(effectiveFrom.getTime())) {
     throw invalidField('effectiveFrom', 'Invalid effective date.')
   }
+  await assertPayrollDateOpen(employee.organizationId, employee.legalEntityId, effectiveFrom)
 
   let lines: Array<Record<string, unknown>> = []
   let structureId: string | undefined
@@ -265,7 +305,7 @@ export async function assignCompensation(
     structureId = structure.id
     for (const line of structure.lines) {
       const component = await findSalaryComponentById(line.salaryComponentId)
-      if (!component) continue
+      if (!component || component.status !== ENTITY_ACTIVE_STATUSES.ACTIVE) continue
       lines.push({
         salaryComponentId: component.id,
         componentType: component.componentType,
@@ -287,6 +327,9 @@ export async function assignCompensation(
       const component = await findSalaryComponentById(String(line.salaryComponentId))
       if (!component || component.organizationId !== employee.organizationId) {
         throw invalidField('lines', 'Salary component was not found.')
+      }
+      if (component.status !== ENTITY_ACTIVE_STATUSES.ACTIVE) {
+        throw invalidField('lines', 'Salary component must be approved before assignment.')
       }
       lines.push({
         salaryComponentId: component.id,

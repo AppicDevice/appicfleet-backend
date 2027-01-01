@@ -109,6 +109,10 @@ function toFine(doc: Lean) {
     evidenceKey: doc.evidenceKey ? String(doc.evidenceKey) : undefined,
     recoveryId: doc.recoveryId ? sid(doc.recoveryId) : undefined,
     recoveryAmount: doc.recoveryAmount ? String(doc.recoveryAmount) : undefined,
+    contractChargeId: doc.contractChargeId ? sid(doc.contractChargeId) : undefined,
+    invoiceId: doc.invoiceId ? sid(doc.invoiceId) : undefined,
+    collectedAmount: doc.collectedAmount ? String(doc.collectedAmount) : undefined,
+    outstandingAmount: doc.outstandingAmount ? String(doc.outstandingAmount) : undefined,
     createdBy: sid(doc.createdBy),
     approvedAt: doc.approvedAt as Date | undefined,
     createdAt: doc.createdAt as Date,
@@ -251,6 +255,10 @@ function toToll(doc: Lean) {
     importBatchId: doc.importBatchId ? sid(doc.importBatchId) : undefined,
     recoveryId: doc.recoveryId ? sid(doc.recoveryId) : undefined,
     recoveryAmount: doc.recoveryAmount ? String(doc.recoveryAmount) : undefined,
+    contractChargeId: doc.contractChargeId ? sid(doc.contractChargeId) : undefined,
+    invoiceId: doc.invoiceId ? sid(doc.invoiceId) : undefined,
+    collectedAmount: doc.collectedAmount ? String(doc.collectedAmount) : undefined,
+    outstandingAmount: doc.outstandingAmount ? String(doc.outstandingAmount) : undefined,
     createdBy: sid(doc.createdBy),
     approvedAt: doc.approvedAt as Date | undefined,
     createdAt: doc.createdAt as Date,
@@ -387,6 +395,18 @@ export async function findRecoveryBySource(organizationId: string, sourceKind: s
   const id = toObjectId(sourceId)
   if (!orgId || !id) return null
   return ChargeRecovery.findOne({ organizationId: orgId, sourceKind, sourceId: id }).lean()
+}
+
+export async function findRecoveryByChargeId(contractChargeId: string) {
+  const id = toObjectId(contractChargeId)
+  if (!id) return null
+  return ChargeRecovery.findOne({ contractChargeId: id }).lean()
+}
+
+export async function updateRecovery(id: string, patch: Record<string, unknown>) {
+  const objectId = toObjectId(id)
+  if (!objectId) return null
+  return ChargeRecovery.findByIdAndUpdate(objectId, { $set: patch }, { returnDocument: 'after' }).lean()
 }
 
 export async function findRecoveryById(id: string) {

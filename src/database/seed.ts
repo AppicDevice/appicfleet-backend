@@ -63,6 +63,8 @@ import { User } from '../models/user.model.js'
 import { VehicleAssignment } from '../models/vehicle-assignment.model.js'
 import { VehicleRateCard } from '../models/vehicle-rate-card.model.js'
 import { Vehicle } from '../models/vehicle.model.js'
+import { Expense } from '../models/procurement.model.js'
+import { ensureDefaultExpenseCategories } from '../repositories/procurement/procurement.repository.js'
 import {
   CreditNote,
   DebitNote,
@@ -75,6 +77,12 @@ import {
 } from '../models/finance.model.js'
 import { normalizeEmail, normalizePhone } from '../services/customers/customer-rules.js'
 import { evaluateCompliance } from '../services/vehicles/compliance.js'
+import { BankAccount } from '../models/banking.model.js'
+import { ACCOUNT_STATUSES, ACCOUNT_TYPES } from '../constants/accounting.js'
+import { BANK_ACCOUNT_STATUSES } from '../constants/banking.js'
+import { findAccountByCode, insertAccount } from '../repositories/accounting/accounting.repository.js'
+import { ensureDefaultChartAccounts } from '../services/accounting/chart-seed.service.js'
+import { normalBalanceForType } from '../services/accounting/accounting-rules.js'
 
 /**
  * Development seed. Idempotent: every record is looked up first and created only when missing;
@@ -237,6 +245,9 @@ type SeedVehicle = {
   fuelType: VehicleFuelType
   seatingCapacity: number
   mileageKm: number
+  fuelPercent?: number
+  vin?: string
+  purchasedOn?: Date
   ownershipType: OwnershipType
   ownership?: IVehicleOwnership
   status: VehicleStatus
@@ -449,6 +460,69 @@ async function seedDemoVehicles(
       inspectionExpiresOn: utcDateFromToday(90),
     },
   })
+
+  const qaVeh001 = await ensureVehicle(organizationId, legalEntityId, createdBy, {
+    plateNumber: 'QA-VEH-001',
+    branchId: branchA1,
+    make: 'Toyota',
+    model: 'Corolla',
+    year: 2024,
+    vin: 'QAVIN000000000001',
+    category: VEHICLE_CATEGORIES.SEDAN,
+    transmission: VEHICLE_TRANSMISSIONS.AUTOMATIC,
+    fuelType: VEHICLE_FUEL_TYPES.PETROL,
+    seatingCapacity: 5,
+    mileageKm: 4000,
+    fuelPercent: 80,
+    purchasedOn: utcDateFromToday(-40),
+    ownershipType: OWNERSHIP_TYPES.COMPANY,
+    ownership: {
+      purchasePrice: '45000.00',
+      purchaseDate: utcDateFromToday(-40),
+      supplierName: 'QA Vehicle Supplier',
+      depreciationMethod: 'STRAIGHT_LINE',
+      usefulLifeMonths: 60,
+      residualValue: '5000.00',
+    },
+    status: VEHICLE_STATUSES.AVAILABLE,
+    compliance: {
+      registrationExpiresOn: utcDateFromToday(300),
+      insuranceExpiresOn: utcDateFromToday(240),
+      inspectionExpiresOn: utcDateFromToday(180),
+    },
+  })
+  const qaVeh002 = await ensureVehicle(organizationId, legalEntityId, createdBy, {
+    plateNumber: 'QA-VEH-002',
+    branchId: branchA1,
+    make: 'Toyota',
+    model: 'Yaris',
+    year: 2024,
+    vin: 'QAVIN000000000002',
+    category: VEHICLE_CATEGORIES.SEDAN,
+    transmission: VEHICLE_TRANSMISSIONS.AUTOMATIC,
+    fuelType: VEHICLE_FUEL_TYPES.PETROL,
+    seatingCapacity: 5,
+    mileageKm: 12000,
+    fuelPercent: 70,
+    purchasedOn: utcDateFromToday(-20),
+    ownershipType: OWNERSHIP_TYPES.COMPANY,
+    ownership: {
+      purchasePrice: '38000.00',
+      purchaseDate: utcDateFromToday(-20),
+      supplierName: 'QA Vehicle Supplier',
+      depreciationMethod: 'STRAIGHT_LINE',
+      usefulLifeMonths: 60,
+      residualValue: '4000.00',
+    },
+    status: VEHICLE_STATUSES.AVAILABLE,
+    compliance: {
+      registrationExpiresOn: utcDateFromToday(280),
+      insuranceExpiresOn: utcDateFromToday(220),
+      inspectionExpiresOn: utcDateFromToday(160),
+    },
+  })
+  await ensureDailyRate(organizationId, qaVeh001, createdBy, '150.00')
+  await ensureDailyRate(organizationId, qaVeh002, createdBy, '140.00')
 }
 
 const DEMO_CUSTOMER_PHONE = '+000 555 0100'
@@ -1187,6 +1261,302 @@ async function seedDemoFinance(organizationId: Id, branchId: Id): Promise<void> 
       createdBy: admin._id,
     })
   }
+
+  await seedQaInvoices(organizationId, branchId, admin._id, individual, contract)
+}
+
+async function seedQaInvoices(
+  organizationId: Id,
+  branchId: Id,
+  adminId: Id,
+  individual: { _id: Id; legalEntityId: Id; displayName: string },
+  contract: { _id: Id; contractNumber?: string },
+): Promise<void> {
+  const due = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)
+  const overdue = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
+  const rows: Array<{
+    documentNumber: string
+    status: 'DRAFT' | 'APPROVED' | 'POSTED'
+    kind: string
+    description: string
+    unitPrice: string
+    totalAmount: string
+    taxAmount: string
+    dueDate: Date
+    notes: string
+  }> = [
+    { documentNumber: 'INV-QA-DRAFT', status: 'DRAFT', kind: 'RENTAL', description: 'QA rental draft', unitPrice: '200.00', totalAmount: '210.00', taxAmount: '10.00', dueDate: due, notes: 'QA draft for approve and issue' },
+    { documentNumber: 'INV-QA-FULL', status: 'POSTED', kind: 'RENTAL', description: 'QA full payment', unitPrice: '1000.00', totalAmount: '1050.00', taxAmount: '50.00', dueDate: due, notes: 'QA full payment' },
+    { documentNumber: 'INV-QA-PART', status: 'POSTED', kind: 'EXTENSION', description: 'QA partial payment', unitPrice: '1000.00', totalAmount: '1050.00', taxAmount: '50.00', dueDate: due, notes: 'QA partial payment' },
+    { documentNumber: 'INV-QA-MULTI-A', status: 'POSTED', kind: 'SERVICE', description: 'QA multi invoice A', unitPrice: '500.00', totalAmount: '525.00', taxAmount: '25.00', dueDate: due, notes: 'QA multi-invoice A' },
+    { documentNumber: 'INV-QA-MULTI-B', status: 'POSTED', kind: 'SERVICE', description: 'QA multi invoice B', unitPrice: '500.00', totalAmount: '525.00', taxAmount: '25.00', dueDate: due, notes: 'QA multi-invoice B' },
+    { documentNumber: 'INV-QA-OVER', status: 'POSTED', kind: 'OTHER', description: 'QA overpayment', unitPrice: '200.00', totalAmount: '210.00', taxAmount: '10.00', dueDate: due, notes: 'QA overpayment' },
+    { documentNumber: 'INV-QA-REFUND', status: 'POSTED', kind: 'RENTAL', description: 'QA refund', unitPrice: '200.00', totalAmount: '210.00', taxAmount: '10.00', dueDate: due, notes: 'QA refund' },
+    { documentNumber: 'INV-QA-CN', status: 'POSTED', kind: 'DAMAGE', description: 'QA credit note', unitPrice: '1000.00', totalAmount: '1050.00', taxAmount: '50.00', dueDate: due, notes: 'QA credit note' },
+    { documentNumber: 'INV-QA-DN', status: 'POSTED', kind: 'FINE', description: 'QA debit note', unitPrice: '1000.00', totalAmount: '1050.00', taxAmount: '50.00', dueDate: due, notes: 'QA debit note' },
+    { documentNumber: 'INV-QA-CANCEL', status: 'POSTED', kind: 'OTHER', description: 'QA cancellation', unitPrice: '200.00', totalAmount: '210.00', taxAmount: '10.00', dueDate: due, notes: 'QA cancellation' },
+    { documentNumber: 'INV-QA-DUP', status: 'POSTED', kind: 'RENTAL', description: 'QA duplicate payment', unitPrice: '200.00', totalAmount: '210.00', taxAmount: '10.00', dueDate: due, notes: 'QA duplicate payment' },
+    { documentNumber: 'INV-QA-SEARCH', status: 'POSTED', kind: 'RENTAL', description: 'QA search and detail', unitPrice: '200.00', totalAmount: '210.00', taxAmount: '10.00', dueDate: overdue, notes: 'QA search and detail' },
+  ]
+  for (const row of rows) {
+    if (await Invoice.exists({ organizationId, documentNumber: row.documentNumber })) continue
+    const subtotal = row.unitPrice
+    const invoice = await Invoice.create({
+      organizationId,
+      legalEntityId: individual.legalEntityId,
+      branchId,
+      documentNumber: row.documentNumber,
+      customerId: individual._id,
+      customerDisplayName: individual.displayName,
+      contractId: contract._id,
+      contractNumber: contract.contractNumber,
+      currency: 'AED',
+      documentDate: new Date(),
+      dueDate: row.dueDate,
+      status: row.status,
+      kind: row.kind,
+      subtotal,
+      discountTotal: '0.00',
+      taxableAmount: subtotal,
+      taxAmount: row.taxAmount,
+      totalAmount: row.totalAmount,
+      paidAmount: '0.00',
+      creditedAmount: '0.00',
+      outstandingAmount: row.totalAmount,
+      notes: row.notes,
+      createdBy: adminId,
+      postedBy: row.status === 'POSTED' ? adminId : undefined,
+      postedAt: row.status === 'POSTED' ? new Date() : undefined,
+    })
+    await InvoiceLine.create({
+      invoiceId: invoice._id,
+      organizationId,
+      description: row.description,
+      quantity: 1,
+      unitPrice: row.unitPrice,
+      discountAmount: '0.00',
+      taxRatePercent: '5.00',
+      taxCode: 'STANDARD',
+      lineSubtotal: subtotal,
+      taxableAmount: subtotal,
+      taxAmount: row.taxAmount,
+      lineTotal: row.totalAmount,
+      sourceType: 'MANUAL',
+      sortOrder: 0,
+    })
+  }
+}
+
+async function seedDemoExpenses(organizationId: Id, legalEntityId: Id, branchId: Id): Promise<void> {
+  const admin = env.seedAdminEmail
+    ? await User.findOne({ email: env.seedAdminEmail }).select('_id').lean()
+    : null
+  if (!admin) return
+  await ensureDefaultExpenseCategories(String(organizationId))
+  const vehicle = await Vehicle.findOne({ organizationId, plateNumber: 'DEV-A1-001' }).select('_id plateNumber ownershipType').lean()
+  const expenseDate = new Date('2026-12-15T00:00:00.000Z')
+  const rows = [
+    {
+      receiptNumber: 'QA-EXP-01',
+      categoryCode: 'OFFICE',
+      categoryName: 'Office rent',
+      description: 'QA-01 paid cash expense',
+      amount: '100.00',
+      taxableAmount: '100.00',
+      taxCode: 'STANDARD',
+      taxRatePercent: '5.00',
+      taxAmount: '5.00',
+      totalAmount: '105.00',
+      paymentType: 'CASH',
+      paymentStatus: 'PAID',
+      status: 'DRAFT',
+    },
+    {
+      receiptNumber: 'QA-EXP-02',
+      categoryCode: 'UTILITIES',
+      categoryName: 'Utilities',
+      description: 'QA-02 paid bank expense',
+      amount: '200.00',
+      taxableAmount: '200.00',
+      taxCode: 'STANDARD',
+      taxRatePercent: '5.00',
+      taxAmount: '10.00',
+      totalAmount: '210.00',
+      paymentType: 'BANK_TRANSFER',
+      paymentStatus: 'PAID',
+      status: 'DRAFT',
+    },
+    {
+      receiptNumber: 'QA-EXP-03',
+      categoryCode: 'ADMIN',
+      categoryName: 'Administrative expenses',
+      description: 'QA-03 unpaid supplier expense',
+      vendorName: 'QA Supplier LLC',
+      amount: '100.00',
+      taxableAmount: '100.00',
+      taxCode: 'STANDARD',
+      taxRatePercent: '5.00',
+      taxAmount: '5.00',
+      totalAmount: '105.00',
+      paymentType: 'BANK_TRANSFER',
+      paymentStatus: 'UNPAID',
+      status: 'DRAFT',
+    },
+    {
+      receiptNumber: 'QA-EXP-04',
+      categoryCode: 'MARKETING',
+      categoryName: 'Marketing',
+      description: 'QA-04 VAT-applicable expense AED 100 + 5',
+      amount: '100.00',
+      taxableAmount: '100.00',
+      taxCode: 'STANDARD',
+      taxRatePercent: '5.00',
+      taxAmount: '5.00',
+      totalAmount: '105.00',
+      paymentType: 'CASH',
+      paymentStatus: 'UNPAID',
+      status: 'DRAFT',
+    },
+    {
+      receiptNumber: 'QA-EXP-05',
+      categoryCode: 'INSURANCE',
+      categoryName: 'Insurance',
+      description: 'QA-05 VAT-exempt expense',
+      amount: '100.00',
+      taxableAmount: '100.00',
+      taxCode: 'EXEMPT',
+      taxRatePercent: '0.00',
+      taxAmount: '0.00',
+      totalAmount: '100.00',
+      paymentType: 'BANK_TRANSFER',
+      paymentStatus: 'UNPAID',
+      status: 'DRAFT',
+      vehicleId: vehicle?._id,
+      vehiclePlate: vehicle?.plateNumber,
+      vehicleOwnershipType: vehicle?.ownershipType,
+    },
+    {
+      receiptNumber: 'QA-EXP-06',
+      categoryCode: 'MAINTENANCE',
+      categoryName: 'Vehicle servicing',
+      description: 'QA-06 vehicle maintenance expense',
+      amount: '100.00',
+      taxableAmount: '100.00',
+      taxCode: 'STANDARD',
+      taxRatePercent: '5.00',
+      taxAmount: '5.00',
+      totalAmount: '105.00',
+      paymentType: 'CASH',
+      paymentStatus: 'UNPAID',
+      status: 'DRAFT',
+      vehicleId: vehicle?._id,
+      vehiclePlate: vehicle?.plateNumber,
+      vehicleOwnershipType: vehicle?.ownershipType,
+      addToVehiclePnL: true,
+    },
+    {
+      receiptNumber: 'QA-EXP-07',
+      categoryCode: 'OTHER',
+      categoryName: 'Other',
+      description: 'QA-07 rejected expense',
+      amount: '50.00',
+      taxableAmount: '50.00',
+      taxCode: 'STANDARD',
+      taxRatePercent: '5.00',
+      taxAmount: '2.50',
+      totalAmount: '52.50',
+      paymentType: 'CASH',
+      paymentStatus: 'UNPAID',
+      status: 'REJECTED',
+      rejectionReason: 'Missing supporting receipt',
+      rejectedBy: admin._id,
+      rejectedAt: expenseDate,
+    },
+    {
+      receiptNumber: 'QA-EXP-08',
+      categoryCode: 'TECHNOLOGY',
+      categoryName: 'Software subscriptions',
+      description: 'QA-08 partially paid expense — post unpaid, then pay part of 105.00',
+      amount: '100.00',
+      taxableAmount: '100.00',
+      taxCode: 'STANDARD',
+      taxRatePercent: '5.00',
+      taxAmount: '5.00',
+      totalAmount: '105.00',
+      paymentType: 'BANK_TRANSFER',
+      paymentStatus: 'UNPAID',
+      status: 'DRAFT',
+    },
+  ] as const
+
+  for (const [index, row] of rows.entries()) {
+    const existing = await Expense.findOne({ organizationId, receiptNumber: row.receiptNumber, deletedAt: null })
+      .select('_id')
+      .lean()
+    if (existing) continue
+    await Expense.create({
+      organizationId,
+      legalEntityId,
+      branchId,
+      documentNumber: `EXP-QA-${String(index + 1).padStart(3, '0')}`,
+      currency: 'AED',
+      expenseDate,
+      addVat: row.taxAmount !== '0.00',
+      amountContainsVat: false,
+      paidAmount: '0.00',
+      outstandingAmount: row.totalAmount,
+      postedAsPaid: false,
+      createdBy: admin._id,
+      deletedAt: null,
+      ...row,
+    })
+  }
+}
+
+async function seedDemoBanking(organizationId: Id, legalEntityId: Id, branchId: Id): Promise<void> {
+  const admin = env.seedAdminEmail
+    ? await User.findOne({ email: env.seedAdminEmail }).select('_id').lean()
+    : null
+  if (!admin) return
+  const orgId = String(organizationId)
+  const leId = String(legalEntityId)
+  await ensureDefaultChartAccounts(orgId, leId, String(admin._id))
+  const parent = await findAccountByCode(orgId, '1050')
+  let gl = await findAccountByCode(orgId, '1111')
+  if (!gl && parent) {
+    gl = await insertAccount({
+      organizationId: orgId,
+      legalEntityId: leId,
+      code: '1111',
+      name: 'QA Transfer Bank',
+      accountType: ACCOUNT_TYPES.ASSET,
+      normalBalance: normalBalanceForType(ACCOUNT_TYPES.ASSET),
+      parentAccountId: parent.id,
+      isSystem: false,
+      isPostable: true,
+      status: ACCOUNT_STATUSES.ACTIVE,
+      isActive: true,
+      allowOpeningBalance: true,
+      createdBy: String(admin._id),
+    })
+  }
+  if (!gl) return
+  if (await BankAccount.exists({ organizationId, accountNumber: 'QA-BANK-XFER' })) return
+  await BankAccount.create({
+    organizationId,
+    legalEntityId,
+    branchId,
+    name: 'QA Transfer Account',
+    accountNumber: 'QA-BANK-XFER',
+    bankName: 'QA Bank',
+    currency: 'AED',
+    glAccountId: gl.id,
+    iban: 'AE00000000000000QA1111',
+    openingBalance: '0.00',
+    status: BANK_ACCOUNT_STATUSES.ACTIVE,
+    notes: 'Counterpart account for internal transfer tests. Create the dummy operating account separately.',
+    createdBy: admin._id,
+  })
 }
 
 async function main(): Promise<void> {
@@ -1228,6 +1598,8 @@ async function main(): Promise<void> {
   await seedDemoFinance(orgA, branchA1)
   const { seedAccountingDemoData } = await import('./accounting-demo.seed.js')
   await seedAccountingDemoData()
+  await seedDemoExpenses(orgA, leA, branchA1)
+  await seedDemoBanking(orgA, leA, branchA1)
 
   const orgB = await ensureOrganization('ORG-B', 'Organization B')
   const leB = await ensureLegalEntity(orgB, 'Organization B Trading Ltd', 'Org B Trading')

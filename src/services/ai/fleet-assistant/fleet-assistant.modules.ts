@@ -59,6 +59,9 @@ import { listFineDirectory } from '../../charges/fine.service.js'
 import { getDashboardOverview } from '../../reporting/dashboard.service.js'
 import { fleetAssistantModuleGuide } from './fleet-assistant.knowledge.js'
 import { fleetAssistantDropdownOptions, fleetAssistantModuleSchema } from './fleet-assistant.catalog.js'
+import { assistantInstant, formatAssistantInstant } from './fleet-assistant.time.js'
+import { FLEET_DEFAULT_TIMEZONE } from '../../../constants/vehicles.js'
+import { resolveBranchTimezone } from '../../contracts/contract-timezone.js'
 
 const LIST_LIMIT = 50
 
@@ -302,17 +305,22 @@ export async function runModuleRead(
       }
     }
     case 'search_vehicle_availability': {
+      const branchId = textArg(args, 'branchId')
+      const timeZone = branchId ? await resolveBranchTimezone(branchId) : FLEET_DEFAULT_TIMEZONE
+      const startsAt = assistantInstant(textArg(args, 'startsAt'), timeZone)
+      const endsAt = assistantInstant(textArg(args, 'endsAt'), timeZone)
       const parsed = availabilityQuerySchema.parse({
         organizationId,
-        startsAt: textArg(args, 'startsAt'),
-        endsAt: textArg(args, 'endsAt'),
-        branchId: textArg(args, 'branchId'),
+        startsAt,
+        endsAt,
+        branchId,
         category: textArg(args, 'category'),
       })
       const result = await searchAvailability(ctx, parsed)
       return {
-        startsAt: result.startsAt,
-        endsAt: result.endsAt,
+        startsAt: formatAssistantInstant(parsed.startsAt, timeZone),
+        endsAt: formatAssistantInstant(parsed.endsAt, timeZone),
+        timezone: timeZone,
         total: result.items.length,
         items: result.items.slice(0, LIST_LIMIT),
       }

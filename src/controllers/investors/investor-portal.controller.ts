@@ -18,6 +18,11 @@ import {
   runInvestorReport,
   updateInvestorPortalProfile,
 } from '../../services/investors/investor-portal.service.js'
+import {
+  getPortalInvestorSettlement,
+  getPortalInvestorStatement,
+  listPortalInvestorSettlements,
+} from '../../services/investors/investor-agreement.service.js'
 import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
 
@@ -127,4 +132,29 @@ export const updateProfileHandler = asyncHandler(async (req, res) => {
 
 export const filterOptionsHandler = asyncHandler(async (req, res) => {
   sendSuccess(res, 'Investor filter options loaded.', getInvestorFilterOptions(requireInvestor(req)))
+})
+
+export const portalStatementHandler = asyncHandler(async (req, res) => {
+  sendSuccess(
+    res,
+    'Investor statement loaded.',
+    await getPortalInvestorStatement(requireAccess(req), requireInvestor(req)),
+  )
+})
+
+export const portalSettlementsHandler = asyncHandler(async (req, res) => {
+  sendSuccess(
+    res,
+    'Investor settlements loaded.',
+    await listPortalInvestorSettlements(requireAccess(req), requireInvestor(req)),
+  )
+})
+
+export const portalSettlementHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, { id: string }>>(req)
+  sendSuccess(
+    res,
+    'Investor settlement loaded.',
+    await getPortalInvestorSettlement(requireAccess(req), requireInvestor(req), params.id),
+  )
 })

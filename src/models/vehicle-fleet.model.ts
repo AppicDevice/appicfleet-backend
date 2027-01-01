@@ -142,7 +142,28 @@ const vehiclePriceRuleSchema = new Schema(
 )
 vehiclePriceRuleSchema.index({ organizationId: 1, status: 1, createdAt: -1 })
 
+const vehicleMileageHistorySchema = new Schema(
+  {
+    organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
+    vehicleId: { type: Schema.Types.ObjectId, ref: 'Vehicle', required: true, index: true },
+    mileageKm: { type: Number, required: true, min: 0 },
+    fuelPercent: { type: Number, min: 0, max: 100 },
+    source: {
+      type: String,
+      required: true,
+      enum: ['CREATE', 'HANDOVER', 'RETURN', 'REPLACEMENT', 'INSPECTION', 'CORRECTION', 'MASTER'],
+    },
+    contractId: { type: Schema.Types.ObjectId, ref: 'Contract' },
+    occurredAt: { type: Date, required: true },
+    reason: { type: String, trim: true, maxlength: 500, default: '' },
+    createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false }, collection: 'vehicle_mileage_history' },
+)
+vehicleMileageHistorySchema.index({ organizationId: 1, vehicleId: 1, occurredAt: -1 })
+
 export const VehiclePlateHistory = model('VehiclePlateHistory', plateHistorySchema)
+export const VehicleMileageHistory = model('VehicleMileageHistory', vehicleMileageHistorySchema)
 export const VehicleInspection = model('VehicleInspection', vehicleInspectionSchema)
 export const VehicleTransfer = model('VehicleTransfer', vehicleTransferSchema)
 export const VehicleFuelLog = model('VehicleFuelLog', vehicleFuelLogSchema)

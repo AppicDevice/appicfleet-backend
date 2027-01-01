@@ -3,6 +3,7 @@ import { sendSuccess } from '../../helpers/response.js'
 import { requireAccess } from '../../middlewares/auth.middleware.js'
 import { getValidated } from '../../middlewares/validation.middleware.js'
 import {
+  activateFinancingAgreement,
   createFinancingAgreement,
   createFinancingInvestor,
   getFinancingAgreement,
@@ -10,6 +11,7 @@ import {
   listFinancingInvestors,
   previewFinancingPayment,
   recordFinancingPayment,
+  settleInvestorInterest,
 } from '../../services/accounting/financing.service.js'
 import type { ValidatedRequest } from '../../types/http.js'
 import { asyncHandler } from '../../utils/asyncHandler.js'
@@ -18,7 +20,9 @@ import type {
   CreateAgreementBody,
   CreateInvestorBody,
   ListFinancingQuery,
+  PreviewPaymentQuery,
   RecordPaymentBody,
+  SettleInvestorBody,
 } from '../../validations/accounting-financing.validation.js'
 
 export const listAgreementsHandler = asyncHandler(async (req, res) => {
@@ -39,6 +43,15 @@ export const getAgreementHandler = asyncHandler(async (req, res) => {
   )
 })
 
+export const activateAgreementHandler = asyncHandler(async (req, res) => {
+  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
+  sendSuccess(
+    res,
+    'Finance agreement activated.',
+    await activateFinancingAgreement(requireAccess(req), params.id, getRequestMeta(req)),
+  )
+})
+
 export const createAgreementHandler = asyncHandler(async (req, res) => {
   const { body } = getValidated<ValidatedRequest<CreateAgreementBody>>(req)
   sendSuccess(
@@ -50,12 +63,16 @@ export const createAgreementHandler = asyncHandler(async (req, res) => {
 })
 
 export const previewPaymentHandler = asyncHandler(async (req, res) => {
-  const { params } = getValidated<ValidatedRequest<unknown, unknown, CustomerIdParams>>(req)
-  const paymentAmount = typeof req.query.paymentAmount === 'string' ? req.query.paymentAmount : '0.00'
+  const { params, query } = getValidated<
+    ValidatedRequest<unknown, PreviewPaymentQuery, CustomerIdParams>
+  >(req)
   sendSuccess(
     res,
     'Payment preview calculated.',
-    await previewFinancingPayment(requireAccess(req), params.id, paymentAmount),
+    await previewFinancingPayment(requireAccess(req), params.id, query.paymentAmount, {
+      paymentDate: query.paymentDate,
+      kind: query.kind,
+    }),
   )
 })
 
@@ -76,6 +93,17 @@ export const listInvestorsHandler = asyncHandler(async (req, res) => {
     res,
     'Investor interests loaded.',
     await listFinancingInvestors(requireAccess(req), query as Record<string, unknown>),
+  )
+})
+
+export const settleInvestorHandler = asyncHandler(async (req, res) => {
+  const { params, body } = getValidated<
+    ValidatedRequest<SettleInvestorBody, unknown, CustomerIdParams>
+  >(req)
+  sendSuccess(
+    res,
+    'Investor settlement posted.',
+    await settleInvestorInterest(requireAccess(req), params.id, body, getRequestMeta(req)),
   )
 })
 

@@ -5,6 +5,7 @@ import { getValidated } from '../../middlewares/validation.middleware.js'
 import {
   createAccrualSchedule,
   getAccrualSchedule,
+  getRevenueConcepts,
   listAccrualSchedules,
   previewAccrualRecognition,
   recognizeAccrual,
@@ -16,7 +17,13 @@ import type {
   CreateAccrualBody,
   ListAccrualsQuery,
   RecognizeAccrualBody,
+  RevenueConceptsQuery,
 } from '../../validations/accounting-accrual.validation.js'
+
+export const revenueConceptsHandler = asyncHandler(async (req, res) => {
+  const { query } = getValidated<ValidatedRequest<unknown, RevenueConceptsQuery>>(req)
+  sendSuccess(res, 'Revenue concepts loaded.', await getRevenueConcepts(requireAccess(req), query))
+})
 
 export const listAccrualsHandler = asyncHandler(async (req, res) => {
   const { query } = getValidated<ValidatedRequest<unknown, ListAccrualsQuery>>(req)
