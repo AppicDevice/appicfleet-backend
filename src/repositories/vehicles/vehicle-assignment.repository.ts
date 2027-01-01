@@ -1,4 +1,4 @@
-import type { FilterQuery } from 'mongoose'
+import type { ClientSession, FilterQuery } from 'mongoose'
 import { ASSIGNMENT_STATUSES, TURNAROUND_BUFFER_MS, type AssignmentStatus } from '../../constants/vehicles.js'
 import { rethrowDatabaseError } from '../../exceptions/mongooseError.js'
 import type { IVehicleAssignment } from '../../interfaces/vehicle.interface.js'
@@ -351,6 +351,7 @@ export async function updateAssignmentCustody(input: {
     approvedBy?: string
     status?: AssignmentStatus
   }
+  session?: ClientSession | null
 }): Promise<VehicleAssignmentRecord | null> {
   const id = toObjectId(input.assignmentId)
   const organizationId = toObjectId(input.organizationId)
@@ -358,7 +359,7 @@ export async function updateAssignmentCustody(input: {
   const patch = Object.fromEntries(
     Object.entries(input.patch).filter(([, value]) => value !== undefined),
   ) as typeof input.patch
-  const doc = await VehicleAssignment.findOneAndUpdate(
+  const query = VehicleAssignment.findOneAndUpdate(
     { _id: id, organizationId },
     {
       $set: {
@@ -366,8 +367,9 @@ export async function updateAssignmentCustody(input: {
         ...(patch.approvedBy ? { approvedBy: toObjectId(patch.approvedBy) } : {}),
       },
     },
-    { new: true },
-  ).lean()
+    { new: true, ...(input.session ? { session: input.session } : {}) },
+  )
+  const doc = await query.lean()
   return doc ? toRecord(doc) : null
 }
 

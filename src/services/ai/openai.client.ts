@@ -62,8 +62,15 @@ export async function createChatCompletion(input: {
 
   const payload = (await response.json().catch(() => ({}))) as OpenAiChatCompletionResponse
   if (!response.ok) {
-    const message = payload.error?.message || `OpenAI request failed (${response.status})`
-    throw new AppError(message, 502, ERROR_CODES.CONFLICT)
+    const providerStatus = response.status
+    const unavailable = providerStatus === 503 || providerStatus === 429 || providerStatus >= 500
+    throw new AppError(
+      unavailable
+        ? 'The AI provider is temporarily unavailable. Retry the last message.'
+        : payload.error?.message || `OpenAI request failed (${providerStatus})`,
+      unavailable ? 503 : 502,
+      unavailable ? ERROR_CODES.INTERNAL_ERROR : ERROR_CODES.CONFLICT,
+    )
   }
 
   const content = payload.choices?.[0]?.message?.content?.trim()

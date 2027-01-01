@@ -24,8 +24,10 @@ import {
   previewAssistantPricing,
   sanitizeCustomerPhone,
   sanitizeModelTrustFlags,
+  serializeAssistantDraft,
   toContractType,
 } from '../../src/services/ai/contract-assistant/contract-assistant.mapping.js'
+import { reclockWallTime } from '../../src/services/vehicles/fleet-timezone.js'
 import type { ContractAssistantDraft } from '../../src/services/ai/contract-assistant/contract-assistant.types.js'
 
 const start = '2026-01-01T10:00:00.000Z'
@@ -376,5 +378,39 @@ describe('AI contract assistant mapping', () => {
 
   it('treats a fully confirmed draft as complete', () => {
     assert.deepEqual(missingFieldsOf(completeDraft()), [])
+  })
+
+  it('keeps customer and vehicle identifiers on their own records', () => {
+    const mapped = serializeAssistantDraft({
+      customerId: '64b0f0f0f0f0f0f0f0f0f0f0',
+      customerName: 'Ahmed Ali',
+      vehicleId: '64b0f0f0f0f0f0f0f0f0f0f0',
+      vehiclePlate: 'CUS-1001',
+      vehicleName: 'CUS-1001',
+      vehicleYear: 2024 as unknown as string,
+    })
+    assert.equal(mapped.customerId, '64b0f0f0f0f0f0f0f0f0f0f0')
+    assert.equal(mapped.vehicleId, undefined)
+    assert.equal(mapped.vehiclePlate, undefined)
+    assert.equal(mapped.vehicleVerified, false)
+    assert.equal(mapped.vehicleYear, undefined)
+  })
+
+  it('serializes a confirmed vehicle draft with plate and year strings', () => {
+    const mapped = serializeAssistantDraft({
+      customerId: '64b0f0f0f0f0f0f0f0f0f0f0',
+      vehicleId: '64b0f0f0f0f0f0f0f0f0f0f1',
+      vehiclePlate: 'QAV 31127',
+      vehicleYear: 2024 as unknown as string,
+      vehicleVerified: true,
+    })
+    assert.equal(mapped.vehicleId, '64b0f0f0f0f0f0f0f0f0f0f1')
+    assert.equal(mapped.vehiclePlate, 'QAV 31127')
+    assert.equal(mapped.vehicleYear, '2024')
+    assert.equal(mapped.vehicleVerified, true)
+  })
+
+  it('does not throw when vehicle confirmation reclocks an invalid instant', () => {
+    assert.equal(reclockWallTime('not-a-date', 'Asia/Dubai', 'Asia/Dubai'), 'not-a-date')
   })
 })

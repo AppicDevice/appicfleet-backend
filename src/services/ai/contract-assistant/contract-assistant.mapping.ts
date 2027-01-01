@@ -82,6 +82,22 @@ export function clearCustomerReferenceFromVehicleFields(draft: ContractAssistant
   return next
 }
 
+/** Keep assistant draft values as strings the API and UI schemas accept. */
+export function serializeAssistantDraft(draft: ContractAssistantDraft): ContractAssistantDraft {
+  const next = { ...draft }
+  if (next.vehicleYear != null) next.vehicleYear = String(next.vehicleYear)
+  if (next.vehicleSeatingCapacity != null) next.vehicleSeatingCapacity = String(next.vehicleSeatingCapacity)
+  if (next.dailyRate != null) next.dailyRate = String(next.dailyRate)
+  if (next.discount != null) next.discount = String(next.discount)
+  if (next.advanceAmount != null) next.advanceAmount = String(next.advanceAmount)
+  if (next.depositAmount != null) next.depositAmount = String(next.depositAmount)
+  if (next.customerId && next.vehicleId && next.customerId === next.vehicleId) {
+    next.vehicleId = undefined
+    next.vehicleVerified = false
+  }
+  return clearCustomerReferenceFromVehicleFields(next)
+}
+
 export function sanitizeCustomerPhone(value: unknown): string | undefined {
   const raw = text(value)
   if (!raw || isCustomerReference(raw)) return undefined

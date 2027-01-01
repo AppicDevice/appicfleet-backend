@@ -1,4 +1,4 @@
-import { Types } from 'mongoose'
+import { Types, type ClientSession } from 'mongoose'
 import { PERMISSIONS } from '../../constants/permissions.js'
 import {
   COMPLIANCE_STATES,
@@ -33,6 +33,7 @@ import { assertBranchAccess, assertPermission } from '../authorization/authoriza
 import { AUDIT_ACTIONS, recordAuditEvent } from '../audit/audit.service.js'
 import { assertAcquisitionMatchesOwnership } from './ownership-links.js'
 import { loadAccessibleVehicle } from './vehicle-access.js'
+import { reconcileVehicleMileageFromCustody } from './vehicle-mileage-sync.service.js'
 
 function oid(value: string) {
   return toObjectId(value)
@@ -162,7 +163,11 @@ export function assertComplianceAllowsHandover(vehicle: VehicleRecord) {
 }
 
 /** D022 — after return, vehicle is not ready until inspection + prep. */
-export async function markReturnedForPreparation(vehicleId: string, organizationId: string) {
+export async function markReturnedForPreparation(
+  vehicleId: string,
+  organizationId: string,
+  session?: ClientSession | null,
+) {
   await Vehicle.updateOne(
     { _id: oid(vehicleId), organizationId: oid(organizationId) },
     {
@@ -172,6 +177,7 @@ export async function markReturnedForPreparation(vehicleId: string, organization
         preparationRequired: true,
       },
     },
+    session ? { session } : undefined,
   )
 }
 
@@ -1677,7 +1683,7 @@ function escapeRegex(value: string): string {
 /** D030 — vehicle 360 summary (earned/costs/fuel/claims drilldown hooks). */
 export async function getVehicle360(ctx: AccessContext, vehicleId: string) {
   assertPermission(ctx, PERMISSIONS.VEHICLE_VIEW)
-  const vehicle = await loadAccessibleVehicle(ctx, vehicleId)
+  const vehicle = await reconcileVehicleMileageFromCustody(await loadAccessibleVehicle(ctx, vehicleId))
   const [fuel, claims, inspections, rates] = await Promise.all([
     VehicleFuelLog.find({ vehicleId: oid(vehicle.id) }).lean(),
     VehicleClaim.find({ vehicleId: oid(vehicle.id) }).lean(),

@@ -142,6 +142,8 @@ export function toContractDetail(input: {
   }[]
   financials?: Record<string, unknown>
   replacementPricing?: Record<string, unknown>
+  currentMileageKm?: number
+  currentFuelPercent?: number
 }) {
   const charges = input.charges.map(chargeOf)
   return {
@@ -316,6 +318,8 @@ export function toContractDetail(input: {
     agreementHistory: input.agreementHistory ?? [],
     financials: input.financials,
     replacementPricing: input.replacementPricing,
+    ...(input.currentMileageKm != null ? { currentMileageKm: input.currentMileageKm } : {}),
+    ...(input.currentFuelPercent != null ? { currentFuelPercent: input.currentFuelPercent } : {}),
   }
 }
 

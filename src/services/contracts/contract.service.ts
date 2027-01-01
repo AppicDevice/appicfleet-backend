@@ -88,6 +88,7 @@ import {
   type ContractRecord,
   type CustomerSnapshot,
 } from '../../repositories/contracts/contract.repository.js'
+import { withMongoTransaction } from '../../database/with-transaction.js'
 import { listDeposits } from '../../repositories/finance/finance.repository.js'
 import { DEFAULT_CURRENCY, DEPOSIT_STATUSES } from '../../constants/finance.js'
 import { recomputeClosureState } from './contract-closure.service.js'
@@ -110,12 +111,21 @@ import {
   type VehicleAssignmentRecord,
 } from '../../repositories/vehicles/vehicle-assignment.repository.js'
 import {
+  advanceVehicleMileage,
   findVehicleById,
   findVehiclesByIds,
   transitionVehicleStatus,
   updateVehicle,
   type VehicleRecord,
 } from '../../repositories/vehicles/vehicle.repository.js'
+import {
+  evaluateMileageReading,
+  isDuplicateKeyError,
+} from '../vehicles/vehicle-mileage.js'
+import {
+  latestInspectionReading,
+  resolveCurrentCustodyReadings,
+} from './custody-readings.js'
 import { VehicleInspection } from '../../models/vehicle-fleet.model.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
@@ -714,8 +724,17 @@ async function assertVehicleWindowAvailable(
   )
 }
 
+async function latestVehicleInspection(organizationId: string, vehicleId: string) {
+  return VehicleInspection.findOne({
+    organizationId,
+    vehicleId,
+  })
+    .sort({ occurredAt: -1 })
+    .lean()
+}
+
 async function detail(contract: ContractRecord): Promise<ContractDetail> {
-  const [loadedAssignments, charges, terms, signatures, extensions, replacements, amendments, handover, vehicleReturn, history, documents, damages, agreementHistory, settlements, liveVehicle] =
+  const [loadedAssignments, charges, terms, signatures, extensions, replacements, amendments, handover, vehicleReturn, history, documents, damages, agreementHistory, settlements, liveVehicle, latestInspection] =
     await Promise.all([
       listAssignmentsForContract(contract.id, contract.organizationId),
       listCharges(contract.id),
@@ -731,8 +750,11 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
       listContractDamages(contract.id, contract.organizationId),
       listAgreementHistory(contract.id, contract.organizationId),
       listSettlementsForContract(contract.id),
-      !contract.currentVehicleName && contract.currentVehicleId
+      contract.currentVehicleId
         ? findVehicleById(contract.currentVehicleId, { includeDeleted: true })
+        : Promise.resolve(null),
+      contract.currentVehicleId
+        ? latestVehicleInspection(contract.organizationId, contract.currentVehicleId)
         : Promise.resolve(null),
     ])
   const assignments = await persistOriginalAssignmentHandover(
@@ -748,6 +770,23 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
         }
       : null,
   )
+  if (vehicleReturn) {
+    const returnedAssignment =
+      assignments.find((row) => row.id === String(vehicleReturn.assignmentId)) ??
+      assignments.find((row) => row.kmIn != null)
+    const returnedVehicleId = returnedAssignment?.vehicleId ?? contract.currentVehicleId
+    if (returnedVehicleId) {
+      try {
+        await syncVehicleMileageFromReading(
+          returnedVehicleId,
+          contract.organizationId,
+          Number(vehicleReturn.mileageKm),
+        )
+      } catch {
+        // Contract details must still load if the returned vehicle was removed.
+      }
+    }
+  }
   const enriched =
     contract.currentVehicleName || !liveVehicle
       ? contract
@@ -803,6 +842,31 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
       rentalObligationNet: replacementPricing.obligationNet,
     },
   }
+  const liveCustody = openAssignment(assignments)
+  const inspectionReading = latestInspectionReading(
+    latestInspection
+      ? [
+          {
+            mileageKm: latestInspection.mileageKm,
+            fuelPercent: latestInspection.fuelPercent,
+            occurredAt:
+              latestInspection.occurredAt instanceof Date
+                ? latestInspection.occurredAt.toISOString()
+                : String(latestInspection.occurredAt ?? ''),
+          },
+        ]
+      : [],
+  )
+  const currentReadings = resolveCurrentCustodyReadings({
+    vehicleMileageKm: liveVehicle?.mileageKm,
+    assignmentKmOut: liveCustody?.kmOut,
+    assignmentFuelOut: liveCustody?.fuelOut,
+    inspectionMileageKm: inspectionReading.mileageKm,
+    inspectionFuelPercent: inspectionReading.fuelPercent,
+    originalHandoverMileageKm: handover ? Number(handover.mileageKm) : undefined,
+    originalHandoverFuelPercent: handover ? Number(handover.fuelPercent) : undefined,
+    useOriginalHandover: Boolean(liveCustody && isOriginalContractAssignment(liveCustody)),
+  })
   return toContractDetail({
     contract: withTotals,
     assignments,
@@ -828,6 +892,8 @@ async function detail(contract: ContractRecord): Promise<ContractDetail> {
     })),
     financials: financialsPayload,
     replacementPricing,
+    currentMileageKm: currentReadings.mileageKm,
+    currentFuelPercent: currentReadings.fuelPercent,
   })
 }
 
@@ -2391,6 +2457,14 @@ export async function completeContract(ctx: AccessContext, id: string, meta: Req
   if (!vehicleReturn) throw invalidField('return', 'Record the vehicle return before completing the contract.')
   const rows = await listAssignmentsForContract(contract.id, contract.organizationId)
   const open = openAssignment(rows)
+  const returnedVehicleId = open?.vehicleId ?? contract.currentVehicleId
+  if (returnedVehicleId) {
+    await syncVehicleMileageFromReading(
+      returnedVehicleId,
+      contract.organizationId,
+      Number(vehicleReturn.mileageKm),
+    )
+  }
   const saved = await move(ctx, id, CONTRACT_STATUSES.COMPLETED, 'completed', meta)
   if (open) {
     const returnedAt = new Date(vehicleReturn.occurredAt)
@@ -3363,6 +3437,20 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
       'KM In on the previous vehicle cannot be lower than KM Out for that assignment.',
     )
   }
+  const previousVehicleBeforeReplace = await findVehicleById(open.vehicleId)
+  const previousMileageCheck = evaluateMileageReading({
+    mileageKm: input.previousMileageKm,
+    vehicleMileageKm: previousVehicleBeforeReplace?.mileageKm,
+    assignmentKmOut: previousKmOut,
+  })
+  if (!previousMileageCheck.ok) {
+    throw invalidField(
+      'previousMileageKm',
+      previousMileageCheck.code === 'decrease'
+        ? 'KM In on the previous vehicle cannot be lower than the last recorded mileage.'
+        : 'Enter a valid KM In for the previous vehicle.',
+    )
+  }
 
   const created = await withVehicleLock(next.id, async () => {
     const current = await findVehicleById(next.id)
@@ -3458,16 +3546,18 @@ export async function replaceVehicle(ctx: AccessContext, id: string, input: Repl
   const otherChargesTotalMoney =
     otherChargesTotal > 0 ? formatMoney(otherChargesTotal) : undefined
 
-  // Persist odometer on both vehicles when the reading advances.
+  // Persist odometer on both vehicles when the reading advances. Never decrease.
   const previousVehicleLive = await findVehicleById(open.vehicleId)
-  if (previousVehicleLive && input.previousMileageKm > previousVehicleLive.mileageKm) {
-    await updateVehicle(previousVehicleLive.id, previousVehicleLive.organizationId, {
-      mileageKm: input.previousMileageKm,
-    })
+  if (previousVehicleLive) {
+    const advanced = await advanceVehicleMileage(
+      previousVehicleLive.id,
+      previousVehicleLive.organizationId,
+      input.previousMileageKm,
+    )
+    if (!advanced) throw notFound('The previous vehicle was not found.')
   }
-  if (newMileageKm > next.mileageKm) {
-    await updateVehicle(next.id, next.organizationId, { mileageKm: newMileageKm })
-  }
+  const advancedNext = await advanceVehicleMileage(next.id, next.organizationId, newMileageKm)
+  if (!advancedNext) throw notFound('The replacement vehicle was not found.')
   try {
     await VehicleInspection.create({
       organizationId: contract.organizationId,
@@ -4082,9 +4172,35 @@ export async function restoreOriginalVehicle(
   if (open.kmOut != null && input.replacementMileageKm < open.kmOut) {
     throw invalidField('replacementMileageKm', 'KM In on the replacement vehicle cannot be lower than its KM Out.')
   }
+  const replacementVehicleBeforeRestore = await findVehicleById(open.vehicleId)
+  const replacementMileageCheck = evaluateMileageReading({
+    mileageKm: input.replacementMileageKm,
+    vehicleMileageKm: replacementVehicleBeforeRestore?.mileageKm,
+    assignmentKmOut: open.kmOut,
+  })
+  if (!replacementMileageCheck.ok) {
+    throw invalidField(
+      'replacementMileageKm',
+      replacementMileageCheck.code === 'decrease'
+        ? 'KM In on the replacement vehicle cannot be lower than the last recorded mileage.'
+        : 'Enter a valid KM In for the replacement vehicle.',
+    )
+  }
 
   const original = await findVehicleById(String(latest.previousVehicleId))
   if (!original) throw notFound('The original vehicle was not found.')
+  const originalMileageCheck = evaluateMileageReading({
+    mileageKm: input.originalMileageKm,
+    vehicleMileageKm: original.mileageKm,
+  })
+  if (!originalMileageCheck.ok) {
+    throw invalidField(
+      'originalMileageKm',
+      originalMileageCheck.code === 'decrease'
+        ? 'KM Out on the original vehicle cannot be lower than the last recorded mileage.'
+        : 'Enter a valid KM Out for the original vehicle.',
+    )
+  }
 
   const holds = rows.filter(
     (row) =>
@@ -4191,6 +4307,20 @@ export async function restoreOriginalVehicle(
   await releaseVehicleAssignment(open.vehicleId, open.organizationId, open.id)
 
   const replacementVehicle = await findVehicleById(open.vehicleId)
+  if (replacementVehicle) {
+    const advancedReplacement = await advanceVehicleMileage(
+      replacementVehicle.id,
+      replacementVehicle.organizationId,
+      input.replacementMileageKm,
+    )
+    if (!advancedReplacement) throw notFound('The replacement vehicle was not found.')
+  }
+  const advancedOriginal = await advanceVehicleMileage(
+    original.id,
+    original.organizationId,
+    input.originalMileageKm,
+  )
+  if (!advancedOriginal) throw notFound('The original vehicle was not found.')
   const nextReplacementStatus = resolvePreviousVehicleStatus({
     replacementKind: 'PERMANENT',
     requested: input.replacementVehicleStatus,
@@ -4357,6 +4487,13 @@ export async function recordHandover(ctx: AccessContext, id: string, input: Hand
   const { contract, open } = await inspection(ctx, id, PERMISSIONS.CONTRACT_HANDOVER, { allowApproved: true })
   const existing = await findHandover(contract.id)
   if (existing) {
+    if (isOriginalContractAssignment(open)) {
+      await syncVehicleMileageFromReading(
+        open.vehicleId,
+        contract.organizationId,
+        Number(existing.mileageKm),
+      )
+    }
     if (contract.status === CONTRACT_STATUSES.APPROVED) {
       // Self-heal older rows that recorded handover before activation wiring.
       return activateFromHandover(ctx, contract, open, meta)
@@ -4375,12 +4512,24 @@ export async function recordHandover(ctx: AccessContext, id: string, input: Hand
     const { assertComplianceAllowsHandover } = await import('../vehicles/fleet-ops.service.js')
     assertComplianceAllowsHandover(liveVehicle)
   }
+  const mileageCheck = evaluateMileageReading({
+    mileageKm: input.mileageKm,
+    vehicleMileageKm: liveVehicle?.mileageKm,
+  })
+  if (!mileageCheck.ok) {
+    throw invalidField(
+      'mileageKm',
+      mileageCheck.code === 'decrease'
+        ? 'Handover mileage cannot be less than the last recorded mileage.'
+        : 'Enter a valid handover mileage.',
+    )
+  }
   await insertHandover({
     contractId: contract.id,
     organizationId: contract.organizationId,
     assignmentId: open.id,
     occurredAt: input.occurredAt,
-    mileageKm: input.mileageKm,
+    mileageKm: mileageCheck.mileageKm,
     fuelPercent: input.fuelPercent,
     condition: input.condition,
     notes: input.notes,
@@ -4391,7 +4540,7 @@ export async function recordHandover(ctx: AccessContext, id: string, input: Hand
     assignmentId: open.id,
     organizationId: contract.organizationId,
     patch: {
-      kmOut: input.mileageKm,
+      kmOut: mileageCheck.mileageKm,
       fuelOut: input.fuelPercent,
       inspectionNotes: input.notes,
       condition: input.condition,
@@ -4399,6 +4548,23 @@ export async function recordHandover(ctx: AccessContext, id: string, input: Hand
       approvedBy: ctx.userId,
     },
   })
+  await syncVehicleMileageFromReading(open.vehicleId, contract.organizationId, mileageCheck.mileageKm)
+  try {
+    await VehicleInspection.create({
+      organizationId: contract.organizationId,
+      vehicleId: open.vehicleId,
+      contractId: contract.id,
+      kind: 'HANDOVER',
+      status: 'COMPLETED',
+      occurredAt: input.occurredAt,
+      mileageKm: mileageCheck.mileageKm,
+      fuelPercent: input.fuelPercent,
+      damageNotes: '',
+      createdBy: ctx.userId,
+    })
+  } catch {
+    // Assignment custody remains the source of truth if a vehicle inspection row cannot be stored.
+  }
   await audit(AUDIT_ACTIONS.CONTRACT_HANDOVER, contract, ctx.userId, meta, {
     contractNumber: contract.contractNumber,
   })
@@ -4489,49 +4655,153 @@ async function activateFromHandover(
   return detail(sealed)
 }
 
-export async function recordReturn(ctx: AccessContext, id: string, input: ReturnBody, meta: RequestMeta) {
-  const { contract, open } = await inspection(ctx, id, PERMISSIONS.CONTRACT_RETURN)
-  const existing = await findReturn(contract.id)
-  if (existing) return detail(contract)
-  const handover = await findHandover(contract.id)
-  if (handover) {
-    if (input.occurredAt < new Date(handover.occurredAt)) {
-      throw invalidField('occurredAt', 'Return cannot be before handover.')
-    }
-    const kmOut =
-      open.kmOut ??
-      (isOriginalContractAssignment(open) ? Number(handover.mileageKm) : undefined)
-    if (kmOut != null && input.mileageKm < kmOut) {
-      throw invalidField('mileageKm', 'Return mileage cannot be less than the current vehicle KM Out.')
-    }
-  }
-  await insertReturn({
-    contractId: contract.id,
-    organizationId: contract.organizationId,
-    assignmentId: open.id,
+async function syncVehicleMileageFromReading(
+  vehicleId: string,
+  organizationId: string,
+  mileageKm: number,
+  session?: import('mongoose').ClientSession | null,
+) {
+  const live = await findVehicleById(vehicleId)
+  if (!live) throw notFound('The returned vehicle was not found.')
+  const saved = await advanceVehicleMileage(vehicleId, organizationId, mileageKm, session)
+  if (!saved) throw notFound('The returned vehicle was not found.')
+  return saved
+}
+
+async function recordReturnInspection(input: {
+  organizationId: string
+  vehicleId: string
+  contractId: string
+  occurredAt: Date
+  mileageKm: number
+  fuelPercent: number
+  damageNotes?: string
+  createdBy: string
+  session?: import('mongoose').ClientSession | null
+}) {
+  const existingQuery = VehicleInspection.findOne({
+    contractId: input.contractId,
+    vehicleId: input.vehicleId,
+    kind: 'RETURN',
+    occurredAt: input.occurredAt,
+  })
+  if (input.session) existingQuery.session(input.session)
+  const existing = await existingQuery.lean()
+  if (existing) return
+  const payload = {
+    organizationId: input.organizationId,
+    vehicleId: input.vehicleId,
+    contractId: input.contractId,
+    kind: 'RETURN' as const,
+    status: 'COMPLETED' as const,
     occurredAt: input.occurredAt,
     mileageKm: input.mileageKm,
     fuelPercent: input.fuelPercent,
-    condition: input.condition,
-    damageNotes: input.damageNotes,
-    notes: input.notes,
-    acknowledged: input.acknowledged,
-    staffUserId: ctx.userId,
+    damageNotes: input.damageNotes ?? '',
+    createdBy: input.createdBy,
+  }
+  if (input.session) {
+    await VehicleInspection.create([payload], { session: input.session })
+    return
+  }
+  await VehicleInspection.create(payload)
+}
+
+export async function recordReturn(ctx: AccessContext, id: string, input: ReturnBody, meta: RequestMeta) {
+  const { contract, open } = await inspection(ctx, id, PERMISSIONS.CONTRACT_RETURN)
+  const existing = await findReturn(contract.id)
+  if (existing) {
+    await syncVehicleMileageFromReading(
+      open.vehicleId,
+      contract.organizationId,
+      Number(existing.mileageKm),
+    )
+    return detail(contract)
+  }
+  const handover = await findHandover(contract.id)
+  if (handover && input.occurredAt < new Date(handover.occurredAt)) {
+    throw invalidField('occurredAt', 'Return cannot be before handover.')
+  }
+  const kmOut =
+    open.kmOut ??
+    (handover && isOriginalContractAssignment(open) ? Number(handover.mileageKm) : undefined)
+  const liveVehicle = await findVehicleById(open.vehicleId)
+  if (!liveVehicle) throw notFound('The assigned vehicle was not found.')
+  const mileageCheck = evaluateMileageReading({
+    mileageKm: input.mileageKm,
+    vehicleMileageKm: liveVehicle.mileageKm,
+    assignmentKmOut: kmOut,
+    handoverMileageKm:
+      handover && isOriginalContractAssignment(open) ? Number(handover.mileageKm) : undefined,
   })
-  await updateAssignmentCustody({
-    assignmentId: open.id,
-    organizationId: contract.organizationId,
-    patch: {
-      kmIn: input.mileageKm,
-      fuelIn: input.fuelPercent,
-      damageNotes: input.damageNotes,
-      returnAt: input.occurredAt,
-      approvedBy: ctx.userId,
-    },
-  })
-  // D022 — return does not mark ready before inspection and preparation.
+  if (!mileageCheck.ok) {
+    throw invalidField(
+      'mileageKm',
+      mileageCheck.code === 'decrease'
+        ? 'Return mileage cannot be less than the last recorded mileage.'
+        : 'Enter a valid return mileage.',
+    )
+  }
+
   const { markReturnedForPreparation } = await import('../vehicles/fleet-ops.service.js')
-  await markReturnedForPreparation(open.vehicleId, contract.organizationId)
+  try {
+    await withMongoTransaction(async (session) => {
+      const raced = await findReturn(contract.id, session)
+      if (raced) return
+      await insertReturn(
+        {
+          contractId: contract.id,
+          organizationId: contract.organizationId,
+          assignmentId: open.id,
+          occurredAt: input.occurredAt,
+          mileageKm: mileageCheck.mileageKm,
+          fuelPercent: input.fuelPercent,
+          condition: input.condition,
+          damageNotes: input.damageNotes,
+          notes: input.notes,
+          acknowledged: input.acknowledged,
+          staffUserId: ctx.userId,
+        },
+        session,
+      )
+      await updateAssignmentCustody({
+        assignmentId: open.id,
+        organizationId: contract.organizationId,
+        session,
+        patch: {
+          kmIn: mileageCheck.mileageKm,
+          fuelIn: input.fuelPercent,
+          damageNotes: input.damageNotes,
+          returnAt: input.occurredAt,
+          approvedBy: ctx.userId,
+        },
+      })
+      await syncVehicleMileageFromReading(
+        open.vehicleId,
+        contract.organizationId,
+        mileageCheck.mileageKm,
+        session,
+      )
+      await recordReturnInspection({
+        organizationId: contract.organizationId,
+        vehicleId: open.vehicleId,
+        contractId: contract.id,
+        occurredAt: input.occurredAt,
+        mileageKm: mileageCheck.mileageKm,
+        fuelPercent: input.fuelPercent,
+        damageNotes: input.damageNotes,
+        createdBy: ctx.userId,
+        session,
+      })
+      // D022 — return does not mark ready before inspection and preparation.
+      await markReturnedForPreparation(open.vehicleId, contract.organizationId, session)
+    })
+  } catch (error) {
+    if (!isDuplicateKeyError(error)) throw error
+    const saved = await findReturn(contract.id)
+    if (!saved) throw error
+    await syncVehicleMileageFromReading(open.vehicleId, contract.organizationId, Number(saved.mileageKm))
+  }
 
   // D035 — optional mileage/fuel event charges (unique sourceId; duplicates rejected).
   const details = (contract.details ?? {}) as Record<string, unknown>

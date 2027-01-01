@@ -131,7 +131,8 @@ export function zonedLocalToUtc(ymd: string, hm: string, timeZone: string): Date
 /** Keep the same civil clock when the applicable IANA zone changes. */
 export function reclockWallTime(iso: string, fromZone: string, toZone: string): string {
   if (resolveFleetTimezone(fromZone) === resolveFleetTimezone(toZone)) {
-    return new Date(iso).toISOString()
+    const instant = new Date(iso)
+    return Number.isNaN(instant.getTime()) ? iso : instant.toISOString()
   }
   const date = formatFleetDate(iso, fromZone)
   const time = formatFleetTime(iso, fromZone)

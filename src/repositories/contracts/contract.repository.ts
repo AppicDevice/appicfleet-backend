@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { FilterQuery, SortOrder } from 'mongoose'
+import type { ClientSession, FilterQuery, SortOrder } from 'mongoose'
 import {
   CLOSURE_DEPOSIT_STATUSES,
   CLOSURE_FINANCIAL_STATUSES,
@@ -1202,32 +1202,42 @@ export async function insertHandover(input: {
   })
 }
 
-export async function findReturn(contractId: string) {
+export async function findReturn(contractId: string, session?: ClientSession | null) {
   const id = toObjectId(contractId)
   if (!id) return null
-  return ContractReturn.findOne({ contractId: id }).lean()
+  const query = ContractReturn.findOne({ contractId: id })
+  if (session) query.session(session)
+  return query.lean()
 }
 
-export async function insertReturn(input: {
-  contractId: string
-  organizationId: string
-  assignmentId: string
-  occurredAt: Date
-  mileageKm: number
-  fuelPercent: number
-  condition: string
-  damageNotes?: string
-  notes?: string
-  acknowledged: boolean
-  staffUserId: string
-}) {
-  return ContractReturn.create({
+export async function insertReturn(
+  input: {
+    contractId: string
+    organizationId: string
+    assignmentId: string
+    occurredAt: Date
+    mileageKm: number
+    fuelPercent: number
+    condition: string
+    damageNotes?: string
+    notes?: string
+    acknowledged: boolean
+    staffUserId: string
+  },
+  session?: ClientSession | null,
+) {
+  const payload = {
     ...input,
     contractId: toObjectId(input.contractId),
     organizationId: toObjectId(input.organizationId),
     assignmentId: toObjectId(input.assignmentId),
     staffUserId: toObjectId(input.staffUserId),
-  })
+  }
+  if (session) {
+    const [created] = await ContractReturn.create([payload], { session })
+    return created
+  }
+  return ContractReturn.create(payload)
 }
 
 export async function listSignatures(contractId: string) {

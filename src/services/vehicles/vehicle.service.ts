@@ -33,6 +33,10 @@ import {
   listVehicleStatusEvents,
 } from '../../repositories/vehicles/vehicle-status-event.repository.js'
 import { findActiveAssignmentsOverlapping } from '../../repositories/vehicles/vehicle-assignment.repository.js'
+import {
+  reconcileVehicleMileageFromCustody,
+  reconcileVehiclesMileageFromCustody,
+} from './vehicle-mileage-sync.service.js'
 import type { AccessContext, RequestMeta } from '../../types/access.js'
 import { conflict, invalidField, notFound } from '../../utils/httpErrors.js'
 import { assertVehicleCoordinates } from '../../validations/vehicle.validation.js'
@@ -161,8 +165,9 @@ export async function listVehicleDirectory(ctx: AccessContext, query: ListVehicl
   })
 
   const now = new Date()
+  const items = await reconcileVehiclesMileageFromCustody(result.items)
   return toPaginated(
-    result.items.map((vehicle) => toVehicleListResource(vehicle, now)),
+    items.map((vehicle) => toVehicleListResource(vehicle, now)),
     pagination.page,
     pagination.limit,
     result.total,
@@ -207,7 +212,7 @@ export async function getVehicleRegisterStats(ctx: AccessContext, query: Vehicle
 }
 
 export async function getVehicle(ctx: AccessContext, id: string): Promise<VehicleResource> {
-  return toVehicleDetail(await loadAccessibleVehicle(ctx, id))
+  return toVehicleDetail(await reconcileVehicleMileageFromCustody(await loadAccessibleVehicle(ctx, id)))
 }
 
 export async function addVehicle(

@@ -22,6 +22,7 @@ import {
 import { env } from '../../../config/env.js'
 import type { AccessContext, RequestMeta } from '../../../types/access.js'
 import { AppError } from '../../../exceptions/AppError.js'
+import { ERROR_CODES } from '../../../exceptions/errorCodes.js'
 import { conflict, invalidField, notFound } from '../../../utils/httpErrors.js'
 import { assertPermission, hasPermission } from '../../authorization/authorization.service.js'
 import { resolveContractOrganization } from '../../contracts/contract-access.js'
@@ -53,6 +54,7 @@ import {
   keepConfirmedRentalWindow,
   mapAssistantDraftToCreateBody,
   missingFieldsOf,
+  serializeAssistantDraft,
   normalizeAssistantInstant,
   normalizeAssistantType,
   normalizePaymentMethod,
@@ -229,6 +231,18 @@ function restoreVerifiedFacts(
   return next
 }
 
+async function loadAssistantVehicle(vehicleId: string | undefined) {
+  if (!vehicleId) return null
+  try {
+    return await findVehicleById(vehicleId)
+  } catch (error) {
+    logger.warn('Contract assistant vehicle lookup failed', {
+      error: error instanceof Error ? error.message : 'unknown',
+    })
+    throw error
+  }
+}
+
 async function resolveAssistantTimezone(
   ctx: AccessContext,
   organizationId: string,
@@ -236,8 +250,10 @@ async function resolveAssistantTimezone(
 ): Promise<string> {
   // Browser/client timezone is ignored. Rental clocks use the branch IANA zone.
   if (draft?.vehicleId && !draft.createNewVehicle) {
-    const vehicle = await findVehicleById(draft.vehicleId)
-    if (vehicle?.branchId) return resolveBranchTimezone(vehicle.branchId)
+    const vehicle = await loadAssistantVehicle(draft.vehicleId)
+    if (vehicle?.organizationId === organizationId && vehicle.branchId) {
+      return resolveBranchTimezone(vehicle.branchId)
+    }
   }
   const scopedIds = ctx.accessAllBranches ? [] : [...ctx.branchIds]
   if (scopedIds.length === 1) return resolveBranchTimezone(scopedIds[0])
@@ -253,10 +269,16 @@ async function resolveAssistantTimezone(
   return FLEET_DEFAULT_TIMEZONE
 }
 
-async function resolveDraftTimezone(draft: ContractAssistantDraft, fallback = FLEET_DEFAULT_TIMEZONE): Promise<string> {
+async function resolveDraftTimezone(
+  draft: ContractAssistantDraft,
+  fallback = FLEET_DEFAULT_TIMEZONE,
+  organizationId?: string,
+): Promise<string> {
   if (draft.vehicleId && !draft.createNewVehicle) {
-    const vehicle = await findVehicleById(draft.vehicleId)
-    if (vehicle?.branchId) return resolveBranchTimezone(vehicle.branchId)
+    const vehicle = await loadAssistantVehicle(draft.vehicleId)
+    if (vehicle?.branchId && (!organizationId || vehicle.organizationId === organizationId)) {
+      return resolveBranchTimezone(vehicle.branchId)
+    }
   }
   return resolveFleetTimezone(draft.timezone || fallback)
 }
@@ -657,18 +679,24 @@ async function hydrateDraftIds(
   }
 
   if (next.vehicleId && !next.createNewVehicle) {
-    const vehicle = await findVehicleById(next.vehicleId)
-    if (vehicle && vehicle.organizationId === organizationId) {
-      const verified = next.vehicleVerified
-      next = applyVehicleRecordToDraft(next, vehicle)
-      next.vehicleVerified = verified
-    } else {
+    if (next.customerId && next.vehicleId === next.customerId) {
       next.vehicleId = undefined
       next.vehicleVerified = false
+    } else {
+      const vehicle = await loadAssistantVehicle(next.vehicleId)
+      if (vehicle && vehicle.organizationId === organizationId) {
+        const verified = next.vehicleVerified
+        next = applyVehicleRecordToDraft(next, vehicle)
+        next.vehicleVerified = verified
+      } else {
+        next.vehicleId = undefined
+        next.vehicleVerified = false
+        next.vehiclePlate = sanitizeVehiclePlate(next.vehiclePlate)
+      }
     }
   }
 
-  return clearCustomerReferenceFromVehicleFields(next)
+  return serializeAssistantDraft(clearCustomerReferenceFromVehicleFields(next))
 }
 
 async function resolveDraftVehicleCategory(draft: ContractAssistantDraft): Promise<string | undefined> {
@@ -795,36 +823,36 @@ export async function runContractAssistantTurn(
   },
 ): Promise<ContractAssistantTurnResult> {
   assertPermission(ctx, PERMISSIONS.CONTRACT_CREATE)
-  if (!isOpenAiConfigured()) {
-    throw conflict('OpenAI is not configured. Set OPENAI_API_KEY on the API server.')
-  }
   if (!input.messages.length) {
     throw invalidField('messages', 'Send at least one user message.')
   }
 
   const organizationId = resolveContractOrganization(ctx, input.organizationId)
-  const prior = sanitizeDraftIds(clearCustomerReferenceFromVehicleFields(input.draft ?? {}))
+  const prior = serializeAssistantDraft(
+    sanitizeDraftIds(clearCustomerReferenceFromVehicleFields(input.draft ?? {})),
+  )
   const latestUserText = lastUserText(input.messages)
   const inferredPlate = extractPlateCandidate(latestUserText)
-  const timeZone = await resolveAssistantTimezone(ctx, organizationId, prior)
-  const priorTimezone = prior.timezone || timeZone
-  const seededPrior = {
-    ...(!prior.vehiclePlate && inferredPlate ? { ...prior, vehiclePlate: inferredPlate } : prior),
-    timezone: priorTimezone,
-    startsAt: normalizeDraftInstant(prior.startsAt, priorTimezone),
-    endsAt: normalizeDraftInstant(prior.endsAt, priorTimezone),
-    customerPhone: sanitizeCustomerPhone(prior.customerPhone),
-    vehiclePlate: sanitizeVehiclePlate(
-      !prior.vehiclePlate && inferredPlate ? inferredPlate : prior.vehiclePlate,
-    ),
-  }
-  const priorMissing = missingFieldsOf(seededPrior)
-  const customerIsNext = priorMissing[0] === 'customer' && !seededPrior.createNewCustomer
-  const vehicleIsNext =
-    priorMissing[0] === 'vehicle' && !seededPrior.createNewVehicle && !seededPrior.vehicleId
-  const addonsIsNext = priorMissing[0] === 'addons'
   const locale = input.locale === 'ar' ? 'ar' : 'en'
+  let seededPrior: ContractAssistantDraft = prior
   try {
+    const timeZone = await resolveAssistantTimezone(ctx, organizationId, prior)
+    const priorTimezone = prior.timezone || timeZone
+    seededPrior = {
+      ...(!prior.vehiclePlate && inferredPlate ? { ...prior, vehiclePlate: inferredPlate } : prior),
+      timezone: priorTimezone,
+      startsAt: normalizeDraftInstant(prior.startsAt, priorTimezone),
+      endsAt: normalizeDraftInstant(prior.endsAt, priorTimezone),
+      customerPhone: sanitizeCustomerPhone(prior.customerPhone),
+      vehiclePlate: sanitizeVehiclePlate(
+        !prior.vehiclePlate && inferredPlate ? inferredPlate : prior.vehiclePlate,
+      ),
+    }
+    const priorMissing = missingFieldsOf(seededPrior)
+    const customerIsNext = priorMissing[0] === 'customer' && !seededPrior.createNewCustomer
+    const vehicleIsNext =
+      priorMissing[0] === 'vehicle' && !seededPrior.createNewVehicle && !seededPrior.vehicleId
+    const addonsIsNext = priorMissing[0] === 'addons'
     const early = await resolveSuggestions(ctx, organizationId, seededPrior, {
       latestUserText,
       includeCustomers: customerIsNext,
@@ -834,9 +862,16 @@ export async function runContractAssistantTurn(
     const earlySuggestions = early.suggestions
 
     let content = ''
-    let modelFailed = false
+    let modelFailed = !isOpenAiConfigured()
     let modelTimeout = false
     try {
+      if (modelFailed) {
+        throw new AppError(
+          'OpenAI is not configured. Set OPENAI_API_KEY on the API server.',
+          503,
+          ERROR_CODES.INTERNAL_ERROR,
+        )
+      }
       content = await createChatCompletion({
         responseFormat: 'json_object',
         temperature: 0.2,
@@ -921,7 +956,7 @@ export async function runContractAssistantTurn(
     }
     draft = await hydrateDraftIds(organizationId, draft)
     draft = sanitizeDraftIds(draft)
-    const resolvedTimezone = await resolveDraftTimezone(draft, timeZone)
+    const resolvedTimezone = await resolveDraftTimezone(draft, timeZone, organizationId)
     applyDraftTimezone(draft, resolvedTimezone, draft.timezone || timeZone)
     if (draft.createNewCustomer) draft.customerId = undefined
     if (draft.createNewVehicle) draft.vehicleId = undefined
@@ -947,14 +982,35 @@ export async function runContractAssistantTurn(
       }
     }
     let selectedVehicleUnavailable = false
+    let selectedVehicleInvalid = false
+    const confirmingVehicle =
+      /\b(confirm vehicle|use this vehicle|أكد المركبة|استخدم المركبة)\b/i.test(latestUserText) ||
+      /^use vehicle\b/i.test(latestUserText)
     if (draft.vehicleId && !draft.createNewVehicle) {
-      const available = await vehicleAvailableForDraft(organizationId, draft.vehicleId, draft)
-      if (!available) {
+      if (draft.customerId && draft.vehicleId === draft.customerId) {
+        draft.vehicleId = undefined
         draft.vehicleVerified = false
-        selectedVehicleUnavailable = true
-      } else if (seededPrior.vehicleId === draft.vehicleId && seededPrior.vehicleVerified) {
-        draft.vehicleVerified = true
+        selectedVehicleInvalid = true
+      } else {
+        const vehicle = await loadAssistantVehicle(draft.vehicleId)
+        if (!vehicle || vehicle.organizationId !== organizationId) {
+          draft.vehicleId = undefined
+          draft.vehicleVerified = false
+          selectedVehicleInvalid = true
+        } else {
+          const verified = draft.vehicleVerified === true || confirmingVehicle
+          draft = applyVehicleRecordToDraft(draft, vehicle)
+          const available = await vehicleAvailableForDraft(organizationId, vehicle.id, draft)
+          if (!available) {
+            draft.vehicleVerified = false
+            selectedVehicleUnavailable = true
+          } else if (verified || (seededPrior.vehicleId === vehicle.id && seededPrior.vehicleVerified)) {
+            draft.vehicleVerified = true
+          }
+        }
       }
+    } else if (confirmingVehicle && !draft.createNewVehicle) {
+      selectedVehicleInvalid = true
     }
 
     draft = keepConfirmedRentalWindow(
@@ -991,7 +1047,14 @@ export async function runContractAssistantTurn(
       }
     }
     const organization = await findOrganizationById(organizationId)
-    const pricing = priceAssistantDraft(draft, organization?.applyProratedRental === true, addonCatalog)
+    let pricing = null as ReturnType<typeof priceAssistantDraft>
+    try {
+      pricing = priceAssistantDraft(draft, organization?.applyProratedRental === true, addonCatalog)
+    } catch (error) {
+      logger.warn('Contract assistant pricing preview failed', {
+        error: error instanceof Error ? error.message : 'unknown',
+      })
+    }
     const displayTimezone = draft.timezone || timeZone
     const customerVerification = draft.customerId
       ? await loadVerifiedCustomer(ctx, organizationId, draft)
@@ -1034,6 +1097,11 @@ export async function runContractAssistantTurn(
       lines.push('')
       lines.push(nextStepPrompt(locale, 'ocr', draft, displayTimezone))
       reply = lines.join('\n')
+    } else if (selectedVehicleInvalid) {
+      reply =
+        locale === 'ar'
+          ? 'المركبة المحددة غير موجودة في الأسطول. اختر مركبة من القائمة.'
+          : 'The selected vehicle is not a valid fleet vehicle. Choose a vehicle from the list.'
     } else if (selectedVehicleUnavailable) {
       const plate = draft.vehiclePlate || draft.vehicleName || 'The selected vehicle'
       reply =
@@ -1097,6 +1165,7 @@ export async function runContractAssistantTurn(
           }
         : undefined
 
+    draft = serializeAssistantDraft(draft)
     const result: ContractAssistantTurnResult = {
       reply: reply.trim() || nextStepPrompt(locale, missingFields[0] || 'customer', draft, displayTimezone),
       draft,
@@ -1130,21 +1199,28 @@ export async function runContractAssistantTurn(
     return result
   } catch (error) {
     if (error instanceof AppError && (error.statusCode === 401 || error.statusCode === 403)) throw error
+    if (error instanceof AppError && (error.statusCode === 503 || error.statusCode === 504)) throw error
     logger.warn('Contract assistant turn failed; preserving draft', {
       organizationId,
       error: error instanceof Error ? error.message : 'unknown',
     })
     const missingFields = missingFieldsOf(seededPrior)
     const organization = await findOrganizationById(organizationId).catch(() => null)
+    let pricing = null as ReturnType<typeof priceAssistantDraft>
+    try {
+      pricing = priceAssistantDraft(seededPrior, organization?.applyProratedRental === true)
+    } catch {
+      pricing = null
+    }
     return {
       reply:
         locale === 'ar'
           ? 'تعذر تنفيذ البحث. المسودة والبيانات المؤكدة محفوظة. أعد المحاولة.'
           : 'The lookup failed. The draft and previously confirmed details were kept. Retry.',
-      draft: seededPrior,
+      draft: serializeAssistantDraft(seededPrior),
       missingFields,
       readyToCreate: false,
-      pricing: priceAssistantDraft(seededPrior, organization?.applyProratedRental === true),
+      pricing,
       customerVerification: null,
       suggestions: { customers: [], vehicles: [], addons: [], drivers: [] },
       lookup: {
@@ -1323,7 +1399,20 @@ export async function createContractFromAssistantDraft(
   if (!draft.vehicleId) {
     throw invalidField('draft.vehicleId', 'A vehicle is required to create the contract.')
   }
-  const branchTimezone = await resolveDraftTimezone(draft, draft.timezone || FLEET_DEFAULT_TIMEZONE)
+  if (draft.customerId && draft.vehicleId === draft.customerId) {
+    throw invalidField('draft.vehicleId', 'Customer and vehicle must be different records.')
+  }
+  const confirmedVehicle = await findVehicleById(draft.vehicleId)
+  if (!confirmedVehicle || confirmedVehicle.organizationId !== organizationId) {
+    throw invalidField('draft.vehicleId', 'The selected vehicle was not found in this organization.')
+  }
+  if (draft.customerId && !draft.createNewCustomer) {
+    const confirmedCustomer = await findCustomerById(draft.customerId)
+    if (!confirmedCustomer || confirmedCustomer.organizationId !== organizationId) {
+      throw invalidField('draft.customerId', 'The selected customer was not found in this organization.')
+    }
+  }
+  const branchTimezone = await resolveDraftTimezone(draft, draft.timezone || FLEET_DEFAULT_TIMEZONE, organizationId)
   applyDraftTimezone(draft, branchTimezone, draft.timezone)
   if (!(await vehicleAvailableForDraft(organizationId, draft.vehicleId, draft))) {
     throw conflict('That vehicle is not currently available or is currently rented.')

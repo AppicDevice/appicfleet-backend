@@ -1,4 +1,4 @@
-import type { FilterQuery, SortOrder } from 'mongoose'
+import type { ClientSession, FilterQuery, SortOrder } from 'mongoose'
 import {
   COMPLIANCE_STATES,
   PHYSICAL_STATUSES,
@@ -541,6 +541,44 @@ export async function updateVehicle(
       },
     ).lean()
     return doc ? toRecord(doc) : null
+  } catch (error) {
+    rethrowDatabaseError(error, DUPLICATE_MESSAGE)
+  }
+}
+
+/**
+ * Advance the master odometer only when the reading is at least the stored value.
+ * Concurrent higher readings stay on the vehicle; the older write is ignored.
+ */
+export async function advanceVehicleMileage(
+  id: string,
+  organizationId: string,
+  mileageKm: number,
+  session?: ClientSession | null,
+): Promise<VehicleRecord | null> {
+  const objectId = toObjectId(id)
+  const orgId = toObjectId(organizationId)
+  if (!objectId || !orgId) return null
+  if (!Number.isInteger(mileageKm) || mileageKm < 0) return null
+
+  const sessionOpt = session ? { session } : {}
+  try {
+    const doc = await Vehicle.findOneAndUpdate(
+      {
+        _id: objectId,
+        organizationId: orgId,
+        ...NOT_DELETED,
+        $or: [{ mileageKm: { $lte: mileageKm } }, { mileageKm: { $exists: false } }, { mileageKm: null }],
+      },
+      { $set: { mileageKm } },
+      { new: true, runValidators: true, ...sessionOpt },
+    ).lean()
+    if (doc) return toRecord(doc)
+
+    const currentQuery = Vehicle.findOne({ _id: objectId, organizationId: orgId, ...NOT_DELETED })
+    if (session) currentQuery.session(session)
+    const current = await currentQuery.lean()
+    return current ? toRecord(current) : null
   } catch (error) {
     rethrowDatabaseError(error, DUPLICATE_MESSAGE)
   }
